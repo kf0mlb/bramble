@@ -7,16 +7,22 @@ use bramble_config::FirewallAction;
 use bramble_config::schema::FirewallRule;
 use ipnetwork::IpNetwork;
 use nftnl::expr::{
-    Cmp, CmpOp, Conntrack, CtState, Immediate, Masquerade, Meta, MetaType, Nat, NatType, Payload,
-    PayloadBase, Verdict,
+    Bitwise, Cmp, CmpOp, Immediate, Masquerade, Nat, NatType, Register, States, Verdict,
 };
-use nftnl::{Batch, Chain, ChainType, FinalizedBatch, Hook, MsgType, Policy, Priority, ProtoFamily, Rule, Table};
+use nftnl::{
+    Batch, Chain, ChainType, FinalizedBatch, Hook, MsgType, Policy, ProtoFamily, Rule, Table,
+    nft_expr,
+};
 
 use crate::DataplaneError;
 use crate::plan::{FirewallPlan, ZoneChain};
 
 const TABLE_NAME: &str = "bramble";
 const IFNAMSIZ: usize = 16;
+
+const PRI_NAT_DST: i32 = -100;
+const PRI_FILTER: i32 = 0;
+const PRI_NAT_SRC: i32 = 100;
 
 fn cstr(s: &str) -> Result<CString, DataplaneError> {
     CString::new(s).map_err(|e| DataplaneError::Nftables(format!("invalid name `{s}`: {e}")))
@@ -43,18 +49,8 @@ fn send_batch(batch: FinalizedBatch) -> Result<(), DataplaneError> {
         .map_err(|e| DataplaneError::Nftables(format!("send nftnl batch: {e}")))?;
 
     let mut buf = vec![0u8; nftnl::nft_nlmsg_maxsize() as usize];
-    let mut seq = 0u32;
-    for msg in &batch {
-        seq = msg.seq();
-    }
-    let _ = (portid, seq);
-
-    while let Some(len) = sock
-        .recv(&mut buf)
-        .ok()
-        .filter(|&n| n > 0)
-    {
-        match mnl::cb_run(&buf[..len], 0, sock.portid()) {
+    while let Some(len) = sock.recv(&mut buf).ok().filter(|&n| n > 0) {
+        match mnl::cb_run(&buf[..len], 0, portid) {
             Ok(mnl::CbResult::Stop) => break,
             Ok(mnl::CbResult::Ok) => continue,
             Err(e) => return Err(DataplaneError::Nftables(format!("kernel rejected batch: {e}"))),
@@ -122,16 +118,16 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     // Base chains: input, forward, output.
     let input_name = cstr("input")?;
     let mut input_chain = Chain::new(&input_name, &table);
-    input_chain.set_hook(Hook::In, Priority::Filter);
+    input_chain.set_hook(Hook::In, PRI_FILTER);
     input_chain.set_type(ChainType::Filter);
     input_chain.set_policy(Policy::Drop);
     batch.add(&input_chain, MsgType::Add);
-    add_lo_accept(&mut batch, &input_chain, MetaType::IifName)?;
+    add_lo_accept(&mut batch, &input_chain, true)?;
     add_conntrack_rules(&mut batch, &input_chain)?;
     for (ifname, zone) in &plan.iface_to_zone {
         let target = cstr(&format!("zone_{zone}_to_local"))?;
         let mut r = Rule::new(&input_chain);
-        r.add_expr(&Meta::new(MetaType::IifName));
+        r.add_expr(&nft_expr!(meta iifname));
         r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(ifname)?.as_slice()));
         r.add_expr(&Verdict::Jump { chain: target });
         batch.add(&r, MsgType::Add);
@@ -139,7 +135,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
 
     let forward_name = cstr("forward")?;
     let mut forward_chain = Chain::new(&forward_name, &table);
-    forward_chain.set_hook(Hook::Forward, Priority::Filter);
+    forward_chain.set_hook(Hook::Forward, PRI_FILTER);
     forward_chain.set_type(ChainType::Filter);
     forward_chain.set_policy(Policy::Drop);
     batch.add(&forward_chain, MsgType::Add);
@@ -151,9 +147,9 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
             }
             let target = cstr(&format!("zone_{from_z}_to_{to_z}"))?;
             let mut r = Rule::new(&forward_chain);
-            r.add_expr(&Meta::new(MetaType::IifName));
+            r.add_expr(&nft_expr!(meta iifname));
             r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(iif)?.as_slice()));
-            r.add_expr(&Meta::new(MetaType::OifName));
+            r.add_expr(&nft_expr!(meta oifname));
             r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(oif)?.as_slice()));
             r.add_expr(&Verdict::Jump { chain: target });
             batch.add(&r, MsgType::Add);
@@ -162,16 +158,16 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
 
     let output_name = cstr("output")?;
     let mut output_chain = Chain::new(&output_name, &table);
-    output_chain.set_hook(Hook::Out, Priority::Filter);
+    output_chain.set_hook(Hook::Out, PRI_FILTER);
     output_chain.set_type(ChainType::Filter);
     output_chain.set_policy(Policy::Accept);
     batch.add(&output_chain, MsgType::Add);
-    add_lo_accept(&mut batch, &output_chain, MetaType::OifName)?;
+    add_lo_accept(&mut batch, &output_chain, false)?;
     add_conntrack_rules(&mut batch, &output_chain)?;
     for (ifname, zone) in &plan.iface_to_zone {
         let target = cstr(&format!("zone_local_to_{zone}"))?;
         let mut r = Rule::new(&output_chain);
-        r.add_expr(&Meta::new(MetaType::OifName));
+        r.add_expr(&nft_expr!(meta oifname));
         r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(ifname)?.as_slice()));
         r.add_expr(&Verdict::Jump { chain: target });
         batch.add(&r, MsgType::Add);
@@ -181,7 +177,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     if !plan.snat_rules.is_empty() {
         let post_name = cstr("postrouting")?;
         let mut post_chain = Chain::new(&post_name, &table);
-        post_chain.set_hook(Hook::PostRouting, Priority::SrcNat);
+        post_chain.set_hook(Hook::PostRouting, PRI_NAT_SRC);
         post_chain.set_type(ChainType::Nat);
         post_chain.set_policy(Policy::Accept);
         batch.add(&post_chain, MsgType::Add);
@@ -189,7 +185,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
         for (_id, snat) in &plan.snat_rules {
             let mut r = Rule::new(&post_chain);
             if let Some(oif) = &snat.outbound_interface {
-                r.add_expr(&Meta::new(MetaType::OifName));
+                r.add_expr(&nft_expr!(meta oifname));
                 r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(oif)?.as_slice()));
             }
             if let Some(src) = &snat.source_address {
@@ -205,20 +201,20 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
                         .map_err(|e| DataplaneError::Nftables(format!("snat ip {ip_str}: {e}")))?;
                     match ip {
                         IpAddr::V4(v4) => {
-                            r.add_expr(&Immediate::new(&v4.octets()[..]));
+                            r.add_expr(&Immediate::new(&v4.octets()[..], Register::Reg1));
                             r.add_expr(&Nat {
                                 nat_type: NatType::SNat,
                                 family: ProtoFamily::Ipv4,
-                                ip_register: nftnl::expr::Register::Reg1,
+                                ip_register: Register::Reg1,
                                 port_register: None,
                             });
                         }
                         IpAddr::V6(v6) => {
-                            r.add_expr(&Immediate::new(&v6.octets()[..]));
+                            r.add_expr(&Immediate::new(&v6.octets()[..], Register::Reg1));
                             r.add_expr(&Nat {
                                 nat_type: NatType::SNat,
                                 family: ProtoFamily::Ipv6,
-                                ip_register: nftnl::expr::Register::Reg1,
+                                ip_register: Register::Reg1,
                                 port_register: None,
                             });
                         }
@@ -233,7 +229,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     if !plan.dnat_rules.is_empty() {
         let pre_name = cstr("prerouting")?;
         let mut pre_chain = Chain::new(&pre_name, &table);
-        pre_chain.set_hook(Hook::PreRouting, Priority::DstNat);
+        pre_chain.set_hook(Hook::PreRouting, PRI_NAT_DST);
         pre_chain.set_type(ChainType::Nat);
         pre_chain.set_policy(Policy::Accept);
         batch.add(&pre_chain, MsgType::Add);
@@ -241,19 +237,19 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
         for (_id, dnat) in &plan.dnat_rules {
             let mut r = Rule::new(&pre_chain);
             if let Some(iif) = &dnat.inbound_interface {
-                r.add_expr(&Meta::new(MetaType::IifName));
+                r.add_expr(&nft_expr!(meta iifname));
                 r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(iif)?.as_slice()));
             }
             if let Some(proto) = &dnat.protocol {
                 let pnum = proto_number(proto)?;
-                r.add_expr(&Meta::new(MetaType::L4Proto));
+                r.add_expr(&nft_expr!(meta l4proto));
                 r.add_expr(&Cmp::new(CmpOp::Eq, &[pnum][..]));
             }
             if let Some(dp) = &dnat.destination_port {
                 let port: u16 = dp
                     .parse()
                     .map_err(|_| DataplaneError::Nftables(format!("invalid dnat port `{dp}`")))?;
-                r.add_expr(&Payload::new(PayloadBase::TransportHeader, 2, 2));
+                r.add_expr(&nft_expr!(payload tcp dport));
                 r.add_expr(&Cmp::new(CmpOp::Eq, &port.to_be_bytes()[..]));
             }
             if let Some(addr) = &dnat.translation_address {
@@ -264,27 +260,27 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
                     let port: u16 = tp.parse().map_err(|_| {
                         DataplaneError::Nftables(format!("invalid dnat translation port `{tp}`"))
                     })?;
-                    r.add_expr(&Immediate::new(&port.to_be_bytes()[..]));
-                    Some(nftnl::expr::Register::Reg1)
+                    r.add_expr(&Immediate::new(&port.to_be_bytes()[..], Register::Reg2));
+                    Some(Register::Reg2)
                 } else {
                     None
                 };
                 match ip {
                     IpAddr::V4(v4) => {
-                        r.add_expr(&Immediate::new(&v4.octets()[..]));
+                        r.add_expr(&Immediate::new(&v4.octets()[..], Register::Reg1));
                         r.add_expr(&Nat {
                             nat_type: NatType::DNat,
                             family: ProtoFamily::Ipv4,
-                            ip_register: nftnl::expr::Register::Reg1,
+                            ip_register: Register::Reg1,
                             port_register: port_reg,
                         });
                     }
                     IpAddr::V6(v6) => {
-                        r.add_expr(&Immediate::new(&v6.octets()[..]));
+                        r.add_expr(&Immediate::new(&v6.octets()[..], Register::Reg1));
                         r.add_expr(&Nat {
                             nat_type: NatType::DNat,
                             family: ProtoFamily::Ipv6,
-                            ip_register: nftnl::expr::Register::Reg1,
+                            ip_register: Register::Reg1,
                             port_register: port_reg,
                         });
                     }
@@ -300,10 +296,14 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
 fn add_lo_accept<'a>(
     batch: &mut Batch,
     chain: &'a Chain<'a>,
-    meta_type: MetaType,
+    is_input: bool,
 ) -> Result<(), DataplaneError> {
     let mut r = Rule::new(chain);
-    r.add_expr(&Meta::new(meta_type));
+    if is_input {
+        r.add_expr(&nft_expr!(meta iifname));
+    } else {
+        r.add_expr(&nft_expr!(meta oifname));
+    }
     r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname("lo")?.as_slice()));
     r.add_expr(&Verdict::Accept);
     batch.add(&r, MsgType::Add);
@@ -312,20 +312,22 @@ fn add_lo_accept<'a>(
 
 fn add_conntrack_rules<'a>(batch: &mut Batch, chain: &'a Chain<'a>) -> Result<(), DataplaneError> {
     let mut est = Rule::new(chain);
-    est.add_expr(&Conntrack::State);
-    est.add_expr(&Cmp::new(
-        CmpOp::Eq,
-        (CtState::ESTABLISHED | CtState::RELATED).bits().to_ne_bytes().as_slice(),
+    est.add_expr(&nft_expr!(ct state));
+    est.add_expr(&Bitwise::new(
+        &(States::ESTABLISHED | States::RELATED).bits().to_ne_bytes()[..],
+        &[0u8; 4][..],
     ));
+    est.add_expr(&Cmp::new(CmpOp::Neq, &[0u8; 4][..]));
     est.add_expr(&Verdict::Accept);
     batch.add(&est, MsgType::Add);
 
     let mut inv = Rule::new(chain);
-    inv.add_expr(&Conntrack::State);
-    inv.add_expr(&Cmp::new(
-        CmpOp::Eq,
-        CtState::INVALID.bits().to_ne_bytes().as_slice(),
+    inv.add_expr(&nft_expr!(ct state));
+    inv.add_expr(&Bitwise::new(
+        &States::INVALID.bits().to_ne_bytes()[..],
+        &[0u8; 4][..],
     ));
+    inv.add_expr(&Cmp::new(CmpOp::Neq, &[0u8; 4][..]));
     inv.add_expr(&Verdict::Drop);
     batch.add(&inv, MsgType::Add);
     Ok(())
@@ -336,7 +338,7 @@ fn build_rule_exprs(rule: &mut Rule<'_>, cfg: &FirewallRule) -> Result<(), Datap
         && proto != "all"
     {
         let pnum = proto_number(proto)?;
-        rule.add_expr(&Meta::new(MetaType::L4Proto));
+        rule.add_expr(&nft_expr!(meta l4proto));
         rule.add_expr(&Cmp::new(CmpOp::Eq, &[pnum][..]));
     }
     if let Some(src) = &cfg.source.address {
@@ -349,7 +351,7 @@ fn build_rule_exprs(rule: &mut Rule<'_>, cfg: &FirewallRule) -> Result<(), Datap
         let port: u16 = port_str.parse().map_err(|_| {
             DataplaneError::Nftables(format!("invalid destination port `{port_str}`"))
         })?;
-        rule.add_expr(&Payload::new(PayloadBase::TransportHeader, 2, 2));
+        rule.add_expr(&nft_expr!(payload tcp dport));
         rule.add_expr(&Cmp::new(CmpOp::Eq, &port.to_be_bytes()[..]));
     }
     rule.add_expr(&action_to_verdict(cfg.action));
@@ -362,10 +364,13 @@ fn add_cidr_match(rule: &mut Rule<'_>, cidr: &str, is_src: bool) -> Result<(), D
         .map_err(|e| DataplaneError::Nftables(format!("invalid CIDR `{cidr}`: {e}")))?;
     match net {
         IpNetwork::V4(v4) => {
-            let offset = if is_src { 12 } else { 16 };
-            rule.add_expr(&Meta::new(MetaType::NfProto));
+            rule.add_expr(&nft_expr!(meta nfproto));
             rule.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV4 as u8][..]));
-            rule.add_expr(&Payload::new(PayloadBase::NetworkHeader, offset, 4));
+            if is_src {
+                rule.add_expr(&nft_expr!(payload ipv4 saddr));
+            } else {
+                rule.add_expr(&nft_expr!(payload ipv4 daddr));
+            }
             let mask = v4.mask().octets();
             let masked_ip: Vec<u8> = v4
                 .network()
@@ -374,14 +379,17 @@ fn add_cidr_match(rule: &mut Rule<'_>, cidr: &str, is_src: bool) -> Result<(), D
                 .zip(mask.iter())
                 .map(|(a, m)| a & m)
                 .collect();
-            rule.add_expr(&nftnl::expr::Bitwise::new(&mask[..], &[0u8; 4][..]));
+            rule.add_expr(&Bitwise::new(&mask[..], &[0u8; 4][..]));
             rule.add_expr(&Cmp::new(CmpOp::Eq, masked_ip.as_slice()));
         }
         IpNetwork::V6(v6) => {
-            let offset = if is_src { 8 } else { 24 };
-            rule.add_expr(&Meta::new(MetaType::NfProto));
+            rule.add_expr(&nft_expr!(meta nfproto));
             rule.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV6 as u8][..]));
-            rule.add_expr(&Payload::new(PayloadBase::NetworkHeader, offset, 16));
+            if is_src {
+                rule.add_expr(&nft_expr!(payload ipv6 saddr));
+            } else {
+                rule.add_expr(&nft_expr!(payload ipv6 daddr));
+            }
             let mask = v6.mask().octets();
             let masked_ip: Vec<u8> = v6
                 .network()
@@ -390,7 +398,7 @@ fn add_cidr_match(rule: &mut Rule<'_>, cidr: &str, is_src: bool) -> Result<(), D
                 .zip(mask.iter())
                 .map(|(a, m)| a & m)
                 .collect();
-            rule.add_expr(&nftnl::expr::Bitwise::new(&mask[..], &[0u8; 16][..]));
+            rule.add_expr(&Bitwise::new(&mask[..], &[0u8; 16][..]));
             rule.add_expr(&Cmp::new(CmpOp::Eq, masked_ip.as_slice()));
         }
     }
