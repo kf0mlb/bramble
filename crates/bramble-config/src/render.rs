@@ -1,0 +1,464 @@
+//! Multi-format configuration renderers (curly-brace, `set` commands, JSON, diff).
+
+use std::fmt::Write;
+
+use crate::schema::{Config, ConfigError};
+
+fn quote(s: &str) -> String {
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c)) && !s.is_empty() {
+        s.to_owned()
+    } else {
+        format!("\"{}\"", s.replace('\"', "\\\""))
+    }
+}
+
+/// Render the configuration in VyOS/JunOS curly-brace format.
+pub fn render_curly(config: &Config) -> String {
+    let mut out = String::new();
+
+    // system
+    writeln!(out, "system {{").ok();
+    writeln!(out, "    host-name {}", quote(&config.system.host_name)).ok();
+    if let Some(d) = &config.system.domain_name {
+        writeln!(out, "    domain-name {}", quote(d)).ok();
+    }
+    if let Some(tz) = &config.system.time_zone {
+        writeln!(out, "    time-zone {}", quote(tz)).ok();
+    }
+    if !config.system.ntp.servers.is_empty() {
+        writeln!(out, "    ntp {{").ok();
+        for s in &config.system.ntp.servers {
+            writeln!(out, "        server {}", quote(s)).ok();
+        }
+        writeln!(out, "    }}").ok();
+    }
+    writeln!(out, "    ssh {{").ok();
+    writeln!(out, "        port {}", config.system.ssh.port).ok();
+    writeln!(out, "    }}").ok();
+    writeln!(out, "}}").ok();
+
+    // interfaces
+    if !config.interfaces.ethernet.is_empty() || !config.interfaces.wireguard.is_empty() {
+        writeln!(out, "interfaces {{").ok();
+        for (name, eth) in &config.interfaces.ethernet {
+            writeln!(out, "    ethernet {name} {{").ok();
+            if let Some(desc) = &eth.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            if let Some(mac) = &eth.mac {
+                writeln!(out, "        mac {}", quote(mac)).ok();
+            }
+            for addr in &eth.address {
+                writeln!(out, "        address {}", quote(addr)).ok();
+            }
+            for (vid, vlan) in &eth.vif {
+                writeln!(out, "        vif {vid} {{").ok();
+                if let Some(desc) = &vlan.description {
+                    writeln!(out, "            description {}", quote(desc)).ok();
+                }
+                for addr in &vlan.address {
+                    writeln!(out, "            address {}", quote(addr)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        for (name, wg) in &config.interfaces.wireguard {
+            writeln!(out, "    wireguard {name} {{").ok();
+            if let Some(desc) = &wg.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            for addr in &wg.address {
+                writeln!(out, "        address {}", quote(addr)).ok();
+            }
+            if let Some(port) = wg.listen_port {
+                writeln!(out, "        listen-port {port}").ok();
+            }
+            if wg.private_key.is_some() {
+                writeln!(out, "        private-key <redacted>").ok();
+            }
+            for (pname, peer) in &wg.peer {
+                writeln!(out, "        peer {pname} {{").ok();
+                if let Some(pk) = &peer.public_key {
+                    writeln!(out, "            public-key {}", quote(pk)).ok();
+                }
+                if let Some(ep) = &peer.endpoint {
+                    writeln!(out, "            endpoint {}", quote(ep)).ok();
+                }
+                for ip in &peer.allowed_ips {
+                    writeln!(out, "            allowed-ips {}", quote(ip)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        writeln!(out, "}}").ok();
+    }
+
+    // firewall
+    if !config.firewall.zones.is_empty()
+        || !config.firewall.policies.is_empty()
+        || !config.firewall.group.address_group.is_empty()
+        || !config.firewall.group.port_group.is_empty()
+    {
+        writeln!(out, "firewall {{").ok();
+        for (zname, zone) in &config.firewall.zones {
+            writeln!(out, "    zone {zname} {{").ok();
+            if let Some(desc) = &zone.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            for iface in &zone.interfaces {
+                writeln!(out, "        interface {}", quote(iface)).ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        for (from_z, targets) in &config.firewall.policies {
+            for (to_z, policy) in targets {
+                writeln!(out, "    policy from {from_z} to {to_z} {{").ok();
+                writeln!(out, "        default-action {}", policy.default_action).ok();
+                for (rnum, rule) in &policy.rules {
+                    writeln!(out, "        rule {rnum} {{").ok();
+                    if let Some(desc) = &rule.description {
+                        writeln!(out, "            description {}", quote(desc)).ok();
+                    }
+                    writeln!(out, "            action {}", rule.action).ok();
+                    if let Some(proto) = &rule.protocol {
+                        writeln!(out, "            protocol {}", quote(proto)).ok();
+                    }
+                    if rule.destination.address.is_some() || !rule.destination.port.is_empty() {
+                        writeln!(out, "            destination {{").ok();
+                        if let Some(addr) = &rule.destination.address {
+                            writeln!(out, "                address {}", quote(addr)).ok();
+                        }
+                        for p in &rule.destination.port {
+                            writeln!(out, "                port {}", quote(p)).ok();
+                        }
+                        writeln!(out, "            }}").ok();
+                    }
+                    if rule.log {
+                        writeln!(out, "            log enable").ok();
+                    }
+                    writeln!(out, "        }}").ok();
+                }
+                writeln!(out, "    }}").ok();
+            }
+        }
+        writeln!(out, "}}").ok();
+    }
+
+    // nat
+    if !config.nat.source.is_empty() || !config.nat.destination.is_empty() {
+        writeln!(out, "nat {{").ok();
+        if !config.nat.source.is_empty() {
+            writeln!(out, "    source {{").ok();
+            for (rnum, rule) in &config.nat.source {
+                writeln!(out, "        rule {rnum} {{").ok();
+                if let Some(oif) = &rule.outbound_interface {
+                    writeln!(out, "            outbound-interface {}", quote(oif)).ok();
+                }
+                if let Some(src) = &rule.source_address {
+                    writeln!(out, "            source address {}", quote(src)).ok();
+                }
+                if let Some(tr) = &rule.translation_address {
+                    writeln!(out, "            translation address {}", quote(tr)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        if !config.nat.destination.is_empty() {
+            writeln!(out, "    destination {{").ok();
+            for (rnum, rule) in &config.nat.destination {
+                writeln!(out, "        rule {rnum} {{").ok();
+                if let Some(iif) = &rule.inbound_interface {
+                    writeln!(out, "            inbound-interface {}", quote(iif)).ok();
+                }
+                if let Some(proto) = &rule.protocol {
+                    writeln!(out, "            protocol {}", quote(proto)).ok();
+                }
+                if let Some(dp) = &rule.destination_port {
+                    writeln!(out, "            destination port {}", quote(dp)).ok();
+                }
+                if let Some(ta) = &rule.translation_address {
+                    writeln!(out, "            translation address {}", quote(ta)).ok();
+                }
+                if let Some(tp) = &rule.translation_port {
+                    writeln!(out, "            translation port {}", quote(tp)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        writeln!(out, "}}").ok();
+    }
+
+    // routing
+    if !config.routing.r#static.is_empty() {
+        writeln!(out, "routing {{").ok();
+        writeln!(out, "    static {{").ok();
+        for (prefix, r) in &config.routing.r#static {
+            writeln!(out, "        route {prefix} {{").ok();
+            if let Some(nh) = &r.next_hop {
+                writeln!(out, "            next-hop {}", quote(nh)).ok();
+            }
+            if let Some(d) = r.distance {
+                writeln!(out, "            distance {d}").ok();
+            }
+            writeln!(out, "        }}").ok();
+        }
+        writeln!(out, "    }}").ok();
+        writeln!(out, "}}").ok();
+    }
+
+    // service
+    if !config.service.dhcp_server.network.is_empty()
+        || !config.service.dns_forwarder.listen_address.is_empty()
+        || !config.service.dns_forwarder.upstream.is_empty()
+    {
+        writeln!(out, "service {{").ok();
+        if !config.service.dhcp_server.network.is_empty() {
+            writeln!(out, "    dhcp-server {{").ok();
+            for (cidr, net) in &config.service.dhcp_server.network {
+                writeln!(out, "        network {cidr} {{").ok();
+                if let Some(s) = &net.range_start {
+                    writeln!(out, "            range start {}", quote(s)).ok();
+                }
+                if let Some(e) = &net.range_stop {
+                    writeln!(out, "            range stop {}", quote(e)).ok();
+                }
+                if let Some(gw) = &net.default_router {
+                    writeln!(out, "            default-router {}", quote(gw)).ok();
+                }
+                for dns in &net.dns_server {
+                    writeln!(out, "            dns-server {}", quote(dns)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        if !config.service.dns_forwarder.listen_address.is_empty()
+            || !config.service.dns_forwarder.upstream.is_empty()
+        {
+            writeln!(out, "    dns-forwarder {{").ok();
+            for ip in &config.service.dns_forwarder.listen_address {
+                writeln!(out, "        listen-address {}", quote(ip)).ok();
+            }
+            for ip in &config.service.dns_forwarder.upstream {
+                writeln!(out, "        upstream {}", quote(ip)).ok();
+            }
+            if config.service.dns_forwarder.register_dhcp_leases {
+                writeln!(out, "        register-dhcp-leases true").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        writeln!(out, "}}").ok();
+    }
+
+    out
+}
+
+/// Render the configuration as flat `set ...` commands.
+pub fn render_commands(config: &Config) -> String {
+    let mut out = String::new();
+    writeln!(out, "set system host-name {}", quote(&config.system.host_name)).ok();
+    if let Some(d) = &config.system.domain_name {
+        writeln!(out, "set system domain-name {}", quote(d)).ok();
+    }
+    for s in &config.system.ntp.servers {
+        writeln!(out, "set system ntp server {}", quote(s)).ok();
+    }
+    writeln!(out, "set system ssh port {}", config.system.ssh.port).ok();
+
+    for (name, eth) in &config.interfaces.ethernet {
+        if let Some(desc) = &eth.description {
+            writeln!(out, "set interfaces ethernet {name} description {}", quote(desc)).ok();
+        }
+        for addr in &eth.address {
+            writeln!(out, "set interfaces ethernet {name} address {}", quote(addr)).ok();
+        }
+        for (vid, vlan) in &eth.vif {
+            if let Some(desc) = &vlan.description {
+                writeln!(
+                    out,
+                    "set interfaces ethernet {name} vif {vid} description {}",
+                    quote(desc)
+                )
+                .ok();
+            }
+            for addr in &vlan.address {
+                writeln!(
+                    out,
+                    "set interfaces ethernet {name} vif {vid} address {}",
+                    quote(addr)
+                )
+                .ok();
+            }
+        }
+    }
+
+    for (zname, zone) in &config.firewall.zones {
+        for iface in &zone.interfaces {
+            writeln!(out, "set firewall zone {zname} interface {}", quote(iface)).ok();
+        }
+    }
+    for (from_z, targets) in &config.firewall.policies {
+        for (to_z, policy) in targets {
+            writeln!(
+                out,
+                "set firewall policy from {from_z} to {to_z} default-action {}",
+                policy.default_action
+            )
+            .ok();
+            for (rnum, rule) in &policy.rules {
+                writeln!(
+                    out,
+                    "set firewall policy from {from_z} to {to_z} rule {rnum} action {}",
+                    rule.action
+                )
+                .ok();
+                if let Some(proto) = &rule.protocol {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} protocol {}",
+                        quote(proto)
+                    )
+                    .ok();
+                }
+                for p in &rule.destination.port {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} destination port {}",
+                        quote(p)
+                    )
+                    .ok();
+                }
+            }
+        }
+    }
+
+    for (rnum, rule) in &config.nat.source {
+        if let Some(oif) = &rule.outbound_interface {
+            writeln!(out, "set nat source rule {rnum} outbound-interface {}", quote(oif)).ok();
+        }
+        if let Some(src) = &rule.source_address {
+            writeln!(out, "set nat source rule {rnum} source address {}", quote(src)).ok();
+        }
+        if let Some(tr) = &rule.translation_address {
+            writeln!(out, "set nat source rule {rnum} translation address {}", quote(tr)).ok();
+        }
+    }
+
+    for (prefix, r) in &config.routing.r#static {
+        if let Some(nh) = &r.next_hop {
+            writeln!(out, "set routing static route {prefix} next-hop {}", quote(nh)).ok();
+        }
+    }
+
+    out
+}
+
+/// Render the configuration in VyOS/JunOS curly-brace format, optionally scoped to `prefix`.
+pub fn render_curly_at(config: &Config, prefix: &[String]) -> String {
+    let full = render_curly(config);
+    if prefix.is_empty() {
+        return full;
+    }
+
+    let lines: Vec<&str> = full.lines().collect();
+    let mut start_idx = 0;
+    let mut depth = 0usize;
+
+    // Walk down matching each prefix token against block headers like `ethernet eth0 {`.
+    let mut matched = 0usize;
+    let mut i = 0usize;
+    while i < lines.len() && matched < prefix.len() {
+        let trimmed = lines[i].trim();
+        let header = trimmed.strip_suffix(" {").unwrap_or(trimmed);
+        let words: Vec<&str> = header.split_whitespace().collect();
+        let remaining = &prefix[matched..];
+
+        // Match 1 or 2 tokens (e.g. `interfaces`, or `ethernet eth0`, or `policy from lan to wan`).
+        if trimmed.ends_with(" {") && !words.is_empty() && remaining.len() >= words.len() {
+            let matches_all = words
+                .iter()
+                .zip(remaining.iter())
+                .all(|(w, p)| *w == p.as_str());
+            if matches_all {
+                matched += words.len();
+                depth += 1;
+                start_idx = i;
+                i += 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if matched < prefix.len() {
+        return String::new();
+    }
+
+    // Collect the matched block until its closing brace at the same indent.
+    let base_indent = lines[start_idx].len() - lines[start_idx].trim_start().len();
+    let mut out = String::new();
+    let mut brace_balance = 0isize;
+    for line in &lines[start_idx..] {
+        let trimmed = line.trim();
+        if trimmed.ends_with('{') {
+            brace_balance += 1;
+        }
+        if trimmed == "}" {
+            brace_balance -= 1;
+        }
+        let stripped = line.get(base_indent.min(line.len())..).unwrap_or(line);
+        writeln!(out, "{stripped}").ok();
+        if brace_balance <= 0 && depth > 0 {
+            break;
+        }
+    }
+    out
+}
+
+/// Render flat `set ...` commands, optionally filtered to a `prefix` subtree.
+pub fn render_commands_at(config: &Config, prefix: &[String]) -> String {
+    let full = render_commands(config);
+    if prefix.is_empty() {
+        return full;
+    }
+    let needle = format!("set {} ", prefix.join(" "));
+    let mut out = String::new();
+    for line in full.lines() {
+        if line.starts_with(&needle) {
+            writeln!(out, "{line}").ok();
+        }
+    }
+    out
+}
+
+/// Render the configuration as pretty-printed JSON.
+pub fn render_json(config: &Config) -> Result<String, ConfigError> {
+    Ok(serde_json::to_string_pretty(config)?)
+}
+
+/// Render a simple line-by-line diff between `running` and `candidate` `set` commands.
+pub fn render_diff(running: &Config, candidate: &Config) -> String {
+    let old_lines: Vec<String> = render_commands(running).lines().map(str::to_owned).collect();
+    let new_lines: Vec<String> = render_commands(candidate).lines().map(str::to_owned).collect();
+
+    let mut out = String::new();
+    for line in &old_lines {
+        if !new_lines.contains(line) {
+            writeln!(out, "- {line}").ok();
+        }
+    }
+    for line in &new_lines {
+        if !old_lines.contains(line) {
+            writeln!(out, "+ {line}").ok();
+        }
+    }
+    if out.is_empty() {
+        "No changes.\n".to_owned()
+    } else {
+        out
+    }
+}

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bramble-config",
+    "crates/bramble-cli",
+    "crates/bramble-dataplane",
+    "crates/bramble-services",
+    "crates/brambled",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+rustyline = "15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+bramble-config = { path = "crates/bramble-config" }
+bramble-cli = { path = "crates/bramble-cli" }
+bramble-dataplane = { path = "crates/bramble-dataplane" }
+bramble-services = { path = "crates/bramble-services" }

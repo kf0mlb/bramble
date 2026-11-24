@@ -1,0 +1,410 @@
+//! Typed configuration schema and semantic validation for Bramble.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Errors produced when parsing, mutating, or validating a configuration.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("invalid configuration path: {0}")]
+    InvalidPath(String),
+
+    #[error("missing value for `{0}`")]
+    MissingValue(String),
+
+    #[error("invalid value `{value}` for `{field}`: {reason}")]
+    InvalidValue {
+        field: String,
+        value: String,
+        reason: String,
+    },
+
+    #[error("validation failed: {0}")]
+    Validation(String),
+
+    #[error("revision {0} not found in rollback history")]
+    RevisionNotFound(usize),
+
+    #[error("serialization error: {0}")]
+    Serde(#[from] serde_json::Error),
+
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Top-level Bramble router configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub system: SystemConfig,
+    pub interfaces: InterfacesConfig,
+    pub firewall: FirewallConfig,
+    pub nat: NatConfig,
+    pub routing: RoutingConfig,
+    pub service: ServiceConfig,
+}
+
+impl Config {
+    /// Validate cross-section invariants before committing a configuration.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.system.host_name.trim().is_empty() {
+            return Err(ConfigError::Validation(
+                "system host-name cannot be empty".into(),
+            ));
+        }
+
+        if self.firewall.zones.contains_key("local") {
+            return Err(ConfigError::Validation(
+                "`local` is a built-in zone and cannot be explicitly defined".into(),
+            ));
+        }
+
+        let mut iface_to_zone: HashMap<&str, &str> = HashMap::new();
+        for (zone_name, zone) in &self.firewall.zones {
+            for iface in &zone.interfaces {
+                if let Some(prev) = iface_to_zone.insert(iface.as_str(), zone_name.as_str()) {
+                    return Err(ConfigError::Validation(format!(
+                        "interface `{iface}` is assigned to both zone `{prev}` and `{zone_name}`"
+                    )));
+                }
+            }
+        }
+
+        for (from_zone, targets) in &self.firewall.policies {
+            if !self.zone_exists(from_zone) {
+                return Err(ConfigError::Validation(format!(
+                    "firewall policy references unknown source zone `{from_zone}`"
+                )));
+            }
+            for to_zone in targets.keys() {
+                if !self.zone_exists(to_zone) {
+                    return Err(ConfigError::Validation(format!(
+                        "firewall policy references unknown destination zone `{to_zone}`"
+                    )));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn zone_exists(&self, name: &str) -> bool {
+        name == "local" || self.firewall.zones.contains_key(name)
+    }
+}
+
+/// Core system settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SystemConfig {
+    pub host_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    pub ntp: NtpConfig,
+    pub ssh: SshConfig,
+}
+
+impl Default for SystemConfig {
+    fn default() -> Self {
+        Self {
+            host_name: "bramble".to_owned(),
+            domain_name: None,
+            time_zone: None,
+            ntp: NtpConfig::default(),
+            ssh: SshConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NtpConfig {
+    pub servers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshConfig {
+    pub port: u16,
+}
+
+impl Default for SshConfig {
+    fn default() -> Self {
+        Self { port: 22 }
+    }
+}
+
+/// Network interfaces configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InterfacesConfig {
+    pub ethernet: BTreeMap<String, EthernetConfig>,
+    pub wireguard: BTreeMap<String, WireGuardConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EthernetConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    pub address: Vec<String>,
+    pub vif: BTreeMap<u16, VlanConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VlanConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub address: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WireGuardConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub address: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
+    pub peer: BTreeMap<String, WireGuardPeerConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WireGuardPeerConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    pub allowed_ips: Vec<String>,
+}
+
+/// Zone-based firewall configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FirewallConfig {
+    pub group: FirewallGroups,
+    pub zones: BTreeMap<String, ZoneConfig>,
+    /// Nested map: `policies[from_zone][to_zone]`.
+    pub policies: BTreeMap<String, BTreeMap<String, PolicyConfig>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FirewallGroups {
+    pub address_group: BTreeMap<String, Vec<String>>,
+    pub port_group: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ZoneConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub interfaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallAction {
+    Accept,
+    #[default]
+    Drop,
+    Reject,
+}
+
+impl std::fmt::Display for FirewallAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Accept => f.write_str("accept"),
+            Self::Drop => f.write_str("drop"),
+            Self::Reject => f.write_str("reject"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PolicyConfig {
+    pub default_action: FirewallAction,
+    pub rules: BTreeMap<u32, FirewallRule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FirewallRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub action: FirewallAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    pub source: RuleEndpoint,
+    pub destination: RuleEndpoint,
+    pub log: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuleEndpoint {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    pub port: Vec<String>,
+}
+
+/// Source and destination NAT configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NatConfig {
+    pub source: BTreeMap<u32, SourceNatRule>,
+    pub destination: BTreeMap<u32, DestNatRule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceNatRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outbound_interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation_address: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DestNatRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbound_interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination_port: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation_port: Option<String>,
+}
+
+/// Static and dynamic routing configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoutingConfig {
+    pub r#static: BTreeMap<String, StaticRouteConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StaticRouteConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_hop: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Built-in network services.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceConfig {
+    pub dhcp_server: DhcpServerConfig,
+    pub dns_forwarder: DnsForwarderConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DhcpServerConfig {
+    pub network: BTreeMap<String, DhcpNetworkConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DhcpNetworkConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range_stop: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_router: Option<String>,
+    pub dns_server: Vec<String>,
+    pub static_mapping: BTreeMap<String, DhcpStaticMapping>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DhcpStaticMapping {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DnsForwarderConfig {
+    pub listen_address: Vec<String>,
+    pub upstream: Vec<String>,
+    pub register_dhcp_leases: bool,
+}
+
+/// Validate an interface address string (`dhcp` or `<ip>/<prefix>`).
+pub(crate) fn validate_interface_address(field: &str, value: &str) -> Result<(), ConfigError> {
+    if value == "dhcp" {
+        return Ok(());
+    }
+    validate_cidr(field, value)
+}
+
+/// Validate a CIDR string (`<ip>/<prefix>`).
+pub(crate) fn validate_cidr(field: &str, value: &str) -> Result<(), ConfigError> {
+    let Some((ip_str, prefix_str)) = value.split_once('/') else {
+        return Err(ConfigError::InvalidValue {
+            field: field.into(),
+            value: value.into(),
+            reason: "expected CIDR notation (e.g. 10.10.1.1/24)".into(),
+        });
+    };
+    let ip: IpAddr = ip_str.parse().map_err(|_| ConfigError::InvalidValue {
+        field: field.into(),
+        value: value.into(),
+        reason: "invalid IP address".into(),
+    })?;
+    let prefix: u8 = prefix_str.parse().map_err(|_| ConfigError::InvalidValue {
+        field: field.into(),
+        value: value.into(),
+        reason: "invalid prefix length".into(),
+    })?;
+    let max_prefix = if ip.is_ipv4() { 32 } else { 128 };
+    if prefix > max_prefix {
+        return Err(ConfigError::InvalidValue {
+            field: field.into(),
+            value: value.into(),
+            reason: format!("prefix length must be <= {max_prefix}"),
+        });
+    }
+    Ok(())
+}
+
+/// Validate a standalone IP address string.
+pub(crate) fn validate_ip(field: &str, value: &str) -> Result<(), ConfigError> {
+    value.parse::<IpAddr>().map_err(|_| ConfigError::InvalidValue {
+        field: field.into(),
+        value: value.into(),
+        reason: "invalid IP address".into(),
+    })?;
+    Ok(())
+}

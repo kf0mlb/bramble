@@ -1,0 +1,630 @@
+//! Interactive VyOS-style CLI and command parser for Bramble.
+
+use std::fmt::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bramble_config::{
+    Config, ConfigStore, PathOption, complete_path, complete_path_options, render_json,
+};
+use rustyline::completion::Completer;
+use rustyline::config::CompletionType;
+use rustyline::error::ReadlineError;
+use rustyline::highlight::Highlighter;
+use rustyline::hint::Hinter;
+use rustyline::validate::Validator;
+use rustyline::{Config as RustyConfig, Context, Editor, Helper};
+
+/// Operating mode of the interactive shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Operational,
+    Configuration,
+}
+
+/// Interactive shell state shared with the tab-completer.
+pub struct ShellState {
+    pub store: ConfigStore,
+    pub mode: Mode,
+    pub edit_path: Vec<String>,
+    pub config_path: Option<PathBuf>,
+    pub pending_confirm: Option<(Instant, usize)>,
+}
+
+impl ShellState {
+    pub fn new(store: ConfigStore, config_path: Option<PathBuf>) -> Self {
+        Self {
+            store,
+            mode: Mode::Operational,
+            edit_path: Vec::new(),
+            config_path,
+            pending_confirm: None,
+        }
+    }
+
+    /// Format the current prompt including `[edit ...]` if inside a subtree.
+    pub fn prompt(&self) -> String {
+        let host = &self.store.running().system.host_name;
+        match self.mode {
+            Mode::Operational => format!("{host}> "),
+            Mode::Configuration => {
+                if self.edit_path.is_empty() {
+                    format!("{host}# ")
+                } else {
+                    format!("{host}# [edit {}] ", self.edit_path.join(" "))
+                }
+            }
+        }
+    }
+
+    /// Check and enforce an expired `commit-confirm` timer.
+    pub fn check_confirm_timeout(&mut self) -> Option<String> {
+        if let Some((deadline, rollback_rev)) = self.pending_confirm
+            && Instant::now() >= deadline
+        {
+            self.pending_confirm = None;
+            let _ = self.store.rollback(rollback_rev);
+            return Some(format!(
+                "commit-confirm timer expired; automatically rolled back to revision {rollback_rev}"
+            ));
+        }
+        None
+    }
+
+    /// Execute a single command line, returning `Ok(Some(output))` or `Ok(None)` to exit.
+    pub fn execute(&mut self, raw_line: &str) -> Result<Option<String>, String> {
+        let (cmd_part, pipe_part) = split_pipe(raw_line);
+        let tokens = tokenize(cmd_part)?;
+        if tokens.is_empty() {
+            return Ok(Some(String::new()));
+        }
+
+        // Contextual `?` or `help ...` at any command level.
+        if tokens.last().map(String::as_str) == Some("?") {
+            return Ok(Some(self.contextual_help(&tokens[..tokens.len() - 1])));
+        }
+        if tokens[0] == "help" && tokens.len() > 1 {
+            return Ok(Some(self.contextual_help(&tokens[1..])));
+        }
+
+        let output = match self.mode {
+            Mode::Operational => self.exec_operational(&tokens)?,
+            Mode::Configuration => self.exec_configuration(&tokens)?,
+        };
+
+        let Some(text) = output else {
+            return Ok(None);
+        };
+
+        if let Some(pipe) = pipe_part {
+            Ok(Some(apply_pipe(&text, pipe)?))
+        } else {
+            Ok(Some(text))
+        }
+    }
+
+    fn contextual_help(&self, prefix: &[String]) -> String {
+        match (self.mode, prefix.first().map(String::as_str)) {
+            (Mode::Operational, None) => operational_help().to_owned(),
+            (Mode::Operational, Some("show" | "sh")) => match prefix.len() {
+                1 => format_options(&[
+                    PathOption {
+                        name: "version".into(),
+                        description: "Show Bramble version",
+                    },
+                    PathOption {
+                        name: "configuration".into(),
+                        description: "Show running configuration",
+                    },
+                ]),
+                2 if matches!(prefix[1].as_str(), "configuration" | "config" | "conf") => {
+                    format_options(&[
+                        PathOption {
+                            name: "<cr>".into(),
+                            description: "Curly-brace format",
+                        },
+                        PathOption {
+                            name: "commands".into(),
+                            description: "Flat `set` commands",
+                        },
+                        PathOption {
+                            name: "json".into(),
+                            description: "Canonical JSON format",
+                        },
+                    ])
+                }
+                _ => "No further options.\n".into(),
+            },
+            (Mode::Configuration, None) => config_help().to_owned(),
+            (Mode::Configuration, Some("set" | "delete" | "del" | "edit")) => {
+                let mut full_prefix = self.edit_path.clone();
+                full_prefix.extend_from_slice(&prefix[1..]);
+                let opts = complete_path_options(self.store.candidate(), &full_prefix);
+                if opts.is_empty() {
+                    "  <value>    Enter a value for this option (no fixed sub-commands)\n".into()
+                } else {
+                    format_options(&opts)
+                }
+            }
+            (Mode::Configuration, Some("show" | "sh")) if prefix.len() == 1 => format_options(&[
+                PathOption {
+                    name: "<cr>".into(),
+                    description: "Candidate config in curly-brace format",
+                },
+                PathOption {
+                    name: "commands".into(),
+                    description: "Candidate config as `set` commands",
+                },
+                PathOption {
+                    name: "json".into(),
+                    description: "Candidate config as JSON",
+                },
+            ]),
+            (Mode::Configuration, Some("do")) => {
+                let saved = OperationalHelpView(&prefix[1..]);
+                saved.render()
+            }
+            _ => "No further help available at this level.\n".into(),
+        }
+    }
+
+    fn exec_operational(&mut self, tokens: &[String]) -> Result<Option<String>, String> {
+        match tokens[0].as_str() {
+            "configure" | "conf" => {
+                self.mode = Mode::Configuration;
+                self.edit_path.clear();
+                Ok(Some("Entering configuration mode.".into()))
+            }
+            "show" | "sh" => self.exec_show_operational(&tokens[1..]).map(Some),
+            "help" => Ok(Some(operational_help().into())),
+            "exit" | "quit" => Ok(None),
+            other => Err(format!("unknown operational command `{other}` (try `help` or `?`)")),
+        }
+    }
+
+    fn exec_show_operational(&self, args: &[String]) -> Result<String, String> {
+        match args.first().map(String::as_str) {
+            Some("version") | Some("ver") => Ok("Bramble 0.1.0\n".into()),
+            Some("configuration") | Some("config") | Some("conf") => {
+                match args.get(1).map(String::as_str) {
+                    None => Ok(self.store.show_running_curly()),
+                    Some("commands") | Some("cmds") => Ok(self.store.show_running_commands()),
+                    Some("json") => render_json(self.store.running())
+                        .map(|s| format!("{s}\n"))
+                        .map_err(|e| e.to_string()),
+                    Some(other) => Err(format!("unknown configuration format `{other}`")),
+                }
+            }
+            _ => Err("usage: show <version | configuration [commands|json]>".into()),
+        }
+    }
+
+    fn exec_configuration(&mut self, tokens: &[String]) -> Result<Option<String>, String> {
+        match tokens[0].as_str() {
+            "set" => {
+                let mut full = self.edit_path.clone();
+                full.extend_from_slice(&tokens[1..]);
+                self.store.set(&full).map_err(|e| e.to_string())?;
+                Ok(Some(String::new()))
+            }
+            "delete" | "del" => {
+                let mut full = self.edit_path.clone();
+                full.extend_from_slice(&tokens[1..]);
+                self.store.delete(&full).map_err(|e| e.to_string())?;
+                Ok(Some(String::new()))
+            }
+            "edit" => {
+                if tokens.len() < 2 {
+                    return Err("usage: edit <path...>".into());
+                }
+                self.edit_path.extend_from_slice(&tokens[1..]);
+                Ok(Some(String::new()))
+            }
+            "up" => {
+                self.edit_path.pop();
+                Ok(Some(String::new()))
+            }
+            "top" => {
+                self.edit_path.clear();
+                Ok(Some(String::new()))
+            }
+            "show" | "sh" => match tokens.get(1).map(String::as_str) {
+                None => Ok(Some(self.store.show_candidate_curly_at(&self.edit_path))),
+                Some("commands") => {
+                    Ok(Some(self.store.show_candidate_commands_at(&self.edit_path)))
+                }
+                Some("json") => render_json(self.store.candidate())
+                    .map(|s| Some(format!("{s}\n")))
+                    .map_err(|e| e.to_string()),
+                Some(other) => Err(format!("unknown show option `{other}`")),
+            },
+            "load" => {
+                let target = tokens
+                    .get(1)
+                    .map(PathBuf::from)
+                    .ok_or_else(|| "usage: load <path>".to_owned())?;
+                self.store.load_file(&target).map_err(|e| e.to_string())?;
+                Ok(Some(format!(
+                    "Loaded configuration from {} into candidate (use `compare` and `commit`).\n",
+                    target.display()
+                )))
+            }
+            "compare" => Ok(Some(self.store.compare())),
+            "commit" => match self.store.commit().map_err(|e| e.to_string())? {
+                Some(rev) => Ok(Some(format!("Committed revision {rev}.\n"))),
+                None => Ok(Some("No configuration changes to commit.\n".into())),
+            },
+            "commit-confirm" => {
+                let mins: u64 = match tokens.get(1) {
+                    Some(s) => s.parse().map_err(|_| format!("invalid minutes `{s}`"))?,
+                    None => 5,
+                };
+                match self.store.commit().map_err(|e| e.to_string())? {
+                    Some(rev) => {
+                        let deadline = Instant::now() + Duration::from_secs(mins * 60);
+                        self.pending_confirm = Some((deadline, rev));
+                        Ok(Some(format!(
+                            "Committed revision {rev}. Run `confirm` within {mins}m or it will roll back.\n"
+                        )))
+                    }
+                    None => Ok(Some("No configuration changes to commit.\n".into())),
+                }
+            }
+            "confirm" => {
+                if self.pending_confirm.take().is_some() {
+                    Ok(Some("Commit confirmed.\n".into()))
+                } else {
+                    Ok(Some("No pending commit-confirm to confirm.\n".into()))
+                }
+            }
+            "discard" => {
+                self.store.discard();
+                Ok(Some("Uncommitted changes discarded.\n".into()))
+            }
+            "rollback" => {
+                let rev: usize = tokens
+                    .get(1)
+                    .ok_or_else(|| "usage: rollback <revision>".to_owned())?
+                    .parse()
+                    .map_err(|_| "revision must be a positive integer".to_owned())?;
+                self.store.rollback(rev).map_err(|e| e.to_string())?;
+                Ok(Some(format!("Rolled back to revision {rev}.\n")))
+            }
+            "save" => {
+                let target = tokens
+                    .get(1)
+                    .map(PathBuf::from)
+                    .or_else(|| self.config_path.clone())
+                    .ok_or_else(|| "no config file path specified (use `save <path>`)".to_owned())?;
+                self.store.save_json_file(&target).map_err(|e| e.to_string())?;
+                Ok(Some(format!("Saved configuration to {}.\n", target.display())))
+            }
+            "do" => {
+                if tokens.len() < 2 {
+                    return Err("usage: do <operational-command>".into());
+                }
+                self.exec_operational(&tokens[1..])
+            }
+            "help" => Ok(Some(config_help().into())),
+            "exit" => {
+                if tokens.get(1).map(String::as_str) == Some("discard") {
+                    self.store.discard();
+                    self.mode = Mode::Operational;
+                    self.edit_path.clear();
+                    return Ok(Some(
+                        "Discarded uncommitted changes; exiting configuration mode.\n".into(),
+                    ));
+                }
+                if self.store.is_dirty() {
+                    return Err(
+                        "uncommitted changes exist (use `commit`, `discard`, or `exit discard`)"
+                            .into(),
+                    );
+                }
+                self.mode = Mode::Operational;
+                self.edit_path.clear();
+                Ok(Some("Exiting configuration mode.\n".into()))
+            }
+            other => Err(format!("unknown configuration command `{other}` (try `help` or `?`)")),
+        }
+    }
+}
+
+struct OperationalHelpView<'a>(&'a [String]);
+
+impl OperationalHelpView<'_> {
+    fn render(&self) -> String {
+        if self.0.is_empty() {
+            operational_help().to_owned()
+        } else {
+            "Use `show version` or `show configuration [commands|json]`.\n".to_owned()
+        }
+    }
+}
+
+fn format_options(opts: &[PathOption]) -> String {
+    let width = opts.iter().map(|o| o.name.len()).max().unwrap_or(0).max(12);
+    let mut out = String::new();
+    for opt in opts {
+        writeln!(out, "  {:<width$}  {}", opt.name, opt.description).ok();
+    }
+    out
+}
+
+/// Format the shell prompt for the current configuration and mode.
+pub fn prompt(config: &Config, mode: Mode) -> String {
+    let suffix = match mode {
+        Mode::Operational => '>',
+        Mode::Configuration => '#',
+    };
+    format!("{}{}", config.system.host_name, suffix)
+}
+
+#[derive(Clone)]
+struct BrambleHelper {
+    state: Arc<Mutex<ShellState>>,
+}
+
+impl Helper for BrambleHelper {}
+impl Hinter for BrambleHelper {
+    type Hint = String;
+}
+impl Highlighter for BrambleHelper {}
+impl Validator for BrambleHelper {}
+
+impl Completer for BrambleHelper {
+    type Candidate = String;
+
+    fn complete(
+        &self,
+        line: &str,
+        pos: usize,
+        _ctx: &Context<'_>,
+    ) -> rustyline::Result<(usize, Vec<String>)> {
+        let before = &line[..pos];
+        let ends_with_space = before.ends_with(char::is_whitespace);
+        let mut parts: Vec<String> = before.split_whitespace().map(str::to_owned).collect();
+        let current = if ends_with_space {
+            String::new()
+        } else {
+            parts.pop().unwrap_or_default()
+        };
+        let start = pos - current.len();
+
+        let state = self.state.lock().expect("shell state lock");
+        let options: Vec<String> = match (state.mode, parts.first().map(String::as_str)) {
+            (Mode::Operational, None) => ["configure", "show", "help", "exit"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => {
+                ["version", "configuration"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            }
+            (Mode::Configuration, None) => [
+                "set",
+                "delete",
+                "edit",
+                "up",
+                "top",
+                "show",
+                "compare",
+                "commit",
+                "commit-confirm",
+                "confirm",
+                "discard",
+                "rollback",
+                "save",
+                "load",
+                "do",
+                "help",
+                "exit",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            (Mode::Configuration, Some("set" | "delete" | "del" | "edit")) => {
+                let mut prefix = state.edit_path.clone();
+                prefix.extend_from_slice(&parts[1..]);
+                complete_path(state.store.candidate(), &prefix)
+            }
+            _ => Vec::new(),
+        };
+
+        let matches = options
+            .into_iter()
+            .filter(|opt| opt.starts_with(&current))
+            .collect();
+        Ok((start, matches))
+    }
+}
+
+/// Run the interactive Bramble REPL.
+pub fn run_repl(store: ConfigStore, config_path: Option<PathBuf>) -> Result<(), String> {
+    let state = Arc::new(Mutex::new(ShellState::new(store, config_path)));
+    let helper = BrambleHelper {
+        state: Arc::clone(&state),
+    };
+
+    let rl_cfg = RustyConfig::builder()
+        .completion_type(CompletionType::List)
+        .build();
+    let mut rl = Editor::with_config(rl_cfg).map_err(|e| e.to_string())?;
+    rl.set_helper(Some(helper));
+
+    loop {
+        let prompt_str = {
+            let mut guard = state.lock().expect("shell state lock");
+            if let Some(msg) = guard.check_confirm_timeout() {
+                println!("{msg}");
+            }
+            guard.prompt()
+        };
+
+        match rl.readline(&prompt_str) {
+            Ok(line) => {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    let _ = rl.add_history_entry(trimmed);
+                }
+                let mut guard = state.lock().expect("shell state lock");
+                match guard.execute(trimmed) {
+                    Ok(Some(out)) => {
+                        if !out.is_empty() {
+                            print!("{out}");
+                            if !out.ends_with('\n') {
+                                println!();
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => eprintln!("error: {err}"),
+                }
+            }
+            Err(ReadlineError::Interrupted) => continue,
+            Err(ReadlineError::Eof) => break,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+
+    Ok(())
+}
+
+fn split_pipe(line: &str) -> (&str, Option<&str>) {
+    let mut in_quotes = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '|' if !in_quotes => return (&line[..idx], Some(line[idx + 1..].trim())),
+            _ => {}
+        }
+    }
+    (line, None)
+}
+
+fn apply_pipe(input: &str, pipe_expr: &str) -> Result<String, String> {
+    let parts: Vec<&str> = pipe_expr.split_whitespace().collect();
+    match parts.as_slice() {
+        ["include" | "inc" | "match", pat] => {
+            let lines: Vec<&str> = input.lines().filter(|l| l.contains(pat)).collect();
+            Ok(if lines.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", lines.join("\n"))
+            })
+        }
+        ["exclude" | "exc", pat] => {
+            let lines: Vec<&str> = input.lines().filter(|l| !l.contains(pat)).collect();
+            Ok(if lines.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", lines.join("\n"))
+            })
+        }
+        ["count"] => Ok(format!("{}\n", input.lines().count())),
+        _ => Err(format!("unsupported pipe filter `{pipe_expr}`")),
+    }
+}
+
+fn tokenize(input: &str) -> Result<Vec<String>, String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '\\' if in_quotes => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if in_quotes {
+        return Err("unterminated double quote".into());
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
+fn operational_help() -> &'static str {
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show configuration [fmt]        Show running config (curly, commands, json)\n  exit                            Exit the shell\n"
+}
+
+fn config_help() -> &'static str {
+    "Configuration commands (append `?` to any command for sub-options):\n  set <path...>                   Set a configuration value\n  delete <path...>                Delete a configuration value or subtree\n  edit <path...> | up | top       Navigate configuration hierarchy\n  show [commands | json]          Show candidate configuration\n  compare                         Diff running vs. candidate configuration\n  commit                          Apply candidate configuration\n  commit-confirm [minutes]        Commit with automatic rollback timer\n  confirm                         Confirm a pending commit-confirm\n  discard                         Discard uncommitted changes\n  rollback <rev>                  Revert to a previous revision\n  save [path]                     Save running config to JSON\n  load <path>                     Load JSON or `set`-command file into candidate\n  do <operational-cmd>            Run an operational command\n  exit [discard]                  Return to operational mode\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_reflects_mode_and_hostname() {
+        let cfg = Config::default();
+        assert_eq!(prompt(&cfg, Mode::Operational), "bramble>");
+        assert_eq!(prompt(&cfg, Mode::Configuration), "bramble#");
+    }
+
+    #[test]
+    fn shell_workflow_set_edit_commit_and_pipe() {
+        let mut shell = ShellState::new(ConfigStore::default(), None);
+        shell.execute("configure").unwrap();
+        shell.execute("edit interfaces ethernet eth0").unwrap();
+        shell.execute("set description \"WAN - Fiber\"").unwrap();
+        shell.execute("set address dhcp").unwrap();
+        shell.execute("top").unwrap();
+        shell.execute("commit").unwrap();
+
+        let out = shell
+            .execute("do show configuration commands | include eth0")
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("WAN - Fiber"));
+        assert!(out.contains("address dhcp"));
+    }
+
+    #[test]
+    fn contextual_help_lists_suboptions_with_descriptions() {
+        let mut shell = ShellState::new(ConfigStore::default(), None);
+        shell.execute("configure").unwrap();
+
+        let help = shell.execute("set system ?").unwrap().unwrap();
+        assert!(help.contains("host-name"));
+        assert!(help.contains("ntp"));
+        assert!(help.contains("ssh"));
+
+        let fw_help = shell.execute("help set firewall policy from").unwrap().unwrap();
+        assert!(fw_help.contains("local"));
+    }
+
+    #[test]
+    fn scoped_show_inside_edit_renders_only_subtree() {
+        let mut shell = ShellState::new(ConfigStore::default(), None);
+        shell.execute("configure").unwrap();
+        shell.execute("set system host-name router").unwrap();
+        shell.execute("set interfaces ethernet eth0 address dhcp").unwrap();
+        shell.execute("edit interfaces ethernet eth0").unwrap();
+
+        let scoped = shell.execute("show").unwrap().unwrap();
+        assert!(scoped.contains("ethernet eth0"));
+        assert!(!scoped.contains("host-name"));
+
+        let cmds = shell.execute("show commands").unwrap().unwrap();
+        assert!(cmds.contains("set interfaces ethernet eth0 address dhcp"));
+        assert!(!cmds.contains("host-name"));
+    }
+}

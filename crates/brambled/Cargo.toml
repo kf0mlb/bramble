@@ -1,0 +1,11 @@
+[package]
+name = "brambled"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bramble-cli.workspace = true
+bramble-config.workspace = true
+bramble-dataplane.workspace = true
+bramble-services.workspace = true

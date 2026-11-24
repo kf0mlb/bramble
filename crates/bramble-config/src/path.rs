@@ -1,0 +1,1031 @@
+//! Path-based `set` / `delete` engine and tab-completion / contextual help tree.
+
+use crate::schema::{
+    Config, ConfigError, DestNatRule, DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig,
+    FirewallAction, FirewallRule, PolicyConfig, SourceNatRule, StaticRouteConfig, VlanConfig,
+    WireGuardConfig, WireGuardPeerConfig, ZoneConfig, validate_cidr, validate_interface_address,
+    validate_ip,
+};
+
+/// A single completion or contextual-help entry at a configuration path level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathOption {
+    pub name: String,
+    pub description: &'static str,
+}
+
+impl PathOption {
+    fn new(name: impl Into<String>, description: &'static str) -> Self {
+        Self {
+            name: name.into(),
+            description,
+        }
+    }
+}
+
+fn need<'a>(path: &'a [String], idx: usize, ctx: &str) -> Result<&'a str, ConfigError> {
+    path.get(idx)
+        .map(String::as_str)
+        .ok_or_else(|| ConfigError::MissingValue(ctx.to_owned()))
+}
+
+fn parse_port_u16(field: &str, val: &str) -> Result<u16, ConfigError> {
+    val.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+        field: field.into(),
+        value: val.into(),
+        reason: "expected port number (0-65535)".into(),
+    })
+}
+
+fn parse_u32(field: &str, val: &str) -> Result<u32, ConfigError> {
+    val.parse::<u32>().map_err(|_| ConfigError::InvalidValue {
+        field: field.into(),
+        value: val.into(),
+        reason: "expected positive integer".into(),
+    })
+}
+
+fn parse_action(val: &str) -> Result<FirewallAction, ConfigError> {
+    match val {
+        "accept" => Ok(FirewallAction::Accept),
+        "drop" => Ok(FirewallAction::Drop),
+        "reject" => Ok(FirewallAction::Reject),
+        _ => Err(ConfigError::InvalidValue {
+            field: "action".into(),
+            value: val.into(),
+            reason: "expected accept, drop, or reject".into(),
+        }),
+    }
+}
+
+fn push_unique(vec: &mut Vec<String>, val: &str) {
+    if !vec.iter().any(|existing| existing == val) {
+        vec.push(val.to_owned());
+    }
+}
+
+fn remove_item(vec: &mut Vec<String>, val: &str) {
+    vec.retain(|existing| existing != val);
+}
+
+/// Apply a hierarchical `set` path to `config`.
+pub fn apply_set(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    let top = need(path, 0, "top-level section")?;
+    match top {
+        "system" => set_system(config, &path[1..]),
+        "interfaces" => set_interfaces(config, &path[1..]),
+        "firewall" => set_firewall(config, &path[1..]),
+        "nat" => set_nat(config, &path[1..]),
+        "routing" => set_routing(config, &path[1..]),
+        "service" => set_service(config, &path[1..]),
+        other => Err(ConfigError::InvalidPath(other.to_owned())),
+    }
+}
+
+/// Apply a hierarchical `delete` path to `config`.
+pub fn apply_delete(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    let top = need(path, 0, "top-level section")?;
+    match top {
+        "system" => delete_system(config, &path[1..]),
+        "interfaces" => delete_interfaces(config, &path[1..]),
+        "firewall" => delete_firewall(config, &path[1..]),
+        "nat" => delete_nat(config, &path[1..]),
+        "routing" => delete_routing(config, &path[1..]),
+        "service" => delete_service(config, &path[1..]),
+        other => Err(ConfigError::InvalidPath(other.to_owned())),
+    }
+}
+
+fn set_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "system option")? {
+        "host-name" => config.system.host_name = need(path, 1, "host-name")?.to_owned(),
+        "domain-name" => config.system.domain_name = Some(need(path, 1, "domain-name")?.to_owned()),
+        "time-zone" => config.system.time_zone = Some(need(path, 1, "time-zone")?.to_owned()),
+        "ntp" => {
+            if need(path, 1, "ntp option")? != "server" {
+                return Err(ConfigError::InvalidPath(path[1].clone()));
+            }
+            push_unique(&mut config.system.ntp.servers, need(path, 2, "ntp server")?);
+        }
+        "ssh" => {
+            if need(path, 1, "ssh option")? != "port" {
+                return Err(ConfigError::InvalidPath(path[1].clone()));
+            }
+            config.system.ssh.port = parse_port_u16("ssh port", need(path, 2, "ssh port")?)?;
+        }
+        other => return Err(ConfigError::InvalidPath(format!("system {other}"))),
+    }
+    Ok(())
+}
+
+fn delete_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "system option")? {
+        "domain-name" => config.system.domain_name = None,
+        "time-zone" => config.system.time_zone = None,
+        "ntp" => {
+            if path.len() == 1 {
+                config.system.ntp.servers.clear();
+            } else if path[1] == "server" {
+                if let Some(srv) = path.get(2) {
+                    remove_item(&mut config.system.ntp.servers, srv);
+                } else {
+                    config.system.ntp.servers.clear();
+                }
+            }
+        }
+        other => return Err(ConfigError::InvalidPath(format!("system {other}"))),
+    }
+    Ok(())
+}
+
+fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "interface type")? {
+        "ethernet" => {
+            let ifname = need(path, 1, "ethernet interface name")?.to_owned();
+            let eth = config
+                .interfaces
+                .ethernet
+                .entry(ifname)
+                .or_insert_with(EthernetConfig::default);
+            match need(path, 2, "ethernet property")? {
+                "description" => eth.description = Some(need(path, 3, "description")?.to_owned()),
+                "mac" => eth.mac = Some(need(path, 3, "mac address")?.to_owned()),
+                "address" => {
+                    let addr = need(path, 3, "address")?;
+                    validate_interface_address("ethernet address", addr)?;
+                    push_unique(&mut eth.address, addr);
+                }
+                "vif" => {
+                    let vid_str = need(path, 3, "vlan id")?;
+                    let vid: u16 = vid_str.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "vif".into(),
+                        value: vid_str.into(),
+                        reason: "expected VLAN ID (1-4094)".into(),
+                    })?;
+                    if vid == 0 || vid > 4094 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "vif".into(),
+                            value: vid_str.into(),
+                            reason: "VLAN ID must be between 1 and 4094".into(),
+                        });
+                    }
+                    let vlan = eth.vif.entry(vid).or_insert_with(VlanConfig::default);
+                    match need(path, 4, "vif property")? {
+                        "description" => {
+                            vlan.description = Some(need(path, 5, "description")?.to_owned())
+                        }
+                        "address" => {
+                            let addr = need(path, 5, "vlan address")?;
+                            validate_interface_address("vif address", addr)?;
+                            push_unique(&mut vlan.address, addr);
+                        }
+                        other => return Err(ConfigError::InvalidPath(format!("vif {other}"))),
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("ethernet {other}"))),
+            }
+        }
+        "wireguard" => {
+            let ifname = need(path, 1, "wireguard interface name")?.to_owned();
+            let wg = config
+                .interfaces
+                .wireguard
+                .entry(ifname)
+                .or_insert_with(WireGuardConfig::default);
+            match need(path, 2, "wireguard property")? {
+                "description" => wg.description = Some(need(path, 3, "description")?.to_owned()),
+                "address" => {
+                    let addr = need(path, 3, "address")?;
+                    validate_cidr("wireguard address", addr)?;
+                    push_unique(&mut wg.address, addr);
+                }
+                "listen-port" => {
+                    wg.listen_port = Some(parse_port_u16(
+                        "wireguard listen-port",
+                        need(path, 3, "listen-port")?,
+                    )?);
+                }
+                "private-key" => wg.private_key = Some(need(path, 3, "private-key")?.to_owned()),
+                "peer" => {
+                    let peer_name = need(path, 3, "peer name")?.to_owned();
+                    let peer = wg
+                        .peer
+                        .entry(peer_name)
+                        .or_insert_with(WireGuardPeerConfig::default);
+                    match need(path, 4, "peer property")? {
+                        "public-key" => {
+                            peer.public_key = Some(need(path, 5, "public-key")?.to_owned())
+                        }
+                        "endpoint" => peer.endpoint = Some(need(path, 5, "endpoint")?.to_owned()),
+                        "allowed-ips" => {
+                            let cidr = need(path, 5, "allowed-ips")?;
+                            validate_cidr("allowed-ips", cidr)?;
+                            push_unique(&mut peer.allowed_ips, cidr);
+                        }
+                        other => return Err(ConfigError::InvalidPath(format!("peer {other}"))),
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("wireguard {other}"))),
+            }
+        }
+        other => return Err(ConfigError::InvalidPath(format!("interfaces {other}"))),
+    }
+    Ok(())
+}
+
+fn delete_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "interface type")? {
+        "ethernet" => {
+            let ifname = need(path, 1, "ethernet interface name")?;
+            if path.len() == 2 {
+                config.interfaces.ethernet.remove(ifname);
+                return Ok(());
+            }
+            let Some(eth) = config.interfaces.ethernet.get_mut(ifname) else {
+                return Ok(());
+            };
+            match path[2].as_str() {
+                "description" => eth.description = None,
+                "mac" => eth.mac = None,
+                "address" => {
+                    if let Some(addr) = path.get(3) {
+                        remove_item(&mut eth.address, addr);
+                    } else {
+                        eth.address.clear();
+                    }
+                }
+                "vif" => {
+                    let vid: u16 = parse_port_u16("vif", need(path, 3, "vlan id")?)?;
+                    if path.len() == 4 {
+                        eth.vif.remove(&vid);
+                    } else if let Some(vlan) = eth.vif.get_mut(&vid) {
+                        match path[4].as_str() {
+                            "description" => vlan.description = None,
+                            "address" => {
+                                if let Some(addr) = path.get(5) {
+                                    remove_item(&mut vlan.address, addr);
+                                } else {
+                                    vlan.address.clear();
+                                }
+                            }
+                            other => return Err(ConfigError::InvalidPath(format!("vif {other}"))),
+                        }
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("ethernet {other}"))),
+            }
+        }
+        "wireguard" => {
+            let ifname = need(path, 1, "wireguard interface name")?;
+            if path.len() == 2 {
+                config.interfaces.wireguard.remove(ifname);
+            } else if let Some(wg) = config.interfaces.wireguard.get_mut(ifname) {
+                match path[2].as_str() {
+                    "description" => wg.description = None,
+                    "listen-port" => wg.listen_port = None,
+                    "private-key" => wg.private_key = None,
+                    "address" => {
+                        if let Some(addr) = path.get(3) {
+                            remove_item(&mut wg.address, addr);
+                        } else {
+                            wg.address.clear();
+                        }
+                    }
+                    "peer" => {
+                        let peer_name = need(path, 3, "peer name")?;
+                        if path.len() == 4 {
+                            wg.peer.remove(peer_name);
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("wireguard {other}"))),
+                }
+            }
+        }
+        other => return Err(ConfigError::InvalidPath(format!("interfaces {other}"))),
+    }
+    Ok(())
+}
+
+fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "firewall section")? {
+        "zone" => {
+            let zone_name = need(path, 1, "zone name")?.to_owned();
+            let zone = config
+                .firewall
+                .zones
+                .entry(zone_name)
+                .or_insert_with(ZoneConfig::default);
+            match need(path, 2, "zone property")? {
+                "description" => zone.description = Some(need(path, 3, "description")?.to_owned()),
+                "interface" => {
+                    push_unique(&mut zone.interfaces, need(path, 3, "interface name")?)
+                }
+                other => return Err(ConfigError::InvalidPath(format!("zone {other}"))),
+            }
+        }
+        "group" => match need(path, 1, "group type")? {
+            "address-group" => {
+                let name = need(path, 2, "address-group name")?.to_owned();
+                if need(path, 3, "address-group property")? != "address" {
+                    return Err(ConfigError::InvalidPath(path[3].clone()));
+                }
+                let entry = config.firewall.group.address_group.entry(name).or_default();
+                push_unique(entry, need(path, 4, "address")?);
+            }
+            "port-group" => {
+                let name = need(path, 2, "port-group name")?.to_owned();
+                if need(path, 3, "port-group property")? != "port" {
+                    return Err(ConfigError::InvalidPath(path[3].clone()));
+                }
+                let entry = config.firewall.group.port_group.entry(name).or_default();
+                push_unique(entry, need(path, 4, "port")?);
+            }
+            other => return Err(ConfigError::InvalidPath(format!("group {other}"))),
+        },
+        "policy" => {
+            if need(path, 1, "from")? != "from" || need(path, 3, "to")? != "to" {
+                return Err(ConfigError::InvalidPath(
+                    "expected `firewall policy from <zone> to <zone> ...`".into(),
+                ));
+            }
+            let from_zone = need(path, 2, "source zone")?.to_owned();
+            let to_zone = need(path, 4, "destination zone")?.to_owned();
+            let policy = config
+                .firewall
+                .policies
+                .entry(from_zone)
+                .or_default()
+                .entry(to_zone)
+                .or_insert_with(PolicyConfig::default);
+            match need(path, 5, "policy property")? {
+                "default-action" => {
+                    policy.default_action = parse_action(need(path, 6, "default-action")?)?;
+                }
+                "rule" => {
+                    let rule_num = parse_u32("rule", need(path, 6, "rule number")?)?;
+                    let rule = policy
+                        .rules
+                        .entry(rule_num)
+                        .or_insert_with(FirewallRule::default);
+                    match need(path, 7, "rule property")? {
+                        "description" => {
+                            rule.description = Some(need(path, 8, "description")?.to_owned())
+                        }
+                        "action" => rule.action = parse_action(need(path, 8, "action")?)?,
+                        "protocol" => rule.protocol = Some(need(path, 8, "protocol")?.to_owned()),
+                        "log" => rule.log = need(path, 8, "log")? == "enable",
+                        "source" => match need(path, 8, "source property")? {
+                            "address" => {
+                                rule.source.address = Some(need(path, 9, "address")?.to_owned())
+                            }
+                            "port" => {
+                                push_unique(&mut rule.source.port, need(path, 9, "port")?)
+                            }
+                            other => {
+                                return Err(ConfigError::InvalidPath(format!("source {other}")));
+                            }
+                        },
+                        "destination" => match need(path, 8, "destination property")? {
+                            "address" => {
+                                rule.destination.address =
+                                    Some(need(path, 9, "address")?.to_owned())
+                            }
+                            "port" => {
+                                push_unique(&mut rule.destination.port, need(path, 9, "port")?)
+                            }
+                            other => {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "destination {other}"
+                                )));
+                            }
+                        },
+                        other => return Err(ConfigError::InvalidPath(format!("rule {other}"))),
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("policy {other}"))),
+            }
+        }
+        other => return Err(ConfigError::InvalidPath(format!("firewall {other}"))),
+    }
+    Ok(())
+}
+
+fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "firewall section")? {
+        "zone" => {
+            let zone_name = need(path, 1, "zone name")?;
+            if path.len() == 2 {
+                config.firewall.zones.remove(zone_name);
+            } else if let Some(zone) = config.firewall.zones.get_mut(zone_name) {
+                match path[2].as_str() {
+                    "description" => zone.description = None,
+                    "interface" => {
+                        if let Some(iface) = path.get(3) {
+                            remove_item(&mut zone.interfaces, iface);
+                        } else {
+                            zone.interfaces.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("zone {other}"))),
+                }
+            }
+        }
+        "policy" => {
+            if need(path, 1, "from")? != "from" || need(path, 3, "to")? != "to" {
+                return Err(ConfigError::InvalidPath(
+                    "expected `firewall policy from <zone> to <zone>`".into(),
+                ));
+            }
+            let from_zone = need(path, 2, "source zone")?;
+            let to_zone = need(path, 4, "destination zone")?;
+            if path.len() == 5 {
+                if let Some(targets) = config.firewall.policies.get_mut(from_zone) {
+                    targets.remove(to_zone);
+                }
+            } else if path.get(5).map(String::as_str) == Some("rule") {
+                let rule_num = parse_u32("rule", need(path, 6, "rule number")?)?;
+                if let Some(policy) = config
+                    .firewall
+                    .policies
+                    .get_mut(from_zone)
+                    .and_then(|t| t.get_mut(to_zone))
+                {
+                    policy.rules.remove(&rule_num);
+                }
+            }
+        }
+        other => return Err(ConfigError::InvalidPath(format!("firewall {other}"))),
+    }
+    Ok(())
+}
+
+fn set_nat(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "nat type")? {
+        "source" => {
+            if need(path, 1, "rule")? != "rule" {
+                return Err(ConfigError::InvalidPath(path[1].clone()));
+            }
+            let rule_num = parse_u32("nat source rule", need(path, 2, "rule number")?)?;
+            let rule = config
+                .nat
+                .source
+                .entry(rule_num)
+                .or_insert_with(SourceNatRule::default);
+            match need(path, 3, "source nat property")? {
+                "description" => rule.description = Some(need(path, 4, "description")?.to_owned()),
+                "outbound-interface" => {
+                    rule.outbound_interface = Some(need(path, 4, "outbound-interface")?.to_owned())
+                }
+                "source" => {
+                    if need(path, 4, "address")? != "address" {
+                        return Err(ConfigError::InvalidPath(path[4].clone()));
+                    }
+                    let addr = need(path, 5, "source address")?;
+                    validate_cidr("nat source address", addr)?;
+                    rule.source_address = Some(addr.to_owned());
+                }
+                "translation" => {
+                    if need(path, 4, "address")? != "address" {
+                        return Err(ConfigError::InvalidPath(path[4].clone()));
+                    }
+                    let addr = need(path, 5, "translation address")?;
+                    if addr != "masquerade" {
+                        validate_ip("nat translation address", addr)?;
+                    }
+                    rule.translation_address = Some(addr.to_owned());
+                }
+                other => return Err(ConfigError::InvalidPath(format!("nat source {other}"))),
+            }
+        }
+        "destination" => {
+            if need(path, 1, "rule")? != "rule" {
+                return Err(ConfigError::InvalidPath(path[1].clone()));
+            }
+            let rule_num = parse_u32("nat destination rule", need(path, 2, "rule number")?)?;
+            let rule = config
+                .nat
+                .destination
+                .entry(rule_num)
+                .or_insert_with(DestNatRule::default);
+            match need(path, 3, "destination nat property")? {
+                "description" => rule.description = Some(need(path, 4, "description")?.to_owned()),
+                "inbound-interface" => {
+                    rule.inbound_interface = Some(need(path, 4, "inbound-interface")?.to_owned())
+                }
+                "protocol" => rule.protocol = Some(need(path, 4, "protocol")?.to_owned()),
+                "destination" => {
+                    if need(path, 4, "port")? != "port" {
+                        return Err(ConfigError::InvalidPath(path[4].clone()));
+                    }
+                    rule.destination_port = Some(need(path, 5, "destination port")?.to_owned());
+                }
+                "translation" => match need(path, 4, "translation property")? {
+                    "address" => {
+                        let addr = need(path, 5, "translation address")?;
+                        validate_ip("nat translation address", addr)?;
+                        rule.translation_address = Some(addr.to_owned());
+                    }
+                    "port" => {
+                        rule.translation_port = Some(need(path, 5, "translation port")?.to_owned())
+                    }
+                    other => {
+                        return Err(ConfigError::InvalidPath(format!("translation {other}")));
+                    }
+                },
+                other => return Err(ConfigError::InvalidPath(format!("nat destination {other}"))),
+            }
+        }
+        other => return Err(ConfigError::InvalidPath(format!("nat {other}"))),
+    }
+    Ok(())
+}
+
+fn delete_nat(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "nat type")? {
+        "source" => {
+            if need(path, 1, "rule")? == "rule" {
+                let rule_num = parse_u32("rule", need(path, 2, "rule number")?)?;
+                config.nat.source.remove(&rule_num);
+            }
+        }
+        "destination" => {
+            if need(path, 1, "rule")? == "rule" {
+                let rule_num = parse_u32("rule", need(path, 2, "rule number")?)?;
+                config.nat.destination.remove(&rule_num);
+            }
+        }
+        other => return Err(ConfigError::InvalidPath(format!("nat {other}"))),
+    }
+    Ok(())
+}
+
+fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    if need(path, 0, "routing type")? != "static" || need(path, 1, "route")? != "route" {
+        return Err(ConfigError::InvalidPath("expected `routing static route <cidr> ...`".into()));
+    }
+    let prefix = need(path, 2, "route prefix")?.to_owned();
+    validate_cidr("static route", &prefix)?;
+    let route = config
+        .routing
+        .r#static
+        .entry(prefix)
+        .or_insert_with(StaticRouteConfig::default);
+    match need(path, 3, "route property")? {
+        "next-hop" => {
+            let nh = need(path, 4, "next-hop")?;
+            validate_ip("next-hop", nh)?;
+            route.next_hop = Some(nh.to_owned());
+        }
+        "distance" => {
+            let d = need(path, 4, "distance")?;
+            route.distance = Some(d.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                field: "distance".into(),
+                value: d.into(),
+                reason: "expected 0-255".into(),
+            })?);
+        }
+        "description" => route.description = Some(need(path, 4, "description")?.to_owned()),
+        other => return Err(ConfigError::InvalidPath(format!("route {other}"))),
+    }
+    Ok(())
+}
+
+fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    if need(path, 0, "routing type")? == "static" && need(path, 1, "route")? == "route" {
+        let prefix = need(path, 2, "route prefix")?;
+        config.routing.r#static.remove(prefix);
+        return Ok(());
+    }
+    Err(ConfigError::InvalidPath("expected `routing static route <prefix>`".into()))
+}
+
+fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "service name")? {
+        "dhcp-server" => {
+            if need(path, 1, "network")? != "network" {
+                return Err(ConfigError::InvalidPath(path[1].clone()));
+            }
+            let cidr = need(path, 2, "dhcp network CIDR")?.to_owned();
+            validate_cidr("dhcp-server network", &cidr)?;
+            let net = config
+                .service
+                .dhcp_server
+                .network
+                .entry(cidr)
+                .or_insert_with(DhcpNetworkConfig::default);
+            match need(path, 3, "dhcp network property")? {
+                "range" => match need(path, 4, "start|stop")? {
+                    "start" => {
+                        let ip = need(path, 5, "range start")?;
+                        validate_ip("dhcp range start", ip)?;
+                        net.range_start = Some(ip.to_owned());
+                    }
+                    "stop" => {
+                        let ip = need(path, 5, "range stop")?;
+                        validate_ip("dhcp range stop", ip)?;
+                        net.range_stop = Some(ip.to_owned());
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("range {other}"))),
+                },
+                "default-router" => {
+                    let ip = need(path, 4, "default-router")?;
+                    validate_ip("default-router", ip)?;
+                    net.default_router = Some(ip.to_owned());
+                }
+                "dns-server" => {
+                    let ip = need(path, 4, "dns-server")?;
+                    validate_ip("dns-server", ip)?;
+                    push_unique(&mut net.dns_server, ip);
+                }
+                "static-mapping" => {
+                    let name = need(path, 4, "mapping name")?.to_owned();
+                    let mapping = net
+                        .static_mapping
+                        .entry(name)
+                        .or_insert_with(DhcpStaticMapping::default);
+                    match need(path, 5, "mac|ip")? {
+                        "mac" => mapping.mac = Some(need(path, 6, "mac")?.to_owned()),
+                        "ip" => {
+                            let ip = need(path, 6, "ip")?;
+                            validate_ip("static-mapping ip", ip)?;
+                            mapping.ip = Some(ip.to_owned());
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!(
+                                "static-mapping {other}"
+                            )));
+                        }
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("dhcp-server {other}"))),
+            }
+        }
+        "dns-forwarder" => match need(path, 1, "dns-forwarder property")? {
+            "listen-address" => {
+                let ip = need(path, 2, "listen-address")?;
+                validate_ip("listen-address", ip)?;
+                push_unique(&mut config.service.dns_forwarder.listen_address, ip);
+            }
+            "upstream" => {
+                let ip = need(path, 2, "upstream")?;
+                validate_ip("upstream", ip)?;
+                push_unique(&mut config.service.dns_forwarder.upstream, ip);
+            }
+            "register-dhcp-leases" => {
+                let val = need(path, 2, "true|false")?;
+                config.service.dns_forwarder.register_dhcp_leases = match val {
+                    "true" | "enable" => true,
+                    "false" | "disable" => false,
+                    _ => {
+                        return Err(ConfigError::InvalidValue {
+                            field: "register-dhcp-leases".into(),
+                            value: val.into(),
+                            reason: "expected true or false".into(),
+                        });
+                    }
+                };
+            }
+            other => return Err(ConfigError::InvalidPath(format!("dns-forwarder {other}"))),
+        },
+        other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
+    }
+    Ok(())
+}
+
+fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "service name")? {
+        "dhcp-server" => {
+            if need(path, 1, "network")? == "network" {
+                let cidr = need(path, 2, "dhcp network")?;
+                config.service.dhcp_server.network.remove(cidr);
+            }
+        }
+        "dns-forwarder" => match need(path, 1, "dns-forwarder property")? {
+            "listen-address" => {
+                if let Some(ip) = path.get(2) {
+                    remove_item(&mut config.service.dns_forwarder.listen_address, ip);
+                } else {
+                    config.service.dns_forwarder.listen_address.clear();
+                }
+            }
+            "upstream" => {
+                if let Some(ip) = path.get(2) {
+                    remove_item(&mut config.service.dns_forwarder.upstream, ip);
+                } else {
+                    config.service.dns_forwarder.upstream.clear();
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("dns-forwarder {other}"))),
+        },
+        other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
+    }
+    Ok(())
+}
+
+/// Suggest valid next path tokens (with descriptions) given `prefix` tokens.
+pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOption> {
+    let strs: Vec<&str> = prefix.iter().map(String::as_str).collect();
+    match strs.as_slice() {
+        [] => vec![
+            PathOption::new("system", "System hostname, time, NTP, and SSH settings"),
+            PathOption::new("interfaces", "Network interfaces (ethernet, VLAN, WireGuard)"),
+            PathOption::new("firewall", "Zone-based firewall zones, groups, and policies"),
+            PathOption::new("nat", "Source (masquerade/SNAT) and destination (port-forward) NAT"),
+            PathOption::new("routing", "Static and dynamic routing tables"),
+            PathOption::new("service", "Built-in services (DHCP server, DNS forwarder)"),
+        ],
+        ["system"] => vec![
+            PathOption::new("host-name", "Router hostname"),
+            PathOption::new("domain-name", "Local DNS domain name"),
+            PathOption::new("time-zone", "System time zone (e.g. America/Chicago)"),
+            PathOption::new("ntp", "Network Time Protocol client settings"),
+            PathOption::new("ssh", "SSH management service settings"),
+        ],
+        ["system", "ntp"] => vec![PathOption::new("server", "NTP server hostname or IP")],
+        ["system", "ssh"] => vec![PathOption::new("port", "SSH listening port (default 22)")],
+        ["interfaces"] => vec![
+            PathOption::new("ethernet", "Physical ethernet interface"),
+            PathOption::new("wireguard", "WireGuard VPN tunnel interface"),
+        ],
+        ["interfaces", "ethernet"] => config
+            .interfaces
+            .ethernet
+            .keys()
+            .map(|k| PathOption::new(k, "Configured ethernet interface"))
+            .collect(),
+        ["interfaces", "ethernet", _] => vec![
+            PathOption::new("description", "Human-readable interface description"),
+            PathOption::new("mac", "Pin interface name to a hardware MAC address"),
+            PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
+            PathOption::new("vif", "802.1Q VLAN sub-interface (1-4094)"),
+        ],
+        ["interfaces", "ethernet", ifname, "vif"] => config
+            .interfaces
+            .ethernet
+            .get(*ifname)
+            .map(|e| {
+                e.vif
+                    .keys()
+                    .map(|v| PathOption::new(v.to_string(), "Configured VLAN ID"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["interfaces", "ethernet", _, "vif", _] => vec![
+            PathOption::new("description", "VLAN description"),
+            PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
+        ],
+        ["interfaces", "wireguard"] => config
+            .interfaces
+            .wireguard
+            .keys()
+            .map(|k| PathOption::new(k, "Configured WireGuard interface"))
+            .collect(),
+        ["interfaces", "wireguard", _] => vec![
+            PathOption::new("description", "Tunnel description"),
+            PathOption::new("address", "Tunnel CIDR address"),
+            PathOption::new("listen-port", "UDP listen port"),
+            PathOption::new("private-key", "Base64 WireGuard private key"),
+            PathOption::new("peer", "WireGuard peer configuration"),
+        ],
+        ["interfaces", "wireguard", _, "peer", _] => vec![
+            PathOption::new("public-key", "Peer Base64 public key"),
+            PathOption::new("endpoint", "Peer <host:port> endpoint"),
+            PathOption::new("allowed-ips", "Routed CIDR allowed for this peer"),
+        ],
+        ["interfaces", "wireguard", ifname, "peer"] => config
+            .interfaces
+            .wireguard
+            .get(*ifname)
+            .map(|w| {
+                w.peer
+                    .keys()
+                    .map(|p| PathOption::new(p, "Configured WireGuard peer"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["firewall"] => vec![
+            PathOption::new("zone", "Security zone definitions and interface bindings"),
+            PathOption::new("policy", "Zone-to-zone firewall policies and rules"),
+            PathOption::new("group", "Reusable address and port groups"),
+        ],
+        ["firewall", "zone"] => config
+            .firewall
+            .zones
+            .keys()
+            .map(|k| PathOption::new(k, "Configured security zone"))
+            .collect(),
+        ["firewall", "zone", _] => vec![
+            PathOption::new("description", "Zone description"),
+            PathOption::new("interface", "Assign interface (e.g. eth0, eth1.20) to zone"),
+        ],
+        ["firewall", "group"] => vec![
+            PathOption::new("address-group", "Named group of IP/CIDR addresses"),
+            PathOption::new("port-group", "Named group of TCP/UDP ports"),
+        ],
+        ["firewall", "group", "address-group"] => config
+            .firewall
+            .group
+            .address_group
+            .keys()
+            .map(|k| PathOption::new(k, "Configured address-group"))
+            .collect(),
+        ["firewall", "group", "address-group", _] => {
+            vec![PathOption::new("address", "IP or CIDR to add to group")]
+        }
+        ["firewall", "group", "port-group"] => config
+            .firewall
+            .group
+            .port_group
+            .keys()
+            .map(|k| PathOption::new(k, "Configured port-group"))
+            .collect(),
+        ["firewall", "group", "port-group", _] => {
+            vec![PathOption::new("port", "Port number or range to add to group")]
+        }
+        ["firewall", "policy"] => vec![PathOption::new("from", "Source zone for traffic")],
+        ["firewall", "policy", "from"] => {
+            let mut z: Vec<PathOption> = config
+                .firewall
+                .zones
+                .keys()
+                .map(|k| PathOption::new(k, "Configured security zone"))
+                .collect();
+            z.push(PathOption::new("local", "Built-in zone for the router itself"));
+            z
+        }
+        ["firewall", "policy", "from", _] => {
+            vec![PathOption::new("to", "Destination zone for traffic")]
+        }
+        ["firewall", "policy", "from", _, "to"] => {
+            let mut z: Vec<PathOption> = config
+                .firewall
+                .zones
+                .keys()
+                .map(|k| PathOption::new(k, "Configured security zone"))
+                .collect();
+            z.push(PathOption::new("local", "Built-in zone for the router itself"));
+            z
+        }
+        ["firewall", "policy", "from", _, "to", _] => vec![
+            PathOption::new("default-action", "Action when no rule matches (default: drop)"),
+            PathOption::new("rule", "Numbered firewall rule"),
+        ],
+        ["firewall", "policy", "from", from_z, "to", to_z, "rule"] => config
+            .firewall
+            .policies
+            .get(*from_z)
+            .and_then(|t| t.get(*to_z))
+            .map(|p| {
+                p.rules
+                    .keys()
+                    .map(|r| PathOption::new(r.to_string(), "Configured rule number"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["firewall", "policy", "from", _, "to", _, "default-action"] => vec![
+            PathOption::new("accept", "Allow traffic"),
+            PathOption::new("drop", "Silently drop traffic"),
+            PathOption::new("reject", "Drop and send ICMP/TCP reject"),
+        ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _] => vec![
+            PathOption::new("description", "Rule description"),
+            PathOption::new("action", "accept | drop | reject"),
+            PathOption::new("protocol", "tcp | udp | icmp | all"),
+            PathOption::new("source", "Match source address or port"),
+            PathOption::new("destination", "Match destination address or port"),
+            PathOption::new("log", "enable | disable packet logging"),
+        ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "action"] => vec![
+            PathOption::new("accept", "Allow matching traffic"),
+            PathOption::new("drop", "Silently drop matching traffic"),
+            PathOption::new("reject", "Reject matching traffic"),
+        ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "protocol"] => vec![
+            PathOption::new("tcp", "TCP protocol"),
+            PathOption::new("udp", "UDP protocol"),
+            PathOption::new("icmp", "ICMP protocol"),
+            PathOption::new("all", "Any IP protocol"),
+        ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "log"] => vec![
+            PathOption::new("enable", "Enable packet logging"),
+            PathOption::new("disable", "Disable packet logging"),
+        ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "source" | "destination"] => vec![
+            PathOption::new("address", "IP/CIDR or address-group"),
+            PathOption::new("port", "Port number, range, or port-group"),
+        ],
+        ["nat"] => vec![
+            PathOption::new("source", "Source NAT (masquerade / SNAT)"),
+            PathOption::new("destination", "Destination NAT (port forwarding / DNAT)"),
+        ],
+        ["nat", "source" | "destination"] => vec![PathOption::new("rule", "Numbered NAT rule")],
+        ["nat", "source", "rule"] => config
+            .nat
+            .source
+            .keys()
+            .map(|r| PathOption::new(r.to_string(), "Configured source NAT rule"))
+            .collect(),
+        ["nat", "destination", "rule"] => config
+            .nat
+            .destination
+            .keys()
+            .map(|r| PathOption::new(r.to_string(), "Configured destination NAT rule"))
+            .collect(),
+        ["nat", "source", "rule", _] => vec![
+            PathOption::new("description", "Rule description"),
+            PathOption::new("outbound-interface", "Egress interface (e.g. eth0)"),
+            PathOption::new("source", "Source CIDR to match"),
+            PathOption::new("translation", "Translated IP or `masquerade`"),
+        ],
+        ["nat", "source", "rule", _, "source" | "translation"] => {
+            vec![PathOption::new("address", "IP/CIDR or `masquerade`")]
+        }
+        ["nat", "destination", "rule", _] => vec![
+            PathOption::new("description", "Rule description"),
+            PathOption::new("inbound-interface", "Ingress interface (e.g. eth0)"),
+            PathOption::new("protocol", "tcp | udp"),
+            PathOption::new("destination", "Original destination port"),
+            PathOption::new("translation", "Internal target IP and port"),
+        ],
+        ["nat", "destination", "rule", _, "protocol"] => vec![
+            PathOption::new("tcp", "TCP protocol"),
+            PathOption::new("udp", "UDP protocol"),
+        ],
+        ["nat", "destination", "rule", _, "destination"] => {
+            vec![PathOption::new("port", "External destination port")]
+        }
+        ["nat", "destination", "rule", _, "translation"] => vec![
+            PathOption::new("address", "Internal target IP address"),
+            PathOption::new("port", "Internal target port"),
+        ],
+        ["routing"] => vec![PathOption::new("static", "Static routes")],
+        ["routing", "static"] => vec![PathOption::new("route", "Destination CIDR prefix")],
+        ["routing", "static", "route"] => config
+            .routing
+            .r#static
+            .keys()
+            .map(|k| PathOption::new(k, "Configured static route"))
+            .collect(),
+        ["routing", "static", "route", _] => vec![
+            PathOption::new("next-hop", "Next-hop gateway IP address"),
+            PathOption::new("distance", "Administrative distance (0-255)"),
+            PathOption::new("description", "Route description"),
+        ],
+        ["service"] => vec![
+            PathOption::new("dhcp-server", "Built-in DHCPv4 server"),
+            PathOption::new("dns-forwarder", "Built-in DNS forwarder"),
+        ],
+        ["service", "dhcp-server"] => vec![PathOption::new("network", "Served subnet CIDR")],
+        ["service", "dhcp-server", "network"] => config
+            .service
+            .dhcp_server
+            .network
+            .keys()
+            .map(|k| PathOption::new(k, "Configured DHCP subnet"))
+            .collect(),
+        ["service", "dhcp-server", "network", _] => vec![
+            PathOption::new("range", "Dynamic lease pool start/stop"),
+            PathOption::new("default-router", "Gateway IP handed to clients"),
+            PathOption::new("dns-server", "DNS server IP handed to clients"),
+            PathOption::new("static-mapping", "Static MAC-to-IP reservation"),
+        ],
+        ["service", "dhcp-server", "network", _, "range"] => vec![
+            PathOption::new("start", "First IP in dynamic pool"),
+            PathOption::new("stop", "Last IP in dynamic pool"),
+        ],
+        ["service", "dhcp-server", "network", cidr, "static-mapping"] => config
+            .service
+            .dhcp_server
+            .network
+            .get(*cidr)
+            .map(|n| {
+                n.static_mapping
+                    .keys()
+                    .map(|k| PathOption::new(k, "Configured static mapping"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["service", "dhcp-server", "network", _, "static-mapping", _] => vec![
+            PathOption::new("mac", "Client MAC address"),
+            PathOption::new("ip", "Reserved IPv4 address"),
+        ],
+        ["service", "dns-forwarder"] => vec![
+            PathOption::new("listen-address", "Local IP to bind DNS listener"),
+            PathOption::new("upstream", "Upstream DNS resolver IP"),
+            PathOption::new("register-dhcp-leases", "true | false"),
+        ],
+        ["service", "dns-forwarder", "register-dhcp-leases"] => vec![
+            PathOption::new("true", "Register DHCP hostnames in DNS"),
+            PathOption::new("false", "Do not register DHCP hostnames"),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Suggest valid next path token names for tab-completion given `prefix` tokens.
+pub fn complete_path(config: &Config, prefix: &[String]) -> Vec<String> {
+    complete_path_options(config, prefix)
+        .into_iter()
+        .map(|opt| opt.name)
+        .collect()
+}

@@ -1,0 +1,90 @@
+//! Configuration schema, validation, diffing, and transactional state for Bramble.
+
+pub mod path;
+pub mod render;
+pub mod schema;
+pub mod store;
+
+pub use path::{PathOption, complete_path, complete_path_options};
+pub use render::{render_commands, render_curly, render_diff, render_json};
+pub use schema::{Config, ConfigError, FirewallAction, SystemConfig};
+pub use store::{ConfigStore, Revision};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tok(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn default_config_roundtrips_json() {
+        let cfg = Config::default();
+        let json = render_json(&cfg).expect("serialize default config");
+        let parsed: Config = serde_json::from_str(&json).expect("deserialize default config");
+        assert_eq!(cfg, parsed);
+        assert_eq!(parsed.system.host_name, "bramble");
+    }
+
+    #[test]
+    fn set_commit_compare_and_rollback() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("system host-name router")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 address dhcp")).unwrap();
+        store.set(&tok("interfaces ethernet eth1 address 10.10.1.1/24")).unwrap();
+        store.set(&tok("firewall zone wan interface eth0")).unwrap();
+        store.set(&tok("firewall zone lan interface eth1")).unwrap();
+        store
+            .set(&tok("firewall policy from lan to wan default-action accept"))
+            .unwrap();
+
+        assert!(store.is_dirty());
+        assert!(store.compare().contains("+ set system host-name router"));
+
+        let rev = store.commit().unwrap().expect("should create rev 1");
+        assert_eq!(rev, 1);
+        assert!(!store.is_dirty());
+        assert_eq!(store.running().system.host_name, "router");
+
+        store.set(&tok("system host-name router-v2")).unwrap();
+        store.commit().unwrap();
+        assert_eq!(store.running().system.host_name, "router-v2");
+
+        store.rollback(1).unwrap();
+        assert_eq!(store.running().system.host_name, "bramble");
+    }
+
+    #[test]
+    fn validation_rejects_duplicate_interface_zone_and_local_redef() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("firewall zone wan interface eth0")).unwrap();
+        store.set(&tok("firewall zone lan interface eth0")).unwrap();
+        assert!(store.commit().is_err());
+
+        store.discard();
+        store.set(&tok("firewall zone local interface eth0")).unwrap();
+        assert!(store.commit().is_err());
+    }
+
+    #[test]
+    fn load_file_supports_set_command_scripts() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("bramble_test_load.txt");
+        std::fs::write(
+            &path,
+            "# test config\nset system host-name lab-gw\nset interfaces ethernet eth0 address dhcp\n",
+        )
+        .unwrap();
+
+        let mut store = ConfigStore::default();
+        store.load_file(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(store.candidate().system.host_name, "lab-gw");
+        assert_eq!(
+            store.candidate().interfaces.ethernet["eth0"].address,
+            vec!["dhcp"]
+        );
+    }
+}

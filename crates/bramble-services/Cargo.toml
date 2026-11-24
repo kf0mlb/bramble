@@ -1,0 +1,9 @@
+[package]
+name = "bramble-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bramble-config.workspace = true
+thiserror.workspace = true

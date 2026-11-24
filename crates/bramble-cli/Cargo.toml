@@ -1,0 +1,10 @@
+[package]
+name = "bramble-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bramble-config.workspace = true
+rustyline.workspace = true
+thiserror.workspace = true
