@@ -4,7 +4,7 @@ use crate::schema::{
     Config, ConfigError, DestNatRule, DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig,
     FirewallAction, FirewallRule, PolicyConfig, SourceNatRule, StaticRouteConfig, VlanConfig,
     WireGuardConfig, WireGuardPeerConfig, ZoneConfig, validate_cidr, validate_interface_address,
-    validate_ip,
+    validate_ip, validate_mac,
 };
 
 /// A single completion or contextual-help entry at a configuration path level.
@@ -149,7 +149,16 @@ fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 .or_insert_with(EthernetConfig::default);
             match need(path, 2, "ethernet property")? {
                 "description" => eth.description = Some(need(path, 3, "description")?.to_owned()),
-                "mac" => eth.mac = Some(need(path, 3, "mac address")?.to_owned()),
+                "hw-id" => {
+                    let mac = need(path, 3, "hw-id mac address")?;
+                    validate_mac("ethernet hw-id", mac)?;
+                    eth.hw_id = Some(mac.to_ascii_lowercase());
+                }
+                "mac" => {
+                    let mac = need(path, 3, "mac address")?;
+                    validate_mac("ethernet mac", mac)?;
+                    eth.mac = Some(mac.to_ascii_lowercase());
+                }
                 "address" => {
                     let addr = need(path, 3, "address")?;
                     validate_interface_address("ethernet address", addr)?;
@@ -246,6 +255,7 @@ fn delete_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigE
             };
             match path[2].as_str() {
                 "description" => eth.description = None,
+                "hw-id" => eth.hw_id = None,
                 "mac" => eth.mac = None,
                 "address" => {
                     if let Some(addr) = path.get(3) {
@@ -755,7 +765,8 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             .collect(),
         ["interfaces", "ethernet", _] => vec![
             PathOption::new("description", "Human-readable interface description"),
-            PathOption::new("mac", "Pin interface name to a hardware MAC address"),
+            PathOption::new("hw-id", "Factory permanent MAC used to pin interface name"),
+            PathOption::new("mac", "Override/spoof runtime MAC address"),
             PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
             PathOption::new("vif", "802.1Q VLAN sub-interface (1-4094)"),
         ],

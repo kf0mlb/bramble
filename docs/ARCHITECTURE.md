@@ -20,11 +20,11 @@ This document records the architectural decisions made so far and the open quest
 | **Initial Hardware** | **ZimaBoard 1 (232 & 832)** | x86_64 Intel Celeron (N3350/N3450), 2–8 GB RAM, dual Realtek RTL8111H (`r8169`), standard UEFI. Avoids early ARM64 bootloader/Device Tree friction while keeping low-power discipline. |
 | **Future Hardware** | **Multi-NIC ARM64 SBCs** | Target line: Banana Pi R3/R4 class routers for gigabit+ routing. |
 | **Storage Layout** | **Standard GPT (SATA/NVMe/eMMC)** | Primary development uses SATA SSD on ZimaBoard; GPT layout (EFI + Root A + Root B + `/config`) works identically across SATA, NVMe, and eMMC. |
-| **Firewall Model** | **Zone-based** | Cleaner to reason about and audit than raw chain-based rules. Includes a built-in `local` zone for traffic to/from the router itself. Compiles to `nf_tables` verdict maps (`vmap`) for $O(1)$ zone lookup. |
-| **Stateful Behavior** | **Implicit `established,related` + `invalid` drop** | Eliminates boilerplate state rules on every policy while keeping behavior explicit in documentation. Default inter-zone policy is `drop`. |
+| **Firewall Model** | **Zone-based (`inet bramble`)** | Cleaner to reason about and audit than raw chain-based rules. Includes a built-in `local` zone for traffic to/from the router itself. Compiles to a single dual-stack `inet` `nf_tables` table using verdict maps (`vmap`) for $O(1)$ zone lookup. |
+| **Stateful Behavior** | **Implicit `established,related` + `invalid` drop** | Eliminates boilerplate state rules on every policy while keeping behavior explicit in documentation. Inter-zone default is `drop`; `* -> local` default is `drop`; `local -> *` (router-originated outbound) default is `accept`. |
 | **CLI Ergonomics** | **VyOS-style + Cisco touches** | Hierarchical `set` / `delete` / `edit` / `compare` / `commit` / `commit-confirm` / `rollback`, tab-completion, `do <op-cmd>`, and `| include` / `| exclude` / `| count` pipe filters. |
 | **Config Persistence** | **Canonical JSON + Multi-View Export** | Persisted on disk as deterministic pretty-printed JSON (`/config/running.json`) for 1:1 `serde` mapping, clean diffs, and APIs. Rendered on demand as VyOS curly-brace, flat `set` commands, or JSON. |
-| **Interface Naming** | **Predictable (`eth0`, `eth1`, ...)** | Pin physical MAC addresses to `eth0`/`eth1` at boot rather than using Linux `enpXsY` names, keeping configs portable. |
+| **Interface Naming** | **Predictable (`eth0`, `eth1`, ...)** | Auto-pin physical NICs on first boot using their factory permanent MAC (`hw-id`), keeping configs portable while allowing optional `mac` spoofing on top. |
 
 ---
 
@@ -32,7 +32,9 @@ This document records the architectural decisions made so far and the open quest
 
 ### Answered Recently
 * **Implicit firewall states vs. explicit rules:** Implicit `established,related` + `invalid` drop is accepted, provided it is clearly documented.
-* **Raw Linux NIC names vs. predictable `ethX`:** Predictable `eth0`/`eth1` names pinned by MAC.
+* **Raw Linux NIC names vs. predictable `ethX`:** Auto-pin factory permanent MAC (`hw-id`) to `eth0`/`eth1` at boot; support optional `mac` spoofing separately.
+* **`local` zone defaults:** `local -> *` defaults to `accept`; `* -> local` defaults to `drop` (both can be overridden by explicit `firewall policy` rules).
+* **`nf_tables` table & dual-stack:** Single `inet bramble` table for dual-stack IPv4 + IPv6 in Milestone 2.
 
 ### Unanswered / To Decide Later
 1. **Dynamic routing (OSPF / BGP):** Build a minimal native implementation in Rust for homelab/SMB edge use cases, or integrate an external engine behind a strict internal adapter if full RFC/EVPN coverage is ever needed?

@@ -1,18 +1,135 @@
-//! Linux kernel dataplane reconciliation (rtnetlink + nf_tables).
+//! Linux kernel dataplane reconciliation (`rtnetlink` + `nf_tables`).
 //!
 //! Kernel-facing implementations are gated behind `#[cfg(target_os = "linux")]`
 //! so the workspace compiles and tests cleanly on non-Linux dev machines.
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+pub mod plan;
+
+use bramble_config::Config;
 use thiserror::Error;
+
+pub use plan::{FirewallPlan, ZoneChain, compile_firewall_plan};
 
 /// Errors returned by dataplane reconciliation.
 #[derive(Debug, Error)]
 pub enum DataplaneError {
     #[error("dataplane operations require Linux")]
     UnsupportedPlatform,
+
+    #[error("netlink error: {0}")]
+    Netlink(String),
+
+    #[error("nftables error: {0}")]
+    Nftables(String),
+}
+
+/// Live interface summary returned by operational queries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceStatus {
+    pub name: String,
+    pub up: bool,
+    pub mac: String,
+    pub addresses: Vec<String>,
+}
+
+/// Live route summary returned by operational queries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteStatus {
+    pub prefix: String,
+    pub next_hop: Option<String>,
 }
 
 /// Verify whether the current host supports the Linux dataplane.
 pub const fn is_supported() -> bool {
     cfg!(target_os = "linux")
+}
+
+/// Auto-discover factory MACs (`hw-id`) for any configured interfaces missing them.
+pub fn discover_hardware_macs(config: &mut Config) -> Result<bool, DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::interfaces::discover_hardware_macs(config)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = config;
+        Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
+/// Reconcile interfaces, VLANs, addresses, and static routes with the Linux kernel.
+pub fn reconcile_interfaces_and_routes(config: &Config) -> Result<(), DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::interfaces::reconcile_interfaces_and_routes(config)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = config;
+        Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
+/// Query live kernel interface state.
+pub fn query_interfaces() -> Result<Vec<InterfaceStatus>, DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::interfaces::query_interfaces()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
+/// Query live kernel routing table.
+pub fn query_routes() -> Result<Vec<RouteStatus>, DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::interfaces::query_routes()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bramble_config::{ConfigStore, FirewallAction};
+
+    fn tok(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn firewall_plan_enforces_local_and_interzone_defaults() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("firewall zone wan interface eth0")).unwrap();
+        store.set(&tok("firewall zone lan interface eth1")).unwrap();
+        store
+            .set(&tok("firewall policy from lan to wan default-action accept"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let plan = compile_firewall_plan(store.running());
+        assert_eq!(plan.iface_to_zone.get("eth0").map(String::as_str), Some("wan"));
+        assert_eq!(plan.iface_to_zone.get("eth1").map(String::as_str), Some("lan"));
+
+        let find = |from: &str, to: &str| -> FirewallAction {
+            plan.zone_chains
+                .iter()
+                .find(|c| c.from_zone == from && c.to_zone == to)
+                .expect("chain exists")
+                .default_action
+        };
+
+        assert_eq!(find("lan", "wan"), FirewallAction::Accept);
+        assert_eq!(find("wan", "lan"), FirewallAction::Drop);
+        assert_eq!(find("wan", "local"), FirewallAction::Drop);
+        assert_eq!(find("local", "wan"), FirewallAction::Accept);
+    }
 }

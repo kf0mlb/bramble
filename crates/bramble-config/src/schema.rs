@@ -152,6 +152,10 @@ pub struct InterfacesConfig {
 pub struct EthernetConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Permanent factory MAC address used to pin this interface name at boot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hw_id: Option<String>,
+    /// Optional runtime MAC address override (spoofing).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
     pub address: Vec<String>,
@@ -406,5 +410,22 @@ pub(crate) fn validate_ip(field: &str, value: &str) -> Result<(), ConfigError> {
         value: value.into(),
         reason: "invalid IP address".into(),
     })?;
+    Ok(())
+}
+
+/// Validate a colon-separated 48-bit MAC address (`aa:bb:cc:dd:ee:ff`).
+pub(crate) fn validate_mac(field: &str, value: &str) -> Result<(), ConfigError> {
+    let parts: Vec<&str> = value.split(':').collect();
+    let valid = parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !valid {
+        return Err(ConfigError::InvalidValue {
+            field: field.into(),
+            value: value.into(),
+            reason: "expected MAC address in aa:bb:cc:dd:ee:ff format".into(),
+        });
+    }
     Ok(())
 }

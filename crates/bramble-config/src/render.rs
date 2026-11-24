@@ -45,6 +45,9 @@ pub fn render_curly(config: &Config) -> String {
             if let Some(desc) = &eth.description {
                 writeln!(out, "        description {}", quote(desc)).ok();
             }
+            if let Some(hw_id) = &eth.hw_id {
+                writeln!(out, "        hw-id {}", quote(hw_id)).ok();
+            }
             if let Some(mac) = &eth.mac {
                 writeln!(out, "        mac {}", quote(mac)).ok();
             }
@@ -272,6 +275,12 @@ pub fn render_commands(config: &Config) -> String {
     for (name, eth) in &config.interfaces.ethernet {
         if let Some(desc) = &eth.description {
             writeln!(out, "set interfaces ethernet {name} description {}", quote(desc)).ok();
+        }
+        if let Some(hw_id) = &eth.hw_id {
+            writeln!(out, "set interfaces ethernet {name} hw-id {}", quote(hw_id)).ok();
+        }
+        if let Some(mac) = &eth.mac {
+            writeln!(out, "set interfaces ethernet {name} mac {}", quote(mac)).ok();
         }
         for addr in &eth.address {
             writeln!(out, "set interfaces ethernet {name} address {}", quote(addr)).ok();
