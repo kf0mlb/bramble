@@ -6,7 +6,7 @@ use bramble_config::Config;
 use futures::TryStreamExt;
 use ipnetwork::IpNetwork;
 use netlink_packet_route::address::AddressAttribute;
-use netlink_packet_route::link::{LinkAttribute, LinkFlags, LinkMessage};
+use netlink_packet_route::link::{LinkAttribute, LinkFlag, LinkMessage};
 use netlink_packet_route::route::{RouteAddress, RouteAttribute};
 use rtnetlink::{Handle, new_connection};
 
@@ -107,9 +107,9 @@ pub async fn discover_hardware_macs_async(config: &mut Config) -> Result<bool, D
 pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<(), DataplaneError> {
     let handle = connect().await?;
 
-    // Enable IPv4 forwarding if more than one interface or any NAT/route is configured.
-    let _ = tokio::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n").await;
-    let _ = tokio::fs::write("/proc/sys/net/ipv6/conf/all/forwarding", b"1\n").await;
+    // Enable IPv4/IPv6 forwarding.
+    let _ = std::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n");
+    let _ = std::fs::write("/proc/sys/net/ipv6/conf/all/forwarding", b"1\n");
 
     for (target_name, eth) in &config.interfaces.ethernet {
         let links = get_all_links(&handle).await?;
@@ -368,7 +368,7 @@ pub async fn query_interfaces_async() -> Result<Vec<InterfaceStatus>, DataplaneE
     for link in links {
         let name = link_name(&link).unwrap_or_else(|| format!("if{}", link.header.index));
         let mac = link_current_mac(&link).unwrap_or_default();
-        let up = link.header.flags.contains(LinkFlags::Up);
+        let up = link.header.flags.contains(&LinkFlag::Up);
         let mut if_addrs = Vec::new();
         for addr in &addrs {
             if addr.header.index == link.header.index
@@ -398,7 +398,7 @@ pub async fn query_routes_async() -> Result<Vec<RouteStatus>, DataplaneError> {
     for version in [rtnetlink::IpVersion::V4, rtnetlink::IpVersion::V6] {
         let msgs: Vec<_> = handle
             .route()
-            .get(version)
+            .get(version.clone())
             .execute()
             .try_collect()
             .await
