@@ -72,6 +72,26 @@ pub fn reconcile_interfaces_and_routes(config: &Config) -> Result<(), DataplaneE
     }
 }
 
+/// Compile and atomically apply the `inet bramble` zone firewall and NAT rules.
+pub fn reconcile_firewall(config: &Config) -> Result<(), DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        let plan = compile_firewall_plan(config);
+        linux::firewall::apply_firewall_plan(&plan)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = config;
+        Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
+/// Reconcile the entire dataplane (interfaces, routes, and firewall/NAT).
+pub fn reconcile_all(config: &Config) -> Result<(), DataplaneError> {
+    reconcile_interfaces_and_routes(config)?;
+    reconcile_firewall(config)
+}
+
 /// Query live kernel interface state.
 pub fn query_interfaces() -> Result<Vec<InterfaceStatus>, DataplaneError> {
     #[cfg(target_os = "linux")]

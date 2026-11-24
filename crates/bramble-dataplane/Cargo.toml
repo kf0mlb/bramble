@@ -11,6 +11,9 @@ thiserror.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 futures = "0.3"
 ipnetwork = "0.20"
+libc = "0.2"
+mnl = "0.2"
 netlink-packet-route = "0.19"
+nftnl = "0.7"
 rtnetlink = "0.14"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
