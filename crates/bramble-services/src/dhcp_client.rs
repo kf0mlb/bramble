@@ -356,7 +356,8 @@ async fn run_dhcp_client_linux(ifname: String, mac: [u8; 6]) -> Result<(), Servi
 
         if let Some(ack) = ack {
             if let Err(err) =
-                bramble_dataplane::apply_dhcp_lease(&ifname, ack.ip, ack.prefix, ack.router)
+                bramble_dataplane::apply_dhcp_lease_async(&ifname, ack.ip, ack.prefix, ack.router)
+                    .await
             {
                 eprintln!("dhcp-client `{ifname}` failed to apply lease: {err}");
             }
