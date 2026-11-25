@@ -69,17 +69,26 @@ INITRAMFS="$WORK_DIR/initramfs.cpio.gz"
 echo "[3/5] Building UEFI GRUB2 bootloader..."
 mkdir -p "$WORK_DIR/grub/boot/grub"
 cat > "$WORK_DIR/grub/boot/grub/grub.cfg" <<'EOF'
+insmod part_gpt
+insmod fat
+insmod search_fs_file
+
 set timeout=2
 set default=0
+set root=(hd0,gpt1)
 search --no-floppy --set=root --file /boot/slot_a/vmlinuz
 
 menuentry "Bramble OS (Slot A)" {
+    insmod part_gpt
+    insmod fat
     search --no-floppy --set=root --file /boot/slot_a/vmlinuz
     linux /boot/slot_a/vmlinuz console=ttyS0,115200 console=tty0 quiet
     initrd /boot/slot_a/initramfs.cpio.gz
 }
 
 menuentry "Bramble OS (Slot B - Recovery)" {
+    insmod part_gpt
+    insmod fat
     search --no-floppy --set=root --file /boot/slot_b/vmlinuz
     linux /boot/slot_b/vmlinuz console=ttyS0,115200 console=tty0 quiet
     initrd /boot/slot_b/initramfs.cpio.gz
