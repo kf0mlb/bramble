@@ -71,13 +71,16 @@ mkdir -p "$WORK_DIR/grub/boot/grub"
 cat > "$WORK_DIR/grub/boot/grub/grub.cfg" <<'EOF'
 set timeout=2
 set default=0
+search --no-floppy --set=root --file /boot/slot_a/vmlinuz
 
 menuentry "Bramble OS (Slot A)" {
+    search --no-floppy --set=root --file /boot/slot_a/vmlinuz
     linux /boot/slot_a/vmlinuz console=ttyS0,115200 console=tty0 quiet
     initrd /boot/slot_a/initramfs.cpio.gz
 }
 
 menuentry "Bramble OS (Slot B - Recovery)" {
+    search --no-floppy --set=root --file /boot/slot_b/vmlinuz
     linux /boot/slot_b/vmlinuz console=ttyS0,115200 console=tty0 quiet
     initrd /boot/slot_b/initramfs.cpio.gz
 }
