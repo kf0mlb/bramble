@@ -40,6 +40,16 @@
 
 ## Future / Post-MVP
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
-- [ ] `nf_tables` hardware flowtable offloading & SQM/CAKE QoS
+- [ ] `nf_tables` hardware flowtable offloading & SQM/CAKE QoS traffic shaping
+- [ ] External Dynamic Lists (EDLs) for periodic IP/CIDR blocklist/allowlist updates into `nf_tables` sets
+- [ ] DNS-level blocklists / RPZ sinkhole in built-in DNS forwarder
+- [ ] Dual-WAN failover & Policy-Based Routing (PBR) with link health probes
+- [ ] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
+- [ ] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
+- [ ] Remote config backup/restore over HTTPS / WebDAV (with optional passphrase encryption)
+- [ ] Live diagnostics (`show conntrack`, `monitor traffic`, `ping`, `traceroute`, Netwatch link watchdog)
+- [ ] NetFlow / IPFIX flow export
+- [ ] VRRP active/passive high availability
 - [ ] SSH server embedded in `brambled` for remote CLI access
+- [ ] REST/WebSocket API for a future Web UI or WinBox-style desktop client
 - [ ] Dynamic routing (OSPF / BGP) and IPv6 RA / DHCPv6-PD
