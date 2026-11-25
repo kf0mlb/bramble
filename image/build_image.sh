@@ -52,16 +52,22 @@ ldd "$BIN" | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | w
     fi
 done
 
-# Copy networking, crypto, storage, and ext4 kernel modules and decompress .xz/.zst for BusyBox modprobe
+# Copy only the required kernel modules and their exact dependencies
 if [[ -d "/lib/modules/$KVER/kernel" ]]; then
-    for subdir in net crypto lib fs/ext4 fs/jbd2 fs/mbcache* drivers/net drivers/virtio drivers/ata drivers/scsi drivers/block; do
-        for src in /lib/modules/"$KVER"/kernel/$subdir; do
-            if [[ -e "$src" ]]; then
-                rel="${src#/lib/modules/$KVER/}"
-                mkdir -p "$ROOTFS/lib/modules/$KVER/$(dirname "$rel")"
-                cp -a "$src" "$ROOTFS/lib/modules/$KVER/$rel"
-            fi
-        done
+    REQ_MODS=(
+        virtio_pci virtio_blk ahci sd_mod ext4
+        r8169 e1000 virtio_net 8021q
+        nf_tables nf_conntrack nft_ct nft_nat nft_masq
+        wireguard
+    )
+    for mod in "${REQ_MODS[@]}"; do
+        modprobe -S "$KVER" --show-depends "$mod" 2>/dev/null || true
+    done | awk '/^insmod / {print $2}' | sort -u | while read -r mod_path; do
+        if [[ -f "$mod_path" ]]; then
+            rel="${mod_path#/lib/modules/$KVER/}"
+            mkdir -p "$ROOTFS/lib/modules/$KVER/$(dirname "$rel")"
+            cp -L "$mod_path" "$ROOTFS/lib/modules/$KVER/$rel"
+        fi
     done
     find "$ROOTFS/lib/modules/$KVER" -name '*.ko.xz' -exec xz -d {} + 2>/dev/null || true
     find "$ROOTFS/lib/modules/$KVER" -name '*.ko.zst' -exec zstd -d --rm -q {} + 2>/dev/null || true

@@ -30,7 +30,7 @@ fi
 echo "Booting $IMG_PATH in QEMU (Ctrl-A X to exit)..."
 exec qemu-system-x86_64 \
     -machine q35 \
-    -m 512M \
+    -m 1024M \
     -smp 2 \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
     -drive format=raw,file="$IMG_PATH" \
