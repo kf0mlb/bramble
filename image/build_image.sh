@@ -76,6 +76,12 @@ if [[ -d "/lib/modules/$KVER/kernel" ]]; then
     depmod -b "$ROOTFS" "$KVER"
 fi
 
+# Copy Realtek NIC firmware blobs if installed on the build host (`firmware-realtek`)
+if [[ -d "/lib/firmware/rtl_nic" ]]; then
+    mkdir -p "$ROOTFS/lib/firmware/rtl_nic"
+    cp -a /lib/firmware/rtl_nic/* "$ROOTFS/lib/firmware/rtl_nic/" 2>/dev/null || true
+fi
+
 cp "$ROOT_DIR/image/init" "$ROOTFS/init"
 chmod +x "$ROOTFS/init"
 

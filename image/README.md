@@ -7,7 +7,7 @@ Builds a UEFI-bootable GPT disk image (`target/image/bramble-x86_64.img`) with A
 ```sh
 sudo apt install -y \
   busybox-static cpio gzip dosfstools mtools e2fsprogs parted \
-  grub-efi-amd64-bin qemu-system-x86 ovmf
+  grub-efi-amd64-bin qemu-system-x86 ovmf xz-utils zstd firmware-realtek
 ```
 
 ## Build & Test in QEMU

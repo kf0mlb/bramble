@@ -78,8 +78,8 @@ async fn get_all_links(handle: &Handle) -> Result<Vec<LinkMessage>, DataplaneErr
         .map_err(|e| DataplaneError::Netlink(e.to_string()))
 }
 
-/// Auto-discover physical NICs without `hw-id` and populate their factory MAC
-/// in `config.interfaces.ethernet`.
+/// Auto-discover physical NICs and populate their factory MAC (`hw-id`) in
+/// `config.interfaces.ethernet` (adding newly seen physical NICs if absent).
 pub async fn discover_hardware_macs_async(config: &mut Config) -> Result<bool, DataplaneError> {
     let handle = connect().await?;
     let links = get_all_links(&handle).await?;
@@ -95,6 +95,28 @@ pub async fn discover_hardware_macs_async(config: &mut Config) -> Result<bool, D
             && let Some(mac) = link_perm_mac(link)
         {
             eth.hw_id = Some(mac);
+            changed = true;
+        }
+    }
+
+    for link in &links {
+        let Some(name) = link_name(link) else {
+            continue;
+        };
+        if name == "lo" || name.contains('.') || name.starts_with("wg") {
+            continue;
+        }
+        if config.interfaces.ethernet.contains_key(&name) {
+            continue;
+        }
+        if let Some(mac) = link_perm_mac(link) {
+            config.interfaces.ethernet.insert(
+                name,
+                bramble_config::schema::EthernetConfig {
+                    hw_id: Some(mac),
+                    ..Default::default()
+                },
+            );
             changed = true;
         }
     }

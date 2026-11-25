@@ -13,7 +13,7 @@ struct CliArgs {
 
 fn main() {
     let args = parse_args();
-    let store = if args.config_path.exists() {
+    let mut store = if args.config_path.exists() {
         match ConfigStore::load_json_file(&args.config_path) {
             Ok(s) => {
                 eprintln!("Loaded configuration from {}", args.config_path.display());
@@ -31,12 +31,21 @@ fn main() {
         ConfigStore::default()
     };
 
-    if bramble_dataplane::is_supported()
-        && let Err(err) = bramble_dataplane::reconcile_all(store.running())
-    {
-        eprintln!("warning: initial dataplane reconcile failed: {err}");
-        if args.apply_once {
-            std::process::exit(1);
+    if bramble_dataplane::is_supported() {
+        let mut discovered = store.running().clone();
+        match bramble_dataplane::discover_hardware_macs(&mut discovered) {
+            Ok(true) => {
+                store = ConfigStore::new(discovered);
+            }
+            Ok(false) => {}
+            Err(err) => eprintln!("warning: hardware MAC discovery failed: {err}"),
+        }
+
+        if let Err(err) = bramble_dataplane::reconcile_all(store.running()) {
+            eprintln!("warning: initial dataplane reconcile failed: {err}");
+            if args.apply_once {
+                std::process::exit(1);
+            }
         }
     }
 
