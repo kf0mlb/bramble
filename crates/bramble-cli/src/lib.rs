@@ -207,6 +207,8 @@ impl ShellState {
                 Ok(Some("Entering configuration mode.".into()))
             }
             "show" | "sh" => self.exec_show_operational(&tokens[1..]).map(Some),
+            "ping" => exec_diag("ping", &tokens[1..]).map(Some),
+            "traceroute" => exec_diag("traceroute", &tokens[1..]).map(Some),
             "help" => Ok(Some(operational_help().into())),
             "exit" | "quit" => Ok(None),
             other => Err(format!("unknown operational command `{other}` (try `help` or `?`)")),
@@ -488,10 +490,12 @@ impl Completer for BrambleHelper {
 
         let state = self.state.lock().expect("shell state lock");
         let options: Vec<String> = match (state.mode, parts.first().map(String::as_str)) {
-            (Mode::Operational, None) => ["configure", "show", "help", "exit"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            (Mode::Operational, None) => {
+                ["configure", "show", "ping", "traceroute", "help", "exit"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            }
             (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => {
                 ["version", "configuration"]
                     .into_iter()
@@ -672,8 +676,34 @@ fn apply_dataplane(config: &Config) -> Result<&'static str, String> {
     }
 }
 
+fn exec_diag(tool: &str, args: &[String]) -> Result<String, String> {
+    if args.is_empty() {
+        return Err(format!("usage: {tool} <host>"));
+    }
+    let bin = if cfg!(windows) && tool == "traceroute" {
+        "tracert"
+    } else {
+        tool
+    };
+    let mut cmd = std::process::Command::new(bin);
+    if tool == "ping" && !args.iter().any(|a| a == "-c" || a == "-n") {
+        cmd.arg(if cfg!(windows) { "-n" } else { "-c" });
+        cmd.arg("4");
+    }
+    cmd.args(args);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to run `{bin}`: {e}"))?;
+    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.is_empty() {
+        combined.push_str(&stderr);
+    }
+    Ok(combined)
+}
+
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show interfaces                 Show live kernel interface state\n  show ip route                   Show live kernel routing table\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show interfaces                 Show live kernel interface state\n  show ip route                   Show live kernel routing table\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -738,5 +768,12 @@ mod tests {
         let cmds = shell.execute("show commands").unwrap().unwrap();
         assert!(cmds.contains("set interfaces ethernet eth0 address dhcp"));
         assert!(!cmds.contains("host-name"));
+    }
+
+    #[test]
+    fn ping_and_traceroute_require_target_host() {
+        let mut shell = ShellState::new_dry_run(ConfigStore::default());
+        assert!(shell.execute("ping").is_err());
+        assert!(shell.execute("traceroute").is_err());
     }
 }
