@@ -48,7 +48,7 @@
 - [ ] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
 - [ ] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
 - [ ] Remote config backup/restore over HTTPS / WebDAV (with optional passphrase encryption)
-- [ ] Live diagnostics (`show conntrack`, `monitor traffic`, `ping`, `traceroute`, Netwatch link watchdog)
+- [ ] Live diagnostics (`show conntrack`, `monitor traffic`, `ping` / `traceroute` in `bramble-cli` + BusyBox, Netwatch link watchdog)
 - [ ] NetFlow / IPFIX flow export
 - [ ] VRRP active/passive high availability
 - [ ] SSH server embedded in `brambled` for remote CLI access
