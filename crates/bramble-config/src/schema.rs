@@ -344,7 +344,13 @@ pub struct DhcpNetworkConfig {
     pub range_stop: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_router: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain_name: Option<String>,
     pub dns_server: Vec<String>,
+    pub ntp_server: Vec<String>,
+    pub option: BTreeMap<u8, String>,
     pub static_mapping: BTreeMap<String, DhcpStaticMapping>,
 }
 

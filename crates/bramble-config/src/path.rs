@@ -642,10 +642,39 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                     validate_ip("default-router", ip)?;
                     net.default_router = Some(ip.to_owned());
                 }
+                "lease" => {
+                    let secs = parse_u32("dhcp lease", need(path, 4, "lease seconds")?)?;
+                    net.lease = Some(secs);
+                }
+                "domain-name" => {
+                    net.domain_name = Some(need(path, 4, "domain-name")?.to_owned());
+                }
                 "dns-server" => {
                     let ip = need(path, 4, "dns-server")?;
                     validate_ip("dns-server", ip)?;
                     push_unique(&mut net.dns_server, ip);
+                }
+                "ntp-server" => {
+                    let ip = need(path, 4, "ntp-server")?;
+                    validate_ip("ntp-server", ip)?;
+                    push_unique(&mut net.ntp_server, ip);
+                }
+                "option" => {
+                    let code_str = need(path, 4, "option code")?;
+                    let code: u8 = code_str.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "dhcp option".into(),
+                        value: code_str.into(),
+                        reason: "expected DHCP option code (1-254)".into(),
+                    })?;
+                    if code == 0 || code == 255 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "dhcp option".into(),
+                            value: code_str.into(),
+                            reason: "option code must be between 1 and 254".into(),
+                        });
+                    }
+                    let val = need(path, 5, "option value")?.to_owned();
+                    net.option.insert(code, val);
                 }
                 "static-mapping" => {
                     let name = need(path, 4, "mapping name")?.to_owned();
@@ -997,7 +1026,11 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["service", "dhcp-server", "network", _] => vec![
             PathOption::new("range", "Dynamic lease pool start/stop"),
             PathOption::new("default-router", "Gateway IP handed to clients"),
+            PathOption::new("lease", "Lease duration in seconds (default 3600)"),
+            PathOption::new("domain-name", "Domain name (DHCP option 15)"),
             PathOption::new("dns-server", "DNS server IP handed to clients"),
+            PathOption::new("ntp-server", "NTP server IP (DHCP option 42)"),
+            PathOption::new("option", "Custom DHCP option by code (1-254)"),
             PathOption::new("static-mapping", "Static MAC-to-IP reservation"),
         ],
         ["service", "dhcp-server", "network", _, "range"] => vec![

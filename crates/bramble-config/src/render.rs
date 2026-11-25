@@ -232,8 +232,20 @@ pub fn render_curly(config: &Config) -> String {
                 if let Some(gw) = &net.default_router {
                     writeln!(out, "            default-router {}", quote(gw)).ok();
                 }
+                if let Some(lease) = net.lease {
+                    writeln!(out, "            lease {lease}").ok();
+                }
+                if let Some(domain) = &net.domain_name {
+                    writeln!(out, "            domain-name {}", quote(domain)).ok();
+                }
                 for dns in &net.dns_server {
                     writeln!(out, "            dns-server {}", quote(dns)).ok();
+                }
+                for ntp in &net.ntp_server {
+                    writeln!(out, "            ntp-server {}", quote(ntp)).ok();
+                }
+                for (code, val) in &net.option {
+                    writeln!(out, "            option {code} {}", quote(val)).ok();
                 }
                 writeln!(out, "        }}").ok();
             }

@@ -130,8 +130,12 @@ pub struct SubnetPool {
     pub server_ip: Ipv4Addr,
     pub range_start: Ipv4Addr,
     pub range_stop: Ipv4Addr,
+    pub lease_secs: u32,
     pub router: Option<Ipv4Addr>,
+    pub domain_name: Option<String>,
     pub dns_servers: Vec<Ipv4Addr>,
+    pub ntp_servers: Vec<Ipv4Addr>,
+    pub custom_options: Vec<(u8, Vec<u8>)>,
     pub static_mappings: BTreeMap<String, Ipv4Addr>,
 }
 
@@ -201,7 +205,7 @@ pub fn build_reply(
     if reply_type != DhcpMsgType::Nak {
         // Option 51: Lease Time
         pkt.extend_from_slice(&[51, 4]);
-        pkt.extend_from_slice(&DEFAULT_LEASE_SECS.to_be_bytes());
+        pkt.extend_from_slice(&pool.lease_secs.to_be_bytes());
         // Option 1: Subnet Mask
         pkt.extend_from_slice(&[1, 4]);
         pkt.extend_from_slice(&pool.mask.octets());
@@ -216,6 +220,31 @@ pub fn build_reply(
             pkt.push((pool.dns_servers.len() * 4) as u8);
             for dns in &pool.dns_servers {
                 pkt.extend_from_slice(&dns.octets());
+            }
+        }
+        // Option 15: Domain Name
+        if let Some(domain) = &pool.domain_name
+            && !domain.is_empty()
+            && domain.len() <= 255
+        {
+            pkt.push(15);
+            pkt.push(domain.len() as u8);
+            pkt.extend_from_slice(domain.as_bytes());
+        }
+        // Option 42: NTP Servers
+        if !pool.ntp_servers.is_empty() {
+            pkt.push(42);
+            pkt.push((pool.ntp_servers.len() * 4) as u8);
+            for ntp in &pool.ntp_servers {
+                pkt.extend_from_slice(&ntp.octets());
+            }
+        }
+        // Custom DHCP options
+        for (code, data) in &pool.custom_options {
+            if !data.is_empty() && data.len() <= 255 {
+                pkt.push(*code);
+                pkt.push(data.len() as u8);
+                pkt.extend_from_slice(data);
             }
         }
     }
@@ -269,6 +298,16 @@ pub fn compile_pools(config: &Config) -> Vec<SubnetPool> {
             .iter()
             .filter_map(|s| s.parse::<Ipv4Addr>().ok())
             .collect();
+        let ntp_servers = net
+            .ntp_server
+            .iter()
+            .filter_map(|s| s.parse::<Ipv4Addr>().ok())
+            .collect();
+        let custom_options = net
+            .option
+            .iter()
+            .filter_map(|(&code, val)| encode_custom_option(val).map(|bytes| (code, bytes)))
+            .collect();
 
         let mut static_mappings = BTreeMap::new();
         for mapping in net.static_mapping.values() {
@@ -285,12 +324,33 @@ pub fn compile_pools(config: &Config) -> Vec<SubnetPool> {
             server_ip,
             range_start,
             range_stop,
+            lease_secs: net.lease.unwrap_or(DEFAULT_LEASE_SECS),
             router,
+            domain_name: net.domain_name.clone(),
             dns_servers,
+            ntp_servers,
+            custom_options,
             static_mappings,
         });
     }
     pools
+}
+
+fn encode_custom_option(val: &str) -> Option<Vec<u8>> {
+    if let Some(hex_str) = val.strip_prefix("hex:") {
+        let clean: String = hex_str.chars().filter(|c| !c.is_whitespace() && *c != ':').collect();
+        if clean.len() % 2 != 0 {
+            return None;
+        }
+        (0..clean.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).ok())
+            .collect()
+    } else if let Ok(ip) = val.parse::<Ipv4Addr>() {
+        Some(ip.octets().to_vec())
+    } else {
+        Some(val.as_bytes().to_vec())
+    }
 }
 
 /// Process a single incoming DHCPv4 packet against `pools` and `leases`.
@@ -316,7 +376,7 @@ pub fn handle_dhcp_packet(
                 mac,
                 ip,
                 req.hostname.clone(),
-                Duration::from_secs(u64::from(DEFAULT_LEASE_SECS)),
+                Duration::from_secs(u64::from(pool.lease_secs)),
             );
             Some(build_reply(req, DhcpMsgType::Ack, ip, pool))
         }

@@ -167,4 +167,44 @@ mod tests {
         reply[40..44].copy_from_slice(&ntp_secs.to_be_bytes());
         assert_eq!(parse_sntp_reply(&reply), Some(u64::from(target_unix)));
     }
+
+    #[test]
+    fn dhcp_emits_domain_ntp_lease_and_custom_options() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("service dhcp-server network 10.10.1.0/24 lease 7200"))
+            .unwrap();
+        store
+            .set(&tok("service dhcp-server network 10.10.1.0/24 domain-name lab.arpa"))
+            .unwrap();
+        store
+            .set(&tok("service dhcp-server network 10.10.1.0/24 ntp-server 10.10.1.1"))
+            .unwrap();
+        store
+            .set(&tok("service dhcp-server network 10.10.1.0/24 option 66 10.10.1.10"))
+            .unwrap();
+        store
+            .set(&tok("service dhcp-server network 10.10.1.0/24 option 67 pxelinux.0"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let pools = compile_pools(store.running());
+        let leases = LeaseTable::new();
+        let raw_req = make_discover_or_request(
+            DhcpMsgType::Request,
+            [0x02, 0x00, 0x00, 0x00, 0x00, 0x99],
+            "pxe-host",
+        );
+        let req = DhcpPacket::parse(&raw_req).unwrap();
+        let ack = handle_dhcp_packet(&req, &pools, &leases).unwrap();
+
+        // Option 15: domain-name "lab.arpa"
+        assert!(ack.windows(10).any(|w| w == b"\x0f\x08lab.arpa"));
+        // Option 42: ntp-server 10.10.1.1
+        assert!(ack.windows(6).any(|w| w == [42, 4, 10, 10, 1, 1]));
+        // Option 66: TFTP IP 10.10.1.10
+        assert!(ack.windows(6).any(|w| w == [66, 4, 10, 10, 1, 10]));
+        // Option 67: bootfile "pxelinux.0"
+        assert!(ack.windows(12).any(|w| w == b"\x43\x0apxelinux.0"));
+    }
 }
