@@ -65,7 +65,7 @@ if [[ -d "/lib/modules/$KVER/kernel" ]]; then
     done
     find "$ROOTFS/lib/modules/$KVER" -name '*.ko.xz' -exec xz -d {} + 2>/dev/null || true
     find "$ROOTFS/lib/modules/$KVER" -name '*.ko.zst' -exec zstd -d --rm -q {} + 2>/dev/null || true
-    cp -a "/lib/modules/$KVER/modules.order" "/lib/modules/$KVER/modules.builtin" "$ROOTFS/lib/modules/$KVER/" 2>/dev/null || true
+    cp -a "/lib/modules/$KVER/modules.order" "/lib/modules/$KVER/modules.builtin" "/lib/modules/$KVER/modules.builtin.modinfo" "$ROOTFS/lib/modules/$KVER/" 2>/dev/null || true
     depmod -b "$ROOTFS" "$KVER"
 fi
 
@@ -103,7 +103,7 @@ grub-mkimage \
 
 echo "[4/5] Creating FAT32 EFI & ext4 config partition images..."
 EFI_IMG="$WORK_DIR/efi.img"
-truncate -s 96M "$EFI_IMG"
+truncate -s 256M "$EFI_IMG"
 mkfs.vfat -F 32 -n BRAMBLE_EFI "$EFI_IMG" >/dev/null
 mmd -i "$EFI_IMG" ::/EFI ::/EFI/BOOT ::/boot ::/boot/slot_a ::/boot/slot_b
 mcopy -i "$EFI_IMG" "$BOOTX64" ::/EFI/BOOT/BOOTX64.EFI
@@ -131,13 +131,13 @@ truncate -s 64M "$CFG_IMG"
 mkfs.ext4 -q -L BRAMBLE_CFG -d "$CFG_DIR" "$CFG_IMG"
 
 echo "[5/5] Assembling GPT disk image at $IMG_PATH..."
-truncate -s 164M "$IMG_PATH"
+truncate -s 324M "$IMG_PATH"
 parted -s "$IMG_PATH" mklabel gpt \
-    mkpart ESP fat32 1MiB 97MiB \
+    mkpart ESP fat32 1MiB 257MiB \
     set 1 esp on \
-    mkpart BRAMBLE_CFG ext4 97MiB 161MiB
+    mkpart BRAMBLE_CFG ext4 257MiB 321MiB
 
 dd if="$EFI_IMG" of="$IMG_PATH" bs=1M seek=1 conv=notrunc status=none
-dd if="$CFG_IMG" of="$IMG_PATH" bs=1M seek=97 conv=notrunc status=none
+dd if="$CFG_IMG" of="$IMG_PATH" bs=1M seek=257 conv=notrunc status=none
 
 echo "Done! Image built: $IMG_PATH"
