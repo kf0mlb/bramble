@@ -1,0 +1,40 @@
+#!/bin/sh
+# Bramble PID 1 initramfs entrypoint
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /run /tmp /config
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+
+# Bring up loopback
+ip link set lo up 2>/dev/null || true
+
+# Load core networking & NIC modules if present
+KVER="$(uname -r)"
+if [ -d "/lib/modules/$KVER" ]; then
+    depmod -a 2>/dev/null || true
+    for mod in r8169 e1000 virtio_net 8021q wireguard nf_tables nft_ct nft_nat nft_masq nf_conntrack; do
+        modprobe "$mod" 2>/dev/null || true
+    done
+fi
+
+# Mount persistent /config partition by label (falls back to tmpfs in RAM-only tests)
+CFG_DEV="$(blkid -L BRAMBLE_CFG 2>/dev/null || true)"
+if [ -n "$CFG_DEV" ]; then
+    mount -t ext4 "$CFG_DEV" /config || echo "warning: failed to mount $CFG_DEV on /config"
+else
+    echo "warning: BRAMBLE_CFG partition not found; using ephemeral /config"
+fi
+
+echo ""
+echo "=== Bramble OS booting ==="
+while true; do
+    /usr/bin/brambled --config /config/running.json
+    echo "brambled exited; restarting in 2s (or dropping to shell on Ctrl-C)..."
+    sleep 2
+done

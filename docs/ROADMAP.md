@@ -33,10 +33,9 @@
 - [x] NTP client / system time sync
 
 ## Milestone 4 — ZimaBoard OS Image & Upgrades
-- [ ] Minimal x86_64 Linux kernel config (`r8169` for RTL8111H, `nf_tables`, `wireguard`, `8021q`)
-- [ ] Minimal `musl` + BusyBox rootfs with `brambled`
-- [ ] Standard GPT layout (EFI + Root A + Root B + persistent `/config`) for SATA/NVMe/eMMC
-- [ ] QEMU boot & routing test harness
+- [x] Minimal x86_64 initramfs + BusyBox rootfs with `brambled` (`image/init`)
+- [x] UEFI GPT A/B disk image builder (`image/build_image.sh`) with persistent `BRAMBLE_CFG` partition
+- [x] QEMU 2-NIC UEFI boot test harness (`image/run_qemu.sh`)
 - [ ] First boot & soak test on ZimaBoard 1 (232 / 832)
 
 ## Future / Post-MVP
