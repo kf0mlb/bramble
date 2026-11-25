@@ -471,3 +471,35 @@ pub fn query_routes() -> Result<Vec<RouteStatus>, DataplaneError> {
         .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
     rt.block_on(query_routes_async())
 }
+
+/// Apply a dynamically leased IPv4 address and optional default gateway to `ifname`.
+pub async fn apply_dhcp_lease_async(
+    ifname: &str,
+    ip: Ipv4Addr,
+    prefix: u8,
+    gateway: Option<Ipv4Addr>,
+) -> Result<(), DataplaneError> {
+    let handle = connect().await?;
+    let links = get_all_links(&handle).await?;
+    let link = links
+        .iter()
+        .find(|l| link_name(l).as_deref() == Some(ifname))
+        .ok_or_else(|| DataplaneError::Netlink(format!("interface `{ifname}` not found")))?;
+    let idx = link.header.index;
+
+    sync_addresses(&handle, idx, &[format!("{ip}/{prefix}")]).await?;
+
+    if let Some(gw) = gateway {
+        handle
+            .route()
+            .add()
+            .v4()
+            .destination_prefix(Ipv4Addr::UNSPECIFIED, 0)
+            .gateway(gw)
+            .replace()
+            .execute()
+            .await
+            .map_err(|e| DataplaneError::Netlink(format!("default route via {gw}: {e}")))?;
+    }
+    Ok(())
+}

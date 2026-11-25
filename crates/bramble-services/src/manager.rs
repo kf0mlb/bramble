@@ -8,9 +8,11 @@ use tokio::task::JoinHandle;
 
 use crate::ServiceError;
 use crate::dhcp::{compile_pools, run_dhcp_server};
+use crate::dhcp_client::run_dhcp_client;
 use crate::dns::run_dns_forwarder;
 use crate::lease::LeaseTable;
-use crate::wireguard::validate_wireguard;
+use crate::ntp::run_ntp_sync;
+use crate::wireguard::{reconcile_wireguard, validate_wireguard};
 
 /// Owns the background `tokio` runtime, live [`LeaseTable`], and active service tasks.
 pub struct ServiceManager {
@@ -45,6 +47,30 @@ impl ServiceManager {
             handle.abort();
         }
 
+        // 1. WireGuard netlink reconciliation
+        if !config.interfaces.wireguard.is_empty() {
+            let cfg = config.clone();
+            tasks.push(self.runtime.spawn(async move {
+                if let Err(err) = reconcile_wireguard(&cfg).await {
+                    eprintln!("wireguard error: {err}");
+                }
+            }));
+        }
+
+        // 2. WAN DHCPv4 clients for any ethernet interface with `address dhcp`
+        for (ifname, eth) in &config.interfaces.ethernet {
+            if eth.address.iter().any(|a| a == "dhcp") {
+                let name = ifname.clone();
+                let mac = parse_mac_or_default(eth.hw_id.as_deref().or(eth.mac.as_deref()));
+                tasks.push(self.runtime.spawn(async move {
+                    if let Err(err) = run_dhcp_client(name, mac).await {
+                        eprintln!("dhcp-client error: {err}");
+                    }
+                }));
+            }
+        }
+
+        // 3. Built-in DHCPv4 server
         let pools = compile_pools(config);
         if !pools.is_empty() {
             let leases = self.leases.clone();
@@ -55,6 +81,7 @@ impl ServiceManager {
             }));
         }
 
+        // 4. Built-in DNS forwarder
         let dns = &config.service.dns_forwarder;
         if !dns.listen_address.is_empty() && !dns.upstream.is_empty() {
             let cfg = config.clone();
@@ -66,6 +93,27 @@ impl ServiceManager {
             }));
         }
 
+        // 5. SNTP time sync
+        if !config.system.ntp.servers.is_empty() {
+            let servers = config.system.ntp.servers.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_ntp_sync(servers).await;
+            }));
+        }
+
         Ok(())
     }
+}
+
+fn parse_mac_or_default(mac: Option<&str>) -> [u8; 6] {
+    if let Some(s) = mac {
+        let parts: Vec<u8> = s
+            .split(':')
+            .filter_map(|p| u8::from_str_radix(p, 16).ok())
+            .collect();
+        if parts.len() == 6 {
+            return [parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]];
+        }
+    }
+    [0x02, 0x42, 0x52, 0x4D, 0x00, 0x01]
 }

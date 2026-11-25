@@ -28,9 +28,9 @@
 ## Milestone 3 — Built-in Network Services (`bramble-services`)
 - [x] Built-in DHCPv4 server (leases stored in live state, static MAC-to-IP mappings, `show dhcp leases`)
 - [x] Built-in DNS forwarder (upstream forwarding + automatic DHCP lease hostname registration)
-- [ ] WireGuard interface & peer management via kernel netlink (key validation implemented; netlink UAPI pending)
-- [ ] Built-in DHCPv4 client for WAN (`address dhcp`)
-- [ ] NTP client / system time sync
+- [x] WireGuard interface & peer management via kernel netlink
+- [x] Built-in DHCPv4 client for WAN (`address dhcp`)
+- [x] NTP client / system time sync
 
 ## Milestone 4 — ZimaBoard OS Image & Upgrades
 - [ ] Minimal x86_64 Linux kernel config (`r8169` for RTL8111H, `nf_tables`, `wireguard`, `8021q`)

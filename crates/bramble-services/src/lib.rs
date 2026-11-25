@@ -1,9 +1,11 @@
-//! Built-in network services (DHCPv4 server, DNS forwarder, WireGuard, WAN DHCP client).
+//! Built-in network services (DHCPv4 server, DNS forwarder, WireGuard, WAN DHCP client, NTP).
 
 pub mod dhcp;
+pub mod dhcp_client;
 pub mod dns;
 pub mod lease;
 pub mod manager;
+pub mod ntp;
 pub mod wireguard;
 
 use bramble_config::Config;
@@ -34,7 +36,9 @@ mod tests {
 
     use bramble_config::ConfigStore;
     use dhcp::{DhcpMsgType, DhcpPacket, compile_pools, handle_dhcp_packet};
+    use dhcp_client::{build_discover, build_request, parse_server_reply};
     use dns::{parse_dns_question, resolve_local};
+    use ntp::{build_sntp_request, parse_sntp_reply};
 
     fn tok(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_owned).collect()
@@ -109,8 +113,58 @@ mod tests {
         assert_eq!(qname, "nas.home.arpa");
         assert_eq!(qtype, 1);
 
-        let dns_resp = resolve_local(&dns_query, Some("home.arpa"), &leases).expect("local A answer");
+        let dns_resp =
+            resolve_local(&dns_query, Some("home.arpa"), &leases).expect("local A answer");
         assert_eq!(&dns_resp[dns_resp.len() - 4..], &[10, 10, 1, 50]);
-        assert_eq!(leases.find_by_hostname("nas"), Some(Ipv4Addr::new(10, 10, 1, 50)));
+        assert_eq!(
+            leases.find_by_hostname("nas"),
+            Some(Ipv4Addr::new(10, 10, 1, 50))
+        );
+    }
+
+    #[test]
+    fn dhcp_client_roundtrip_with_server() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("service dhcp-server network 192.0.2.0/24 range start 192.0.2.50"))
+            .unwrap();
+        store
+            .set(&tok("service dhcp-server network 192.0.2.0/24 range stop 192.0.2.60"))
+            .unwrap();
+        store
+            .set(&tok("service dhcp-server network 192.0.2.0/24 default-router 192.0.2.1"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let pools = compile_pools(store.running());
+        let leases = LeaseTable::new();
+        let mac = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
+        let xid = 0x1122_3344;
+
+        let discover_bytes = build_discover(xid, mac);
+        let discover_pkt = DhcpPacket::parse(&discover_bytes).unwrap();
+        let offer_bytes = handle_dhcp_packet(&discover_pkt, &pools, &leases).unwrap();
+        let offer = parse_server_reply(&offer_bytes, xid, 2).unwrap();
+        assert_eq!(offer.ip, Ipv4Addr::new(192, 0, 2, 50));
+        assert_eq!(offer.prefix, 24);
+
+        let req_bytes = build_request(xid, mac, offer.ip, offer.server_id);
+        let req_pkt = DhcpPacket::parse(&req_bytes).unwrap();
+        let ack_bytes = handle_dhcp_packet(&req_pkt, &pools, &leases).unwrap();
+        let ack = parse_server_reply(&ack_bytes, xid, 5).unwrap();
+        assert_eq!(ack.ip, Ipv4Addr::new(192, 0, 2, 50));
+    }
+
+    #[test]
+    fn sntp_request_and_reply_parsing() {
+        let req = build_sntp_request();
+        assert_eq!(req[0] & 0x07, 3); // Client mode
+
+        let mut reply = [0u8; 48];
+        reply[0] = 0b00_100_100; // Server mode (4)
+        let target_unix: u32 = 1_700_000_000;
+        let ntp_secs = target_unix + 2_208_988_800;
+        reply[40..44].copy_from_slice(&ntp_secs.to_be_bytes());
+        assert_eq!(parse_sntp_reply(&reply), Some(u64::from(target_unix)));
     }
 }

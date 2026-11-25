@@ -116,6 +116,30 @@ pub fn query_routes() -> Result<Vec<RouteStatus>, DataplaneError> {
     }
 }
 
+/// Apply a dynamically acquired DHCPv4 lease to `ifname`.
+pub fn apply_dhcp_lease(
+    ifname: &str,
+    ip: std::net::Ipv4Addr,
+    prefix: u8,
+    gateway: Option<std::net::Ipv4Addr>,
+) -> Result<(), DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+        rt.block_on(linux::interfaces::apply_dhcp_lease_async(
+            ifname, ip, prefix, gateway,
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (ifname, ip, prefix, gateway);
+        Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
