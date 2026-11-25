@@ -1,10 +1,9 @@
 //! Built-in RFC 2131 DHCPv4 client for WAN interfaces configured with `address dhcp`.
 
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use tokio::net::UdpSocket;
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 
 use crate::ServiceError;
 
@@ -140,63 +139,231 @@ pub fn parse_server_reply(
     })
 }
 
+/// Wrap a DHCPv4 payload in an IPv4 (0.0.0.0 -> 255.255.255.255) + UDP (68 -> 67) packet.
+pub fn wrap_ipv4_udp(payload: &[u8]) -> Vec<u8> {
+    let udp_len = (8 + payload.len()) as u16;
+    let total_len = (20 + udp_len as usize) as u16;
+    let mut pkt = Vec::with_capacity(total_len as usize);
+
+    // IPv4 header (20 bytes)
+    pkt.push(0x45); // Version 4, IHL 5
+    pkt.push(0x00);
+    pkt.extend_from_slice(&total_len.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // Identification
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // Flags/Fragment
+    pkt.push(64); // TTL
+    pkt.push(17); // Protocol: UDP
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // Header checksum placeholder
+    pkt.extend_from_slice(&[0, 0, 0, 0]); // Src IP: 0.0.0.0
+    pkt.extend_from_slice(&[255, 255, 255, 255]); // Dst IP: 255.255.255.255
+
+    let csum = ipv4_checksum(&pkt[..20]);
+    pkt[10..12].copy_from_slice(&csum.to_be_bytes());
+
+    // UDP header (8 bytes): src port 68, dst port 67, len, checksum=0
+    pkt.extend_from_slice(&68u16.to_be_bytes());
+    pkt.extend_from_slice(&67u16.to_be_bytes());
+    pkt.extend_from_slice(&udp_len.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+
+    pkt.extend_from_slice(payload);
+    pkt
+}
+
+/// Extract the UDP payload if `pkt` is an IPv4 UDP packet destined to port 68.
+pub fn unwrap_ipv4_udp_68(pkt: &[u8]) -> Option<&[u8]> {
+    if pkt.len() < 28 || (pkt[0] >> 4) != 4 {
+        return None;
+    }
+    let ihl = ((pkt[0] & 0x0f) as usize) * 4;
+    if ihl < 20 || pkt.len() < ihl + 8 || pkt[9] != 17 {
+        return None;
+    }
+    let dst_port = u16::from_be_bytes([pkt[ihl + 2], pkt[ihl + 3]]);
+    if dst_port != 68 {
+        return None;
+    }
+    Some(&pkt[ihl + 8..])
+}
+
+fn ipv4_checksum(hdr: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    for chunk in hdr.chunks_exact(2) {
+        sum += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
 /// Run a DHCPv4 client loop for `ifname` and apply leases via `bramble-dataplane`.
 pub async fn run_dhcp_client(ifname: String, mac: [u8; 6]) -> Result<(), ServiceError> {
-    let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68)).await?;
-    sock.set_broadcast(true)?;
-    let bcast = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, 67));
+    #[cfg(target_os = "linux")]
+    {
+        run_dhcp_client_linux(ifname, mac).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (ifname, mac);
+        loop {
+            sleep(Duration::from_secs(3600)).await;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn run_dhcp_client_linux(ifname: String, mac: [u8; 6]) -> Result<(), ServiceError> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let c_ifname = CString::new(ifname.as_str())
+        .map_err(|_| ServiceError::Config(format!("invalid ifname `{ifname}`")))?;
+
     let mut xid = 0x4252_4D42u32;
 
     loop {
-        xid = xid.wrapping_add(1);
-        let discover = build_discover(xid, mac);
-        let _ = sock.send_to(&discover, bcast).await;
-
-        let mut buf = [0u8; 1500];
-        let offer = match timeout(Duration::from_secs(4), async {
-            loop {
-                let (len, _) = sock.recv_from(&mut buf).await?;
-                if let Some(o) = parse_server_reply(&buf[..len], xid, 2) {
-                    return Ok::<_, std::io::Error>(o);
-                }
-            }
-        })
-        .await
-        {
-            Ok(Ok(o)) => o,
-            _ => {
-                sleep(Duration::from_secs(5)).await;
-                continue;
-            }
-        };
-
-        let req = build_request(xid, mac, offer.ip, offer.server_id);
-        let _ = sock.send_to(&req, bcast).await;
-
-        let ack = match timeout(Duration::from_secs(4), async {
-            loop {
-                let (len, _) = sock.recv_from(&mut buf).await?;
-                if let Some(a) = parse_server_reply(&buf[..len], xid, 5) {
-                    return Ok::<_, std::io::Error>(a);
-                }
-            }
-        })
-        .await
-        {
-            Ok(Ok(a)) => a,
-            _ => {
-                sleep(Duration::from_secs(5)).await;
-                continue;
-            }
-        };
-
-        if let Err(err) =
-            bramble_dataplane::apply_dhcp_lease(&ifname, ack.ip, ack.prefix, ack.router)
-        {
-            eprintln!("dhcp-client `{ifname}` failed to apply lease: {err}");
+        let ifindex = unsafe { libc::if_nametoindex(c_ifname.as_ptr()) };
+        if ifindex == 0 {
+            sleep(Duration::from_secs(2)).await;
+            continue;
         }
 
-        let renew_secs = (ack.lease_secs / 2).max(30);
-        sleep(Duration::from_secs(u64::from(renew_secs))).await;
+        let fd = unsafe {
+            let raw = libc::socket(
+                libc::AF_PACKET,
+                libc::SOCK_DGRAM,
+                (libc::ETH_P_IP as u16).to_be() as i32,
+            );
+            if raw < 0 {
+                return Err(ServiceError::Io(std::io::Error::last_os_error()));
+            }
+            OwnedFd::from_raw_fd(raw)
+        };
+
+        // Set 4s receive timeout so we don't block forever waiting on OFFER/ACK.
+        let tv = libc::timeval {
+            tv_sec: 4,
+            tv_usec: 0,
+        };
+        unsafe {
+            libc::setsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                &tv as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            );
+        }
+
+        let mut sll: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+        sll.sll_family = libc::AF_PACKET as u16;
+        sll.sll_protocol = (libc::ETH_P_IP as u16).to_be();
+        sll.sll_ifindex = ifindex as i32;
+        sll.sll_halen = 6;
+        sll.sll_addr[..6].copy_from_slice(&[0xff; 6]);
+
+        let bind_rc = unsafe {
+            libc::bind(
+                fd.as_raw_fd(),
+                &sll as *const _ as *const libc::sockaddr,
+                std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t,
+            )
+        };
+        if bind_rc < 0 {
+            sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+
+        xid = xid.wrapping_add(1);
+        let discover = wrap_ipv4_udp(&build_discover(xid, mac));
+        let send_rc = unsafe {
+            libc::sendto(
+                fd.as_raw_fd(),
+                discover.as_ptr() as *const libc::c_void,
+                discover.len(),
+                0,
+                &sll as *const _ as *const libc::sockaddr,
+                std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t,
+            )
+        };
+        if send_rc < 0 {
+            sleep(Duration::from_secs(3)).await;
+            continue;
+        }
+
+        // Wait for OFFER
+        let mut buf = [0u8; 1600];
+        let mut offer = None;
+        for _ in 0..8 {
+            let n = unsafe {
+                libc::recv(
+                    fd.as_raw_fd(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                    0,
+                )
+            };
+            if n <= 0 {
+                break;
+            }
+            if let Some(udp_payload) = unwrap_ipv4_udp_68(&buf[..n as usize])
+                && let Some(o) = parse_server_reply(udp_payload, xid, 2)
+            {
+                offer = Some(o);
+                break;
+            }
+        }
+        let Some(offer) = offer else {
+            sleep(Duration::from_secs(3)).await;
+            continue;
+        };
+
+        // Send REQUEST
+        let req = wrap_ipv4_udp(&build_request(xid, mac, offer.ip, offer.server_id));
+        let _ = unsafe {
+            libc::sendto(
+                fd.as_raw_fd(),
+                req.as_ptr() as *const libc::c_void,
+                req.len(),
+                0,
+                &sll as *const _ as *const libc::sockaddr,
+                std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t,
+            )
+        };
+
+        // Wait for ACK
+        let mut ack = None;
+        for _ in 0..8 {
+            let n = unsafe {
+                libc::recv(
+                    fd.as_raw_fd(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                    0,
+                )
+            };
+            if n <= 0 {
+                break;
+            }
+            if let Some(udp_payload) = unwrap_ipv4_udp_68(&buf[..n as usize])
+                && let Some(a) = parse_server_reply(udp_payload, xid, 5)
+            {
+                ack = Some(a);
+                break;
+            }
+        }
+
+        if let Some(ack) = ack {
+            if let Err(err) =
+                bramble_dataplane::apply_dhcp_lease(&ifname, ack.ip, ack.prefix, ack.router)
+            {
+                eprintln!("dhcp-client `{ifname}` failed to apply lease: {err}");
+            }
+            let renew_secs = (ack.lease_secs / 2).max(30);
+            sleep(Duration::from_secs(u64::from(renew_secs))).await;
+        } else {
+            sleep(Duration::from_secs(3)).await;
+        }
     }
 }

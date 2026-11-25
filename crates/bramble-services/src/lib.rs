@@ -36,7 +36,9 @@ mod tests {
 
     use bramble_config::ConfigStore;
     use dhcp::{DhcpMsgType, DhcpPacket, compile_pools, handle_dhcp_packet};
-    use dhcp_client::{build_discover, build_request, parse_server_reply};
+    use dhcp_client::{
+        build_discover, build_request, parse_server_reply, unwrap_ipv4_udp_68, wrap_ipv4_udp,
+    };
     use dns::{parse_dns_question, resolve_local};
     use ntp::{build_sntp_request, parse_sntp_reply};
 
@@ -153,6 +155,14 @@ mod tests {
         let ack_bytes = handle_dhcp_packet(&req_pkt, &pools, &leases).unwrap();
         let ack = parse_server_reply(&ack_bytes, xid, 5).unwrap();
         assert_eq!(ack.ip, Ipv4Addr::new(192, 0, 2, 50));
+
+        // Verify raw IPv4+UDP wrapping/unwrapping for Linux AF_PACKET
+        let wrapped = wrap_ipv4_udp(&ack_bytes);
+        // Flip dst port to 68 (server->client) for unwrap test
+        let mut server_to_client = wrapped;
+        server_to_client[22..24].copy_from_slice(&68u16.to_be_bytes());
+        let unwrapped = unwrap_ipv4_udp_68(&server_to_client).unwrap();
+        assert_eq!(unwrapped, ack_bytes.as_slice());
     }
 
     #[test]
