@@ -36,7 +36,8 @@
 - [x] Minimal x86_64 initramfs + BusyBox rootfs with `brambled` (`image/init`)
 - [x] UEFI GPT A/B disk image builder (`image/build_image.sh`) with persistent `BRAMBLE_CFG` partition
 - [x] QEMU 2-NIC UEFI boot test harness (`image/run_qemu.sh`)
-- [ ] First boot & soak test on ZimaBoard 1 (232 / 832)
+- [x] First hardware boot, persistent config, `reboot`, and WAN DHCP on ZimaBoard
+- [ ] End-to-end LAN → WAN routing, NAT, DHCP server, and DNS soak test on ZimaBoard
 
 ## Future / Post-MVP
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
