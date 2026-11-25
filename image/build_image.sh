@@ -56,6 +56,7 @@ done
 if [[ -d "/lib/modules/$KVER/kernel" ]]; then
     REQ_MODS=(
         virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4
+        hid hid_generic usbhid
         realtek r8169 e1000 virtio_net 8021q
         crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_masq
         wireguard
