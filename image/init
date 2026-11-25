@@ -18,8 +18,8 @@ ip link set lo up 2>/dev/null || true
 KVER="$(uname -r)"
 if [ -d "/lib/modules/$KVER" ]; then
     for mod in \
-        virtio_pci virtio_blk ahci sd_mod ext4 \
-        r8169 e1000 virtio_net 8021q \
+        virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4 \
+        realtek r8169 e1000 virtio_net 8021q \
         crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_masq \
         wireguard; do
         modprobe "$mod" 2>/dev/null || true

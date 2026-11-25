@@ -55,8 +55,8 @@ done
 # Copy only the required kernel modules and their exact dependencies
 if [[ -d "/lib/modules/$KVER/kernel" ]]; then
     REQ_MODS=(
-        virtio_pci virtio_blk ahci sd_mod ext4
-        r8169 e1000 virtio_net 8021q
+        virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4
+        realtek r8169 e1000 virtio_net 8021q
         crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_masq
         wireguard
     )
@@ -89,13 +89,13 @@ set default=0
 
 menuentry "Bramble OS (Slot A)" {
     search --no-floppy --set=root --label BRAMBLE_EFI
-    linux /boot/slot_a/vmlinuz console=tty0 console=ttyS0,115200
+    linux /boot/slot_a/vmlinuz console=ttyS0,115200 console=tty0
     initrd /boot/slot_a/initramfs.cpio.gz
 }
 
 menuentry "Bramble OS (Slot B - Recovery)" {
     search --no-floppy --set=root --label BRAMBLE_EFI
-    linux /boot/slot_b/vmlinuz console=tty0 console=ttyS0,115200
+    linux /boot/slot_b/vmlinuz console=ttyS0,115200 console=tty0
     initrd /boot/slot_b/initramfs.cpio.gz
 }
 EOF
