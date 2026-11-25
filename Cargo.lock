@@ -19,6 +19,7 @@ name = "bramble-cli"
 version = "0.1.0"
 dependencies = [
  "bramble-config",
+ "bramble-dataplane",
  "rustyline",
  "thiserror 2.0.21",
 ]

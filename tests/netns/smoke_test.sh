@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Isolated Linux network-namespace integration test for Bramble dataplane.
+# Run as root on the Debian VM: sudo ./tests/netns/smoke_test.sh
+
+set -euo pipefail
+
+BIN="${1:-./target/debug/brambled}"
+if [[ ! -x "$BIN" ]]; then
+    echo "error: binary not found at $BIN (run `cargo build -p brambled` first)" >&2
+    exit 1
+fi
+
+TMP_CFG="$(mktemp /tmp/bramble-netns-XXXXXX.json)"
+cleanup() {
+    ip netns del bramble_lan 2>/dev/null || true
+    ip netns del bramble_rtr 2>/dev/null || true
+    ip netns del bramble_wan 2>/dev/null || true
+    rm -f "$TMP_CFG"
+}
+trap cleanup EXIT
+
+cleanup
+
+# Create namespaces: lan <-> rtr <-> wan
+ip netns add bramble_lan
+ip netns add bramble_rtr
+ip netns add bramble_wan
+
+ip link add veth_lan_c type veth peer name eth1 netns bramble_rtr
+ip link set veth_lan_c netns bramble_lan
+
+ip link add eth0 type veth peer name veth_wan_s netns bramble_wan
+ip link set eth0 netns bramble_rtr
+
+# Configure client & WAN endpoints
+ip netns exec bramble_lan ip link set lo up
+ip netns exec bramble_lan ip link set veth_lan_c up
+ip netns exec bramble_lan ip addr add 10.10.1.2/24 dev veth_lan_c
+ip netns exec bramble_lan ip route add default via 10.10.1.1
+
+ip netns exec bramble_wan ip link set lo up
+ip netns exec bramble_wan ip link set veth_wan_s up
+ip netns exec bramble_wan ip addr add 192.0.2.2/24 dev veth_wan_s
+
+ip netns exec bramble_rtr ip link set lo up
+
+cat > "$TMP_CFG" <<'EOF'
+{
+  "system": { "host_name": "netns-rtr" },
+  "interfaces": {
+    "ethernet": {
+      "eth0": { "address": ["192.0.2.1/24"] },
+      "eth1": { "address": ["10.10.1.1/24"] }
+    }
+  },
+  "firewall": {
+    "zones": {
+      "wan": { "interfaces": ["eth0"] },
+      "lan": { "interfaces": ["eth1"] }
+    },
+    "policies": {
+      "lan": {
+        "wan": { "default_action": "accept", "rules": {} }
+      }
+    }
+  },
+  "nat": {
+    "source": {
+      "10": {
+        "outbound_interface": "eth0",
+        "source_address": "10.10.1.0/24",
+        "translation_address": "masquerade"
+      }
+    }
+  }
+}
+EOF
+
+echo "[1/4] Applying Bramble config inside bramble_rtr..."
+ip netns exec bramble_rtr "$BIN" --config "$TMP_CFG" --apply-once
+
+echo "[2/4] Verifying LAN -> WAN forwarding + masquerade NAT..."
+ip netns exec bramble_lan ping -c 2 -W 1 192.0.2.2
+
+echo "[3/4] Verifying WAN -> local default-drop..."
+if ip netns exec bramble_wan ping -c 1 -W 1 192.0.2.1 >/dev/null 2>&1; then
+    echo "FAIL: WAN -> local ping should have been dropped!" >&2
+    exit 1
+fi
+echo "OK: WAN -> local ping was dropped as expected."
+
+echo "[4/4] Inspecting nftables table inet bramble..."
+ip netns exec bramble_rtr nft list table inet bramble
+
+echo "PASS: all netns dataplane checks succeeded."

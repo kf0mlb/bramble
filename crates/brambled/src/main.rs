@@ -4,18 +4,23 @@ use std::path::PathBuf;
 
 use bramble_config::ConfigStore;
 
+struct CliArgs {
+    config_path: PathBuf,
+    apply_once: bool,
+}
+
 fn main() {
-    let config_path = parse_config_arg();
-    let store = if config_path.exists() {
-        match ConfigStore::load_json_file(&config_path) {
+    let args = parse_args();
+    let store = if args.config_path.exists() {
+        match ConfigStore::load_json_file(&args.config_path) {
             Ok(s) => {
-                eprintln!("Loaded configuration from {}", config_path.display());
+                eprintln!("Loaded configuration from {}", args.config_path.display());
                 s
             }
             Err(err) => {
                 eprintln!(
                     "warning: failed to load {}: {err}; starting with default config",
-                    config_path.display()
+                    args.config_path.display()
                 );
                 ConfigStore::default()
             }
@@ -24,24 +29,48 @@ fn main() {
         ConfigStore::default()
     };
 
-    if let Err(err) = bramble_cli::run_repl(store, Some(config_path)) {
+    if bramble_dataplane::is_supported() {
+        if let Err(err) = bramble_dataplane::reconcile_all(store.running()) {
+            eprintln!("warning: initial dataplane reconcile failed: {err}");
+            if args.apply_once {
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if args.apply_once {
+        return;
+    }
+
+    if let Err(err) = bramble_cli::run_repl(store, Some(args.config_path)) {
         eprintln!("fatal: {err}");
         std::process::exit(1);
     }
 }
 
-fn parse_config_arg() -> PathBuf {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--config"
-            && let Some(path) = args.next()
-        {
-            return PathBuf::from(path);
-        }
-    }
-    if cfg!(target_os = "linux") {
+fn parse_args() -> CliArgs {
+    let mut config_path = if cfg!(target_os = "linux") {
         PathBuf::from("/config/running.json")
     } else {
         PathBuf::from("bramble.json")
+    };
+    let mut apply_once = false;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--config" => {
+                if let Some(path) = args.next() {
+                    config_path = PathBuf::from(path);
+                }
+            }
+            "--apply-once" => apply_once = true,
+            _ => {}
+        }
+    }
+
+    CliArgs {
+        config_path,
+        apply_once,
     }
 }

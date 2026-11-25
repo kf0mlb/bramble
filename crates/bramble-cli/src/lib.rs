@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use bramble_config::{
     Config, ConfigStore, PathOption, complete_path, complete_path_options, render_json,
 };
+use bramble_dataplane::DataplaneError;
 use rustyline::completion::Completer;
 use rustyline::config::CompletionType;
 use rustyline::error::ReadlineError;
@@ -65,6 +66,7 @@ impl ShellState {
         {
             self.pending_confirm = None;
             let _ = self.store.rollback(rollback_rev);
+            let _ = apply_dataplane(self.store.running());
             return Some(format!(
                 "commit-confirm timer expired; automatically rolled back to revision {rollback_rev}"
             ));
@@ -196,7 +198,38 @@ impl ShellState {
                     Some(other) => Err(format!("unknown configuration format `{other}`")),
                 }
             }
-            _ => Err("usage: show <version | configuration [commands|json]>".into()),
+            Some("interfaces") | Some("int") => {
+                let ifaces = bramble_dataplane::query_interfaces().map_err(|e| e.to_string())?;
+                let mut out = String::from("Interface        State  MAC                Addresses\n");
+                for i in ifaces {
+                    let state = if i.up { "up" } else { "down" };
+                    let addrs = if i.addresses.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        i.addresses.join(", ")
+                    };
+                    writeln!(out, "{:<16} {:<6} {:<18} {}", i.name, state, i.mac, addrs).ok();
+                }
+                Ok(out)
+            }
+            Some("ip") if matches!(args.get(1).map(String::as_str), Some("route" | "ro")) => {
+                let routes = bramble_dataplane::query_routes().map_err(|e| e.to_string())?;
+                let mut out = String::from("Prefix                   Next-Hop\n");
+                for r in routes {
+                    writeln!(
+                        out,
+                        "{:<24} {}",
+                        r.prefix,
+                        r.next_hop.as_deref().unwrap_or("connected")
+                    )
+                    .ok();
+                }
+                Ok(out)
+            }
+            _ => Err(
+                "usage: show <version | interfaces | ip route | configuration [commands|json]>"
+                    .into(),
+            ),
         }
     }
 
@@ -252,7 +285,10 @@ impl ShellState {
             }
             "compare" => Ok(Some(self.store.compare())),
             "commit" => match self.store.commit().map_err(|e| e.to_string())? {
-                Some(rev) => Ok(Some(format!("Committed revision {rev}.\n"))),
+                Some(rev) => {
+                    let note = apply_dataplane(self.store.running())?;
+                    Ok(Some(format!("Committed revision {rev}.{note}\n")))
+                }
                 None => Ok(Some("No configuration changes to commit.\n".into())),
             },
             "commit-confirm" => {
@@ -262,10 +298,11 @@ impl ShellState {
                 };
                 match self.store.commit().map_err(|e| e.to_string())? {
                     Some(rev) => {
+                        let note = apply_dataplane(self.store.running())?;
                         let deadline = Instant::now() + Duration::from_secs(mins * 60);
                         self.pending_confirm = Some((deadline, rev));
                         Ok(Some(format!(
-                            "Committed revision {rev}. Run `confirm` within {mins}m or it will roll back.\n"
+                            "Committed revision {rev}.{note} Run `confirm` within {mins}m or it will roll back.\n"
                         )))
                     }
                     None => Ok(Some("No configuration changes to commit.\n".into())),
@@ -289,7 +326,8 @@ impl ShellState {
                     .parse()
                     .map_err(|_| "revision must be a positive integer".to_owned())?;
                 self.store.rollback(rev).map_err(|e| e.to_string())?;
-                Ok(Some(format!("Rolled back to revision {rev}.\n")))
+                let note = apply_dataplane(self.store.running())?;
+                Ok(Some(format!("Rolled back to revision {rev}.{note}\n")))
             }
             "save" => {
                 let target = tokens
@@ -560,8 +598,18 @@ fn tokenize(input: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
+fn apply_dataplane(config: &Config) -> Result<&'static str, String> {
+    match bramble_dataplane::reconcile_all(config) {
+        Ok(()) => Ok(""),
+        Err(DataplaneError::UnsupportedPlatform) => {
+            Ok(" (dry-run: Linux dataplane inactive on this OS)")
+        }
+        Err(err) => Err(format!("dataplane reconciliation failed: {err}")),
+    }
+}
+
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show configuration [fmt]        Show running config (curly, commands, json)\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show interfaces                 Show live kernel interface state\n  show ip route                   Show live kernel routing table\n  show configuration [fmt]        Show running config (curly, commands, json)\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
