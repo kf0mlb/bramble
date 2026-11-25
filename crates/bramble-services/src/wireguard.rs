@@ -49,13 +49,12 @@ fn looks_like_wg_key(s: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::net::IpAddr;
+    use std::net::{IpAddr, SocketAddr};
 
     use base64::Engine;
     use bramble_config::Config;
     use wireguard_uapi::WgSocket;
     use wireguard_uapi::set::{AllowedIp, Device, Peer};
-    use wireguard_uapi::Interface;
 
     use crate::ServiceError;
 
@@ -66,6 +65,12 @@ mod linux {
         bytes
             .try_into()
             .map_err(|_| ServiceError::Config("wireguard key must decode to 32 bytes".into()))
+    }
+
+    struct OwnedPeerData {
+        pub_key: [u8; 32],
+        endpoint: Option<SocketAddr>,
+        allowed_ips: Vec<(IpAddr, u8)>,
     }
 
     pub async fn apply_wireguard(config: &Config) -> Result<(), ServiceError> {
@@ -82,46 +87,53 @@ mod linux {
                 None => None,
             };
 
-            let mut peers = Vec::new();
-            let mut decoded_pubkeys: Vec<[u8; 32]> = Vec::with_capacity(wg.peer.len());
+            let mut owned_peers = Vec::new();
             for peer_cfg in wg.peer.values() {
-                if let Some(pub_b64) = &peer_cfg.public_key {
-                    decoded_pubkeys.push(decode_key(pub_b64)?);
-                }
+                let Some(pub_b64) = &peer_cfg.public_key else {
+                    continue;
+                };
+                let pub_key = decode_key(pub_b64)?;
+                let endpoint = peer_cfg
+                    .endpoint
+                    .as_deref()
+                    .and_then(|s| s.parse::<SocketAddr>().ok());
+                let allowed_ips = peer_cfg
+                    .allowed_ips
+                    .iter()
+                    .filter_map(|cidr| {
+                        let (ip_s, pfx_s) = cidr.split_once('/')?;
+                        let ip = ip_s.parse::<IpAddr>().ok()?;
+                        let mask = pfx_s.parse::<u8>().ok()?;
+                        Some((ip, mask))
+                    })
+                    .collect();
+                owned_peers.push(OwnedPeerData {
+                    pub_key,
+                    endpoint,
+                    allowed_ips,
+                });
             }
 
-            let mut pk_idx = 0usize;
-            for peer_cfg in wg.peer.values() {
-                if peer_cfg.public_key.is_none() {
-                    continue;
-                }
-                let mut peer = Peer::from_public_key(&decoded_pubkeys[pk_idx]);
-                pk_idx += 1;
-
-                if let Some(ep_str) = &peer_cfg.endpoint
-                    && let Ok(ep) = ep_str.parse()
-                {
-                    peer.endpoint = Some(ep);
-                }
-
-                let mut allowed = Vec::new();
-                for cidr in &peer_cfg.allowed_ips {
-                    if let Some((ip_s, pfx_s)) = cidr.split_once('/')
-                        && let (Ok(ip), Ok(cidr_mask)) = (ip_s.parse::<IpAddr>(), pfx_s.parse::<u8>())
-                    {
-                        allowed.push(AllowedIp { ipaddr: ip, cidr_mask });
-                    }
-                }
-                peer.allowed_ips = allowed;
+            let mut peers = Vec::with_capacity(owned_peers.len());
+            for op in &owned_peers {
+                let mut peer = Peer::from_public_key(&op.pub_key);
+                peer.endpoint = op.endpoint.as_ref();
+                peer.allowed_ips = op
+                    .allowed_ips
+                    .iter()
+                    .map(|(ip, mask)| AllowedIp {
+                        ipaddr: ip,
+                        cidr_mask: Some(*mask),
+                    })
+                    .collect();
                 peers.push(peer);
             }
 
-            let mut dev = Device::from_ifname(Interface::Name(ifname));
+            let mut dev = Device::from_ifname(ifname);
             if let Some(ref pk) = private_key {
                 dev.private_key = Some(pk);
             }
             dev.listen_port = wg.listen_port;
-            dev.flags.push(wireguard_uapi::set::DeviceFlags::ReplacePeers);
             dev.peers = peers;
 
             wg_sock
