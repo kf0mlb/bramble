@@ -89,13 +89,13 @@ set default=0
 
 menuentry "Bramble OS (Slot A)" {
     search --no-floppy --set=root --label BRAMBLE_EFI
-    linux /boot/slot_a/vmlinuz console=ttyS0,115200 console=tty0 quiet
+    linux /boot/slot_a/vmlinuz console=tty0 console=ttyS0,115200
     initrd /boot/slot_a/initramfs.cpio.gz
 }
 
 menuentry "Bramble OS (Slot B - Recovery)" {
     search --no-floppy --set=root --label BRAMBLE_EFI
-    linux /boot/slot_b/vmlinuz console=ttyS0,115200 console=tty0 quiet
+    linux /boot/slot_b/vmlinuz console=tty0 console=ttyS0,115200
     initrd /boot/slot_b/initramfs.cpio.gz
 }
 EOF
