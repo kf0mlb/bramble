@@ -18,11 +18,12 @@
 - [x] Expand `complete_path` for all nested rule/service properties
 
 ## Milestone 2 — Linux Kernel Dataplane (`bramble-dataplane`)
-- [ ] Deterministic interface naming (`eth0`, `eth1`, ...) pinned by MAC address at boot
-- [ ] `rtnetlink` reconciler (links, MTU/up-down, IPv4/IPv6 addresses, 802.1Q VLAN `vif`, static routes)
-- [ ] Zone-based `nf_tables` compiler (atomic batch updates, `vmap` zone lookups, built-in `local` zone, implicit `established,related` + `invalid` drop, SNAT/masquerade, DNAT/port forwarding)
-- [ ] Operational state queries (`show interfaces`, `show ip route`, `show firewall statistics`)
-- [ ] Integration test suite running inside isolated Linux network namespaces (`ip netns`) on ZimaBlade
+- [x] Deterministic interface naming (`eth0`, `eth1`, ...) pinned by MAC address at boot (`hw-id` / `mac`)
+- [x] `rtnetlink` reconciler (links, up/down, IPv4/IPv6 addresses, 802.1Q VLAN `vif`, static routes)
+- [x] Zone-based `nf_tables` compiler (atomic batch updates, built-in `local` zone, implicit `established,related` + `invalid` drop, SNAT/masquerade, DNAT/port forwarding)
+- [x] Operational state queries (`show interfaces`, `show ip route`)
+- [ ] Operational firewall counters (`show firewall statistics`)
+- [x] Integration test suite running inside isolated Linux network namespaces (`ip netns`)
 
 ## Milestone 3 — Built-in Network Services (`bramble-services`)
 - [ ] Built-in DHCPv4 server (leases stored in live state, static MAC-to-IP mappings)
