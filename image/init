@@ -20,7 +20,7 @@ if [ -d "/lib/modules/$KVER" ]; then
     for mod in \
         virtio_pci virtio_blk ahci sd_mod ext4 \
         r8169 e1000 virtio_net 8021q \
-        libcrc32c nf_tables nf_conntrack nft_ct nf_nat nft_nat nft_masq \
+        crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_masq \
         wireguard; do
         modprobe "$mod" 2>/dev/null || true
     done
@@ -28,7 +28,10 @@ fi
 
 # Give block devices a moment to settle, then mount BRAMBLE_CFG
 sleep 1
-CFG_DEV="$(blkid -L BRAMBLE_CFG 2>/dev/null || true)"
+CFG_DEV="$(blkid 2>/dev/null | grep 'LABEL="BRAMBLE_CFG"' | cut -d: -f1 || true)"
+if [ -z "$CFG_DEV" ] && [ -b /dev/sda2 ]; then
+    CFG_DEV="/dev/sda2"
+fi
 if [ -n "$CFG_DEV" ]; then
     mount -t ext4 "$CFG_DEV" /config || echo "warning: failed to mount $CFG_DEV on /config"
 else

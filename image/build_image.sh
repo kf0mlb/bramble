@@ -36,7 +36,7 @@ mkdir -p "$ROOTFS"/{bin,sbin,usr/bin,usr/sbin,lib,lib64,etc,proc,sys,dev,run,tmp
 
 cp "$(command -v busybox)" "$ROOTFS/bin/busybox"
 chmod +x "$ROOTFS/bin/busybox"
-for applet in sh mount umount mkdir sleep cat echo ls ip blkid modprobe depmod ping; do
+for applet in sh mount umount mkdir sleep cat echo ls ip blkid modprobe depmod ping grep cut; do
     ln -sf /bin/busybox "$ROOTFS/bin/$applet"
 done
 
