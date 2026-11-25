@@ -219,7 +219,11 @@ impl ShellState {
 
     fn exec_show_operational(&self, args: &[String]) -> Result<String, String> {
         match args.first().map(String::as_str) {
-            Some("version") | Some("ver") => Ok("Bramble 0.1.0\n".into()),
+            Some("version") | Some("ver") => Ok(format!(
+                "Bramble {} ({})\n",
+                env!("CARGO_PKG_VERSION"),
+                env!("BRAMBLE_GIT_HASH")
+            )),
             Some("configuration") | Some("config") | Some("conf") => {
                 match args.get(1).map(String::as_str) {
                     None => Ok(self.store.show_running_curly()),
