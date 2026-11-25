@@ -40,6 +40,7 @@
 
 ## Future / Post-MVP
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
+- [ ] RISC-V (`riscv64gc-unknown-linux-gnu` / `musl`) experimental/testing target (e.g., Orange Pi R2S with SpacemiT K1 + dual RTL8125BG 2.5GbE)
 - [ ] `nf_tables` hardware flowtable offloading & SQM/CAKE QoS traffic shaping
 - [ ] External Dynamic Lists (EDLs) for periodic IP/CIDR blocklist/allowlist updates into `nf_tables` sets
 - [ ] DNS-level blocklists / RPZ sinkhole in built-in DNS forwarder
