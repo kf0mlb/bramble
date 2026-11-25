@@ -14,16 +14,20 @@ mount -t tmpfs tmpfs /tmp
 # Bring up loopback
 ip link set lo up 2>/dev/null || true
 
-# Load core networking & NIC modules if present
+# Load storage, filesystem, NIC, and netfilter modules
 KVER="$(uname -r)"
 if [ -d "/lib/modules/$KVER" ]; then
-    depmod -a 2>/dev/null || true
-    for mod in r8169 e1000 virtio_net 8021q wireguard nf_tables nft_ct nft_nat nft_masq nf_conntrack; do
+    for mod in \
+        virtio_pci virtio_blk ahci sd_mod ext4 \
+        r8169 e1000 virtio_net 8021q \
+        libcrc32c nf_tables nf_conntrack nft_ct nf_nat nft_nat nft_masq \
+        wireguard; do
         modprobe "$mod" 2>/dev/null || true
     done
 fi
 
-# Mount persistent /config partition by label (falls back to tmpfs in RAM-only tests)
+# Give block devices a moment to settle, then mount BRAMBLE_CFG
+sleep 1
 CFG_DEV="$(blkid -L BRAMBLE_CFG 2>/dev/null || true)"
 if [ -n "$CFG_DEV" ]; then
     mount -t ext4 "$CFG_DEV" /config || echo "warning: failed to mount $CFG_DEV on /config"
@@ -35,6 +39,6 @@ echo ""
 echo "=== Bramble OS booting ==="
 while true; do
     /usr/bin/brambled --config /config/running.json
-    echo "brambled exited; restarting in 2s (or dropping to shell on Ctrl-C)..."
+    echo "brambled exited; restarting in 2s..."
     sleep 2
 done

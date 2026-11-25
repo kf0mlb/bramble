@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a UEFI-bootable GPT A/B disk image (`bramble-x86_64.img`) on Debian.
 # Layout:
-#   p1: EFI System Partition (64 MiB, FAT32, GRUB2 UEFI + Slot A/B kernels & initramfs)
+#   p1: EFI System Partition (96 MiB, FAT32, GRUB2 UEFI + Slot A/B kernels & initramfs)
 #   p2: BRAMBLE_CFG (64 MiB, ext4, persistent /config/running.json)
 
 set -euo pipefail
@@ -19,7 +19,7 @@ if [[ ! -f "$KERNEL" ]]; then
     exit 1
 fi
 
-for cmd in cargo busybox mkfs.vfat mkfs.ext4 mcopy mmd parted grub-mkstandalone ldd blkid; do
+for cmd in cargo busybox mkfs.vfat mkfs.ext4 mcopy mmd parted grub-mkimage ldd blkid depmod; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         echo "error: missing required tool '$cmd' (see image/README.md)" >&2
         exit 1
@@ -43,8 +43,8 @@ done
 cp "$BIN" "$ROOTFS/usr/bin/brambled"
 chmod +x "$ROOTFS/usr/bin/brambled"
 
-# Copy dynamic shared libraries required by brambled
-ldd "$BIN" | awk '/=> \// {print $3} /^\// {print $1}' | sort -u | while read -r lib; do
+# Copy dynamic shared libraries AND the dynamic linker (ld-linux-x86-64.so.2)
+ldd "$BIN" | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do
     if [[ -f "$lib" ]]; then
         dest="$ROOTFS$(dirname "$lib")"
         mkdir -p "$dest"
@@ -52,12 +52,21 @@ ldd "$BIN" | awk '/=> \// {print $3} /^\// {print $1}' | sort -u | while read -r
     fi
 done
 
-# Copy networking kernel modules if available
-if [[ -d "/lib/modules/$KVER/kernel/net" ]]; then
-    mkdir -p "$ROOTFS/lib/modules/$KVER/kernel"
-    cp -a "/lib/modules/$KVER/kernel/net" "$ROOTFS/lib/modules/$KVER/kernel/" || true
-    cp -a "/lib/modules/$KVER/kernel/drivers/net" "$ROOTFS/lib/modules/$KVER/kernel/" 2>/dev/null || true
-    cp -a "/lib/modules/$KVER/modules."* "$ROOTFS/lib/modules/$KVER/" 2>/dev/null || true
+# Copy networking, crypto, storage, and ext4 kernel modules and decompress .xz/.zst for BusyBox modprobe
+if [[ -d "/lib/modules/$KVER/kernel" ]]; then
+    for subdir in net crypto lib fs/ext4 fs/jbd2 fs/mbcache* drivers/net drivers/virtio drivers/ata drivers/scsi drivers/block; do
+        for src in /lib/modules/"$KVER"/kernel/$subdir; do
+            if [[ -e "$src" ]]; then
+                rel="${src#/lib/modules/$KVER/}"
+                mkdir -p "$ROOTFS/lib/modules/$KVER/$(dirname "$rel")"
+                cp -a "$src" "$ROOTFS/lib/modules/$KVER/$rel"
+            fi
+        done
+    done
+    find "$ROOTFS/lib/modules/$KVER" -name '*.ko.xz' -exec xz -d {} + 2>/dev/null || true
+    find "$ROOTFS/lib/modules/$KVER" -name '*.ko.zst' -exec zstd -d --rm -q {} + 2>/dev/null || true
+    cp -a "/lib/modules/$KVER/modules.order" "/lib/modules/$KVER/modules.builtin" "$ROOTFS/lib/modules/$KVER/" 2>/dev/null || true
+    depmod -b "$ROOTFS" "$KVER"
 fi
 
 cp "$ROOT_DIR/image/init" "$ROOTFS/init"
@@ -67,40 +76,30 @@ INITRAMFS="$WORK_DIR/initramfs.cpio.gz"
 (cd "$ROOTFS" && find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "$INITRAMFS")
 
 echo "[3/5] Building UEFI GRUB2 bootloader..."
-mkdir -p "$WORK_DIR/grub/boot/grub"
-cat > "$WORK_DIR/grub/boot/grub/grub.cfg" <<'EOF'
-insmod part_gpt
-insmod fat
-insmod search_fs_file
-
+GRUB_CFG="$WORK_DIR/grub.cfg"
+cat > "$GRUB_CFG" <<'EOF'
 set timeout=2
 set default=0
-set root=(hd0,gpt1)
-search --no-floppy --set=root --file /boot/slot_a/vmlinuz
 
 menuentry "Bramble OS (Slot A)" {
-    insmod part_gpt
-    insmod fat
-    search --no-floppy --set=root --file /boot/slot_a/vmlinuz
+    search --no-floppy --set=root --label BRAMBLE_EFI
     linux /boot/slot_a/vmlinuz console=ttyS0,115200 console=tty0 quiet
     initrd /boot/slot_a/initramfs.cpio.gz
 }
 
 menuentry "Bramble OS (Slot B - Recovery)" {
-    insmod part_gpt
-    insmod fat
-    search --no-floppy --set=root --file /boot/slot_b/vmlinuz
+    search --no-floppy --set=root --label BRAMBLE_EFI
     linux /boot/slot_b/vmlinuz console=ttyS0,115200 console=tty0 quiet
     initrd /boot/slot_b/initramfs.cpio.gz
 }
 EOF
 
 BOOTX64="$WORK_DIR/BOOTX64.EFI"
-grub-mkstandalone \
+grub-mkimage \
     -O x86_64-efi \
-    --modules="part_gpt fat search_fs_file search_label linux normal boot" \
+    -p /EFI/BOOT \
     -o "$BOOTX64" \
-    "boot/grub/grub.cfg=$WORK_DIR/grub/boot/grub/grub.cfg"
+    part_gpt fat ext2 search search_label search_fs_file linux normal boot configfile echo
 
 echo "[4/5] Creating FAT32 EFI & ext4 config partition images..."
 EFI_IMG="$WORK_DIR/efi.img"
@@ -108,6 +107,7 @@ truncate -s 96M "$EFI_IMG"
 mkfs.vfat -F 32 -n BRAMBLE_EFI "$EFI_IMG" >/dev/null
 mmd -i "$EFI_IMG" ::/EFI ::/EFI/BOOT ::/boot ::/boot/slot_a ::/boot/slot_b
 mcopy -i "$EFI_IMG" "$BOOTX64" ::/EFI/BOOT/BOOTX64.EFI
+mcopy -i "$EFI_IMG" "$GRUB_CFG" ::/EFI/BOOT/grub.cfg
 mcopy -i "$EFI_IMG" "$KERNEL" ::/boot/slot_a/vmlinuz
 mcopy -i "$EFI_IMG" "$INITRAMFS" ::/boot/slot_a/initramfs.cpio.gz
 mcopy -i "$EFI_IMG" "$KERNEL" ::/boot/slot_b/vmlinuz
