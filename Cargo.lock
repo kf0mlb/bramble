@@ -20,6 +20,7 @@ version = "0.1.0"
 dependencies = [
  "bramble-config",
  "bramble-dataplane",
+ "bramble-services",
  "rustyline",
  "thiserror 2.0.21",
 ]
@@ -55,6 +56,7 @@ version = "0.1.0"
 dependencies = [
  "bramble-config",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

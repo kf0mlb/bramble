@@ -26,9 +26,9 @@
 - [x] Integration test suite running inside isolated Linux network namespaces (`ip netns`)
 
 ## Milestone 3 — Built-in Network Services (`bramble-services`)
-- [ ] Built-in DHCPv4 server (leases stored in live state, static MAC-to-IP mappings)
-- [ ] Built-in DNS forwarder (upstream forwarding + automatic DHCP lease hostname registration)
-- [ ] WireGuard interface & peer management via kernel netlink
+- [x] Built-in DHCPv4 server (leases stored in live state, static MAC-to-IP mappings, `show dhcp leases`)
+- [x] Built-in DNS forwarder (upstream forwarding + automatic DHCP lease hostname registration)
+- [ ] WireGuard interface & peer management via kernel netlink (key validation implemented; netlink UAPI pending)
 - [ ] Built-in DHCPv4 client for WAN (`address dhcp`)
 - [ ] NTP client / system time sync
 

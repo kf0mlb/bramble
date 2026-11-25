@@ -7,5 +7,6 @@ license.workspace = true
 [dependencies]
 bramble-config.workspace = true
 bramble-dataplane.workspace = true
+bramble-services.workspace = true
 rustyline.workspace = true
 thiserror.workspace = true

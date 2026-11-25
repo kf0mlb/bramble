@@ -9,6 +9,7 @@ use bramble_config::{
     Config, ConfigStore, PathOption, complete_path, complete_path_options, render_json,
 };
 use bramble_dataplane::DataplaneError;
+use bramble_services::ServiceManager;
 use rustyline::completion::Completer;
 use rustyline::config::CompletionType;
 use rustyline::error::ReadlineError;
@@ -31,6 +32,7 @@ pub struct ShellState {
     pub edit_path: Vec<String>,
     pub config_path: Option<PathBuf>,
     pub pending_confirm: Option<(Instant, usize)>,
+    pub services: Option<Arc<ServiceManager>>,
 }
 
 impl ShellState {
@@ -41,6 +43,22 @@ impl ShellState {
             edit_path: Vec::new(),
             config_path,
             pending_confirm: None,
+            services: None,
+        }
+    }
+
+    pub fn with_services(
+        store: ConfigStore,
+        config_path: Option<PathBuf>,
+        services: Arc<ServiceManager>,
+    ) -> Self {
+        Self {
+            store,
+            mode: Mode::Operational,
+            edit_path: Vec::new(),
+            config_path,
+            pending_confirm: None,
+            services: Some(services),
         }
     }
 
@@ -226,8 +244,29 @@ impl ShellState {
                 }
                 Ok(out)
             }
+            Some("dhcp") if matches!(args.get(1).map(String::as_str), Some("leases")) => {
+                let Some(svc) = &self.services else {
+                    return Ok("DHCP service manager not active.\n".into());
+                };
+                let leases = svc.leases().list_active();
+                if leases.is_empty() {
+                    return Ok("No active DHCP leases.\n".into());
+                }
+                let mut out = String::from("IP               MAC                Hostname\n");
+                for l in leases {
+                    writeln!(
+                        out,
+                        "{:<16} {:<18} {}",
+                        l.ip,
+                        l.mac,
+                        l.hostname.as_deref().unwrap_or("-")
+                    )
+                    .ok();
+                }
+                Ok(out)
+            }
             _ => Err(
-                "usage: show <version | interfaces | ip route | configuration [commands|json]>"
+                "usage: show <version | interfaces | ip route | dhcp leases | configuration [commands|json]>"
                     .into(),
             ),
         }
@@ -287,6 +326,9 @@ impl ShellState {
             "commit" => match self.store.commit().map_err(|e| e.to_string())? {
                 Some(rev) => {
                     let note = apply_dataplane(self.store.running())?;
+                    if let Some(svc) = &self.services {
+                        svc.reconcile(self.store.running()).map_err(|e| e.to_string())?;
+                    }
                     Ok(Some(format!("Committed revision {rev}.{note}\n")))
                 }
                 None => Ok(Some("No configuration changes to commit.\n".into())),
@@ -481,8 +523,16 @@ impl Completer for BrambleHelper {
 }
 
 /// Run the interactive Bramble REPL.
-pub fn run_repl(store: ConfigStore, config_path: Option<PathBuf>) -> Result<(), String> {
-    let state = Arc::new(Mutex::new(ShellState::new(store, config_path)));
+pub fn run_repl(
+    store: ConfigStore,
+    config_path: Option<PathBuf>,
+    services: Option<Arc<ServiceManager>>,
+) -> Result<(), String> {
+    let shell = match services {
+        Some(svc) => ShellState::with_services(store, config_path, svc),
+        None => ShellState::new(store, config_path),
+    };
+    let state = Arc::new(Mutex::new(shell));
     let helper = BrambleHelper {
         state: Arc::clone(&state),
     };
@@ -609,7 +659,7 @@ fn apply_dataplane(config: &Config) -> Result<&'static str, String> {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show interfaces                 Show live kernel interface state\n  show ip route                   Show live kernel routing table\n  show configuration [fmt]        Show running config (curly, commands, json)\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show interfaces                 Show live kernel interface state\n  show ip route                   Show live kernel routing table\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {

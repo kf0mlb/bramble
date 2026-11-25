@@ -1,8 +1,10 @@
 //! Bramble unified routing and firewall daemon.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use bramble_config::ConfigStore;
+use bramble_services::ServiceManager;
 
 struct CliArgs {
     config_path: PathBuf,
@@ -29,12 +31,12 @@ fn main() {
         ConfigStore::default()
     };
 
-    if bramble_dataplane::is_supported() {
-        if let Err(err) = bramble_dataplane::reconcile_all(store.running()) {
-            eprintln!("warning: initial dataplane reconcile failed: {err}");
-            if args.apply_once {
-                std::process::exit(1);
-            }
+    if bramble_dataplane::is_supported()
+        && let Err(err) = bramble_dataplane::reconcile_all(store.running())
+    {
+        eprintln!("warning: initial dataplane reconcile failed: {err}");
+        if args.apply_once {
+            std::process::exit(1);
         }
     }
 
@@ -42,7 +44,20 @@ fn main() {
         return;
     }
 
-    if let Err(err) = bramble_cli::run_repl(store, Some(args.config_path)) {
+    let services = match ServiceManager::new() {
+        Ok(mgr) => {
+            if let Err(err) = mgr.reconcile(store.running()) {
+                eprintln!("warning: initial service reconcile failed: {err}");
+            }
+            Some(Arc::new(mgr))
+        }
+        Err(err) => {
+            eprintln!("warning: failed to start service manager: {err}");
+            None
+        }
+    };
+
+    if let Err(err) = bramble_cli::run_repl(store, Some(args.config_path), services) {
         eprintln!("fatal: {err}");
         std::process::exit(1);
     }

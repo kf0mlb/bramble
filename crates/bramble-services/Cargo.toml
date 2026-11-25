@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 bramble-config.workspace = true
 thiserror.workspace = true
+tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "sync", "time", "macros"] }

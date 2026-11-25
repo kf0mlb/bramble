@@ -1,0 +1,354 @@
+//! Built-in RFC 2131 DHCPv4 server.
+
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::time::Duration;
+
+use bramble_config::Config;
+use tokio::net::UdpSocket;
+
+use crate::ServiceError;
+use crate::lease::LeaseTable;
+
+const DHCP_MAGIC_COOKIE: [u8; 4] = [99, 130, 83, 99];
+const DEFAULT_LEASE_SECS: u32 = 3600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DhcpMsgType {
+    Discover = 1,
+    Offer = 2,
+    Request = 3,
+    Decline = 4,
+    Ack = 5,
+    Nak = 6,
+    Release = 7,
+}
+
+impl DhcpMsgType {
+    fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::Discover),
+            2 => Some(Self::Offer),
+            3 => Some(Self::Request),
+            4 => Some(Self::Decline),
+            5 => Some(Self::Ack),
+            6 => Some(Self::Nak),
+            7 => Some(Self::Release),
+            _ => None,
+        }
+    }
+}
+
+/// Parsed subset of an incoming DHCPv4 packet.
+#[derive(Debug, Clone)]
+pub struct DhcpPacket {
+    pub op: u8,
+    pub xid: u32,
+    pub flags: u16,
+    pub ciaddr: Ipv4Addr,
+    pub giaddr: Ipv4Addr,
+    pub chaddr: [u8; 6],
+    pub msg_type: DhcpMsgType,
+    pub requested_ip: Option<Ipv4Addr>,
+    pub hostname: Option<String>,
+}
+
+impl DhcpPacket {
+    pub fn mac_string(&self) -> String {
+        self.chaddr
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(":")
+    }
+
+    /// Parse a raw UDP DHCPv4 payload.
+    pub fn parse(buf: &[u8]) -> Option<Self> {
+        if buf.len() < 240 || buf[236..240] != DHCP_MAGIC_COOKIE {
+            return None;
+        }
+        let op = buf[0];
+        let xid = u32::from_be_bytes(buf[4..8].try_into().ok()?);
+        let flags = u16::from_be_bytes(buf[10..12].try_into().ok()?);
+        let ciaddr = Ipv4Addr::new(buf[12], buf[13], buf[14], buf[15]);
+        let giaddr = Ipv4Addr::new(buf[24], buf[25], buf[26], buf[27]);
+        let chaddr: [u8; 6] = buf[28..34].try_into().ok()?;
+
+        let mut msg_type = None;
+        let mut requested_ip = None;
+        let mut hostname = None;
+
+        let mut i = 240;
+        while i < buf.len() {
+            let opt = buf[i];
+            if opt == 255 {
+                break;
+            }
+            if opt == 0 {
+                i += 1;
+                continue;
+            }
+            if i + 1 >= buf.len() {
+                break;
+            }
+            let len = buf[i + 1] as usize;
+            if i + 2 + len > buf.len() {
+                break;
+            }
+            let val = &buf[i + 2..i + 2 + len];
+            match opt {
+                53 if len == 1 => msg_type = DhcpMsgType::from_u8(val[0]),
+                50 if len == 4 => requested_ip = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3])),
+                12 if !val.is_empty() => {
+                    hostname = String::from_utf8(val.to_vec()).ok();
+                }
+                _ => {}
+            }
+            i += 2 + len;
+        }
+
+        Some(Self {
+            op,
+            xid,
+            flags,
+            ciaddr,
+            giaddr,
+            chaddr,
+            msg_type: msg_type?,
+            requested_ip,
+            hostname,
+        })
+    }
+}
+
+/// Subnet pool configuration compiled from [`Config`].
+#[derive(Debug, Clone)]
+pub struct SubnetPool {
+    pub network: Ipv4Addr,
+    pub mask: Ipv4Addr,
+    pub server_ip: Ipv4Addr,
+    pub range_start: Ipv4Addr,
+    pub range_stop: Ipv4Addr,
+    pub router: Option<Ipv4Addr>,
+    pub dns_servers: Vec<Ipv4Addr>,
+    pub static_mappings: BTreeMap<String, Ipv4Addr>,
+}
+
+impl SubnetPool {
+    /// Allocate or look up an IPv4 address for `mac`.
+    pub fn allocate(&self, mac: &str, leases: &LeaseTable) -> Option<Ipv4Addr> {
+        // 1. Static MAC reservation
+        if let Some(&ip) = self.static_mappings.get(mac) {
+            return Some(ip);
+        }
+
+        // 2. Existing active lease for this MAC
+        if let Some(existing) = leases.list_active().into_iter().find(|l| l.mac == mac)
+            && self.contains(existing.ip)
+        {
+            return Some(existing.ip);
+        }
+
+        // 3. First free IP in [range_start, range_stop]
+        let start = u32::from(self.range_start);
+        let stop = u32::from(self.range_stop);
+        for raw in start..=stop {
+            let candidate = Ipv4Addr::from(raw);
+            if candidate == self.server_ip {
+                continue;
+            }
+            if self.static_mappings.values().any(|&ip| ip == candidate) {
+                continue;
+            }
+            if leases.find_by_ip(candidate).is_none() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    pub fn contains(&self, ip: Ipv4Addr) -> bool {
+        (u32::from(ip) & u32::from(self.mask)) == (u32::from(self.network) & u32::from(self.mask))
+    }
+}
+
+/// Build a DHCPv4 reply (`OFFER`, `ACK`, or `NAK`).
+pub fn build_reply(
+    req: &DhcpPacket,
+    reply_type: DhcpMsgType,
+    yiaddr: Ipv4Addr,
+    pool: &SubnetPool,
+) -> Vec<u8> {
+    let mut pkt = vec![0u8; 240];
+    pkt[0] = 2; // BOOTREPLY
+    pkt[1] = 1; // Ethernet
+    pkt[2] = 6; // HLEN
+    pkt[4..8].copy_from_slice(&req.xid.to_be_bytes());
+    pkt[10..12].copy_from_slice(&req.flags.to_be_bytes());
+    pkt[16..20].copy_from_slice(&yiaddr.octets());
+    pkt[20..24].copy_from_slice(&pool.server_ip.octets());
+    pkt[24..28].copy_from_slice(&req.giaddr.octets());
+    pkt[28..34].copy_from_slice(&req.chaddr);
+    pkt[236..240].copy_from_slice(&DHCP_MAGIC_COOKIE);
+
+    // Option 53: DHCP Message Type
+    pkt.extend_from_slice(&[53, 1, reply_type as u8]);
+    // Option 54: Server Identifier
+    pkt.extend_from_slice(&[54, 4]);
+    pkt.extend_from_slice(&pool.server_ip.octets());
+
+    if reply_type != DhcpMsgType::Nak {
+        // Option 51: Lease Time
+        pkt.extend_from_slice(&[51, 4]);
+        pkt.extend_from_slice(&DEFAULT_LEASE_SECS.to_be_bytes());
+        // Option 1: Subnet Mask
+        pkt.extend_from_slice(&[1, 4]);
+        pkt.extend_from_slice(&pool.mask.octets());
+        // Option 3: Router
+        if let Some(gw) = pool.router {
+            pkt.extend_from_slice(&[3, 4]);
+            pkt.extend_from_slice(&gw.octets());
+        }
+        // Option 6: DNS Servers
+        if !pool.dns_servers.is_empty() {
+            pkt.push(6);
+            pkt.push((pool.dns_servers.len() * 4) as u8);
+            for dns in &pool.dns_servers {
+                pkt.extend_from_slice(&dns.octets());
+            }
+        }
+    }
+
+    pkt.push(255); // End
+    pkt
+}
+
+/// Compile [`SubnetPool`]s from [`Config`].
+pub fn compile_pools(config: &Config) -> Vec<SubnetPool> {
+    let mut pools = Vec::new();
+    for (cidr, net) in &config.service.dhcp_server.network {
+        let Some((ip_str, prefix_str)) = cidr.split_once('/') else {
+            continue;
+        };
+        let Ok(network) = ip_str.parse::<Ipv4Addr>() else {
+            continue;
+        };
+        let Ok(prefix) = prefix_str.parse::<u8>() else {
+            continue;
+        };
+        if prefix > 32 {
+            continue;
+        }
+        let mask_u32 = if prefix == 0 {
+            0
+        } else {
+            !0u32 << (32 - prefix)
+        };
+        let mask = Ipv4Addr::from(mask_u32);
+
+        let router = net
+            .default_router
+            .as_deref()
+            .and_then(|s| s.parse::<Ipv4Addr>().ok());
+        let server_ip = router.unwrap_or_else(|| Ipv4Addr::from(u32::from(network) + 1));
+
+        let range_start = net
+            .range_start
+            .as_deref()
+            .and_then(|s| s.parse::<Ipv4Addr>().ok())
+            .unwrap_or_else(|| Ipv4Addr::from(u32::from(network) + 100));
+        let range_stop = net
+            .range_stop
+            .as_deref()
+            .and_then(|s| s.parse::<Ipv4Addr>().ok())
+            .unwrap_or_else(|| Ipv4Addr::from(u32::from(network) + 200));
+
+        let dns_servers = net
+            .dns_server
+            .iter()
+            .filter_map(|s| s.parse::<Ipv4Addr>().ok())
+            .collect();
+
+        let mut static_mappings = BTreeMap::new();
+        for mapping in net.static_mapping.values() {
+            if let (Some(mac), Some(ip_s)) = (&mapping.mac, &mapping.ip)
+                && let Ok(ip) = ip_s.parse::<Ipv4Addr>()
+            {
+                static_mappings.insert(mac.to_ascii_lowercase(), ip);
+            }
+        }
+
+        pools.push(SubnetPool {
+            network,
+            mask,
+            server_ip,
+            range_start,
+            range_stop,
+            router,
+            dns_servers,
+            static_mappings,
+        });
+    }
+    pools
+}
+
+/// Process a single incoming DHCPv4 packet against `pools` and `leases`.
+pub fn handle_dhcp_packet(
+    req: &DhcpPacket,
+    pools: &[SubnetPool],
+    leases: &LeaseTable,
+) -> Option<Vec<u8>> {
+    let pool = pools.first()?;
+    let mac = req.mac_string();
+
+    match req.msg_type {
+        DhcpMsgType::Discover => {
+            let ip = pool.allocate(&mac, leases)?;
+            Some(build_reply(req, DhcpMsgType::Offer, ip, pool))
+        }
+        DhcpMsgType::Request => {
+            let ip = req
+                .requested_ip
+                .filter(|&ip| pool.contains(ip))
+                .or_else(|| pool.allocate(&mac, leases))?;
+            leases.upsert(
+                mac,
+                ip,
+                req.hostname.clone(),
+                Duration::from_secs(u64::from(DEFAULT_LEASE_SECS)),
+            );
+            Some(build_reply(req, DhcpMsgType::Ack, ip, pool))
+        }
+        DhcpMsgType::Release => {
+            leases.remove_by_mac(&mac);
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Run the DHCPv4 server loop on `0.0.0.0:67`.
+pub async fn run_dhcp_server(pools: Vec<SubnetPool>, leases: LeaseTable) -> Result<(), ServiceError> {
+    if pools.is_empty() {
+        return Ok(());
+    }
+    let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 67)).await?;
+    sock.set_broadcast(true)?;
+    let mut buf = [0u8; 1500];
+
+    loop {
+        let (len, src) = sock.recv_from(&mut buf).await?;
+        if let Some(req) = DhcpPacket::parse(&buf[..len])
+            && let Some(reply) = handle_dhcp_packet(&req, &pools, &leases)
+        {
+            let dst = if req.ciaddr != Ipv4Addr::UNSPECIFIED {
+                SocketAddr::V4(SocketAddrV4::new(req.ciaddr, 68))
+            } else {
+                let _ = src;
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, 68))
+            };
+            let _ = sock.send_to(&reply, dst).await;
+        }
+    }
+}
