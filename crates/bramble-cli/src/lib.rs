@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use bramble_config::{
     Config, ConfigStore, PathOption, complete_path, complete_path_options, render_json,
 };
-use bramble_dataplane::DataplaneError;
+use bramble_dataplane::{DataplaneError, compile_firewall_plan};
 use bramble_services::ServiceManager;
 use rustyline::completion::Completer;
 use rustyline::config::CompletionType;
@@ -209,6 +209,8 @@ impl ShellState {
             "show" | "sh" => self.exec_show_operational(&tokens[1..]).map(Some),
             "ping" => exec_diag("ping", &tokens[1..]).map(Some),
             "traceroute" => exec_diag("traceroute", &tokens[1..]).map(Some),
+            "reboot" => exec_power(true).map(Some),
+            "poweroff" => exec_power(false).map(Some),
             "help" => Ok(Some(operational_help().into())),
             "exit" | "quit" => Ok(None),
             other => Err(format!("unknown operational command `{other}` (try `help` or `?`)")),
@@ -228,34 +230,31 @@ impl ShellState {
                     Some(other) => Err(format!("unknown configuration format `{other}`")),
                 }
             }
-            Some("interfaces") | Some("int") => {
-                let ifaces = bramble_dataplane::query_interfaces().map_err(|e| e.to_string())?;
-                let mut out = String::from("Interface        State  MAC                Addresses\n");
-                for i in ifaces {
-                    let state = if i.up { "up" } else { "down" };
-                    let addrs = if i.addresses.is_empty() {
-                        "-".to_owned()
-                    } else {
-                        i.addresses.join(", ")
-                    };
-                    writeln!(out, "{:<16} {:<6} {:<18} {}", i.name, state, i.mac, addrs).ok();
-                }
-                Ok(out)
-            }
+            Some("interfaces") | Some("int") => show_interfaces_table(),
+            Some("routes") | Some("route") => show_routes_table(),
             Some("ip") if matches!(args.get(1).map(String::as_str), Some("route" | "ro")) => {
-                let routes = bramble_dataplane::query_routes().map_err(|e| e.to_string())?;
-                let mut out = String::from("Prefix                   Next-Hop\n");
-                for r in routes {
+                show_routes_table()
+            }
+            Some("ip") if matches!(args.get(1).map(String::as_str), Some("address" | "addr")) => {
+                show_interfaces_table()
+            }
+            Some("firewall") | Some("fw") => {
+                let plan = compile_firewall_plan(self.store.running());
+                let mut out = String::from("From             To               Default  Rules\n");
+                for zc in plan.zone_chains {
                     writeln!(
                         out,
-                        "{:<24} {}",
-                        r.prefix,
-                        r.next_hop.as_deref().unwrap_or("connected")
+                        "{:<16} {:<16} {:<8} {}",
+                        zc.from_zone,
+                        zc.to_zone,
+                        zc.default_action,
+                        zc.rules.len()
                     )
                     .ok();
                 }
                 Ok(out)
             }
+            Some("conntrack") | Some("ct") => show_conntrack(),
             Some("dhcp") if matches!(args.get(1).map(String::as_str), Some("leases")) => {
                 let Some(svc) = &self.services else {
                     return Ok("DHCP service manager not active.\n".into());
@@ -278,7 +277,7 @@ impl ShellState {
                 Ok(out)
             }
             _ => Err(
-                "usage: show <version | interfaces | ip route | dhcp leases | configuration [commands|json]>"
+                "usage: show <version | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
                     .into(),
             ),
         }
@@ -490,18 +489,32 @@ impl Completer for BrambleHelper {
 
         let state = self.state.lock().expect("shell state lock");
         let options: Vec<String> = match (state.mode, parts.first().map(String::as_str)) {
-            (Mode::Operational, None) => {
-                ["configure", "show", "ping", "traceroute", "help", "exit"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect()
-            }
-            (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => {
-                ["version", "configuration"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect()
-            }
+            (Mode::Operational, None) => [
+                "configure",
+                "show",
+                "ping",
+                "traceroute",
+                "reboot",
+                "poweroff",
+                "help",
+                "exit",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => [
+                "version",
+                "interfaces",
+                "routes",
+                "firewall",
+                "conntrack",
+                "dhcp",
+                "ip",
+                "configuration",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
             (Mode::Configuration, None) => [
                 "set",
                 "delete",
@@ -676,6 +689,83 @@ fn apply_dataplane(config: &Config) -> Result<&'static str, String> {
     }
 }
 
+fn show_interfaces_table() -> Result<String, String> {
+    let ifaces = bramble_dataplane::query_interfaces().map_err(|e| e.to_string())?;
+    let mut out = String::from("Interface        State  MAC                Addresses\n");
+    for i in ifaces {
+        let state = if i.up { "up" } else { "down" };
+        let addrs = if i.addresses.is_empty() {
+            "-".to_owned()
+        } else {
+            i.addresses.join(", ")
+        };
+        writeln!(out, "{:<16} {:<6} {:<18} {}", i.name, state, i.mac, addrs).ok();
+    }
+    Ok(out)
+}
+
+fn show_routes_table() -> Result<String, String> {
+    let routes = bramble_dataplane::query_routes().map_err(|e| e.to_string())?;
+    let mut out = String::from("Prefix                   Next-Hop\n");
+    for r in routes {
+        writeln!(
+            out,
+            "{:<24} {}",
+            r.prefix,
+            r.next_hop.as_deref().unwrap_or("connected")
+        )
+        .ok();
+    }
+    Ok(out)
+}
+
+fn show_conntrack() -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let raw = std::fs::read_to_string("/proc/net/nf_conntrack")
+            .or_else(|_| std::fs::read_to_string("/proc/net/ip_conntrack"))
+            .map_err(|e| format!("unable to read kernel conntrack table: {e}"))?;
+        if raw.trim().is_empty() {
+            return Ok("No active conntrack sessions.\n".into());
+        }
+        Ok(raw)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("conntrack inspection requires Linux".into())
+    }
+}
+
+fn exec_power(restart: bool) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe {
+            libc::sync();
+            let cmd = if restart {
+                libc::LINUX_REBOOT_CMD_RESTART
+            } else {
+                libc::LINUX_REBOOT_CMD_POWER_OFF
+            };
+            if libc::reboot(cmd) != 0 {
+                return Err(format!(
+                    "power operation failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
+        Ok(if restart {
+            "Rebooting...\n".into()
+        } else {
+            "Powering off...\n".into()
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = restart;
+        Err("reboot/poweroff requires Linux".into())
+    }
+}
+
 fn exec_diag(tool: &str, args: &[String]) -> Result<String, String> {
     if args.is_empty() {
         return Err(format!("usage: {tool} <host>"));
@@ -703,7 +793,7 @@ fn exec_diag(tool: &str, args: &[String]) -> Result<String, String> {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show interfaces                 Show live kernel interface state\n  show ip route                   Show live kernel routing table\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {

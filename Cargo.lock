@@ -27,6 +27,7 @@ dependencies = [
  "bramble-config",
  "bramble-dataplane",
  "bramble-services",
+ "libc",
  "rustyline",
  "thiserror 2.0.21",
 ]

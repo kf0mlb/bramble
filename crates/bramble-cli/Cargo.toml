@@ -10,3 +10,6 @@ bramble-dataplane.workspace = true
 bramble-services.workspace = true
 rustyline.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
