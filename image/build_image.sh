@@ -57,7 +57,7 @@ if [[ -d "/lib/modules/$KVER/kernel" ]]; then
     REQ_MODS=(
         virtio_pci virtio_blk ahci sd_mod ext4
         r8169 e1000 virtio_net 8021q
-        nf_tables nf_conntrack nft_ct nft_nat nft_masq
+        crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_masq
         wireguard
     )
     for mod in "${REQ_MODS[@]}"; do
