@@ -81,8 +81,18 @@ impl ServiceManager {
             }));
         }
 
-        // 4. Built-in DNS forwarder
+        // 4. Built-in DNS forwarder & /etc/resolv.conf
         let dns = &config.service.dns_forwarder;
+        if !dns.upstream.is_empty() {
+            let v4_upstreams: Vec<std::net::Ipv4Addr> = dns
+                .upstream
+                .iter()
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            if !v4_upstreams.is_empty() {
+                crate::dhcp_client::write_resolv_conf(&v4_upstreams);
+            }
+        }
         if !dns.listen_address.is_empty() && !dns.upstream.is_empty() {
             let cfg = config.clone();
             let leases = self.leases.clone();

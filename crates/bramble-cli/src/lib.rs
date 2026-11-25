@@ -1,5 +1,7 @@
 //! Interactive VyOS-style CLI and command parser for Bramble.
 
+pub mod diag;
+
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -207,8 +209,8 @@ impl ShellState {
                 Ok(Some("Entering configuration mode.".into()))
             }
             "show" | "sh" => self.exec_show_operational(&tokens[1..]).map(Some),
-            "ping" => exec_diag("ping", &tokens[1..]).map(Some),
-            "traceroute" => exec_diag("traceroute", &tokens[1..]).map(Some),
+            "ping" => diag::run_ping(&tokens[1..]).map(Some),
+            "traceroute" => diag::run_traceroute(&tokens[1..]).map(Some),
             "reboot" => exec_power(true).map(Some),
             "poweroff" => exec_power(false).map(Some),
             "help" => Ok(Some(operational_help().into())),
@@ -769,32 +771,6 @@ fn exec_power(restart: bool) -> Result<String, String> {
         let _ = restart;
         Err("reboot/poweroff requires Linux".into())
     }
-}
-
-fn exec_diag(tool: &str, args: &[String]) -> Result<String, String> {
-    if args.is_empty() {
-        return Err(format!("usage: {tool} <host>"));
-    }
-    let bin = if cfg!(windows) && tool == "traceroute" {
-        "tracert"
-    } else {
-        tool
-    };
-    let mut cmd = std::process::Command::new(bin);
-    if tool == "ping" && !args.iter().any(|a| a == "-c" || a == "-n") {
-        cmd.arg(if cfg!(windows) { "-n" } else { "-c" });
-        cmd.arg("4");
-    }
-    cmd.args(args);
-    let output = cmd
-        .output()
-        .map_err(|e| format!("failed to run `{bin}`: {e}"))?;
-    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.is_empty() {
-        combined.push_str(&stderr);
-    }
-    Ok(combined)
 }
 
 fn operational_help() -> &'static str {

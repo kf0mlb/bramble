@@ -8,6 +8,7 @@ license.workspace = true
 bramble-config.workspace = true
 bramble-dataplane.workspace = true
 bramble-services.workspace = true
+ctrlc = "3"
 rustyline.workspace = true
 thiserror.workspace = true
 
