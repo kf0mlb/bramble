@@ -27,12 +27,13 @@ if [ -d "/lib/modules/$KVER" ]; then
     done
 fi
 
-# Give block devices a moment to settle, then mount BRAMBLE_CFG
-sleep 1
-CFG_DEV="$(blkid 2>/dev/null | grep 'LABEL="BRAMBLE_CFG"' | cut -d: -f1 || true)"
-if [ -z "$CFG_DEV" ] && [ -b /dev/sda2 ]; then
-    CFG_DEV="/dev/sda2"
-fi
+# Wait up to 5s for block devices (especially USB storage) to settle, then mount BRAMBLE_CFG
+CFG_DEV=""
+for _ in 1 2 3 4 5; do
+    CFG_DEV="$(blkid 2>/dev/null | grep 'LABEL="BRAMBLE_CFG"' | cut -d: -f1 || true)"
+    [ -n "$CFG_DEV" ] && break
+    sleep 1
+done
 if [ -n "$CFG_DEV" ]; then
     mount -t ext4 "$CFG_DEV" /config || echo "warning: failed to mount $CFG_DEV on /config"
 else
