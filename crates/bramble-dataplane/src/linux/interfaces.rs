@@ -415,6 +415,11 @@ pub async fn query_interfaces_async() -> Result<Vec<InterfaceStatus>, DataplaneE
 /// Query live IPv4 and IPv6 routes from the Linux kernel.
 pub async fn query_routes_async() -> Result<Vec<RouteStatus>, DataplaneError> {
     let handle = connect().await?;
+    let links = get_all_links(&handle).await?;
+    let ifnames: std::collections::HashMap<u32, String> = links
+        .iter()
+        .filter_map(|l| link_name(l).map(|n| (l.header.index, n)))
+        .collect();
     let mut routes = Vec::new();
 
     for version in [rtnetlink::IpVersion::V4, rtnetlink::IpVersion::V6] {
@@ -430,6 +435,7 @@ pub async fn query_routes_async() -> Result<Vec<RouteStatus>, DataplaneError> {
             let dst_len = msg.header.destination_prefix_length;
             let mut dst: Option<IpAddr> = None;
             let mut gw: Option<IpAddr> = None;
+            let mut oif: Option<u32> = None;
             for attr in &msg.attributes {
                 match attr {
                     RouteAttribute::Destination(RouteAddress::Inet(ip)) => dst = Some(IpAddr::V4(*ip)),
@@ -438,6 +444,7 @@ pub async fn query_routes_async() -> Result<Vec<RouteStatus>, DataplaneError> {
                     }
                     RouteAttribute::Gateway(RouteAddress::Inet(ip)) => gw = Some(IpAddr::V4(*ip)),
                     RouteAttribute::Gateway(RouteAddress::Inet6(ip)) => gw = Some(IpAddr::V6(*ip)),
+                    RouteAttribute::Oif(idx) => oif = Some(*idx),
                     _ => {}
                 }
             }
@@ -451,6 +458,7 @@ pub async fn query_routes_async() -> Result<Vec<RouteStatus>, DataplaneError> {
             routes.push(RouteStatus {
                 prefix,
                 next_hop: gw.map(|g| g.to_string()),
+                interface: oif.and_then(|idx| ifnames.get(&idx).cloned()),
             });
         }
     }

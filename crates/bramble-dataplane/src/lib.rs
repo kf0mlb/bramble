@@ -39,6 +39,7 @@ pub struct InterfaceStatus {
 pub struct RouteStatus {
     pub prefix: String,
     pub next_hop: Option<String>,
+    pub interface: Option<String>,
 }
 
 /// Verify whether the current host supports the Linux dataplane.

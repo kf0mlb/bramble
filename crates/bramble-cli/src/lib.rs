@@ -710,13 +710,14 @@ fn show_interfaces_table() -> Result<String, String> {
 
 fn show_routes_table() -> Result<String, String> {
     let routes = bramble_dataplane::query_routes().map_err(|e| e.to_string())?;
-    let mut out = String::from("Prefix                   Next-Hop\n");
+    let mut out = String::from("Prefix                   Next-Hop          Interface\n");
     for r in routes {
         writeln!(
             out,
-            "{:<24} {}",
+            "{:<24} {:<17} {}",
             r.prefix,
-            r.next_hop.as_deref().unwrap_or("connected")
+            r.next_hop.as_deref().unwrap_or("connected"),
+            r.interface.as_deref().unwrap_or("-")
         )
         .ok();
     }
