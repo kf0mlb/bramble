@@ -33,6 +33,7 @@ pub struct ShellState {
     pub config_path: Option<PathBuf>,
     pub pending_confirm: Option<(Instant, usize)>,
     pub services: Option<Arc<ServiceManager>>,
+    pub dry_run: bool,
 }
 
 impl ShellState {
@@ -44,6 +45,14 @@ impl ShellState {
             config_path,
             pending_confirm: None,
             services: None,
+            dry_run: false,
+        }
+    }
+
+    pub fn new_dry_run(store: ConfigStore) -> Self {
+        Self {
+            dry_run: true,
+            ..Self::new(store, None)
         }
     }
 
@@ -59,6 +68,7 @@ impl ShellState {
             config_path,
             pending_confirm: None,
             services: Some(services),
+            dry_run: false,
         }
     }
 
@@ -325,7 +335,11 @@ impl ShellState {
             "compare" => Ok(Some(self.store.compare())),
             "commit" => match self.store.commit().map_err(|e| e.to_string())? {
                 Some(rev) => {
-                    let note = apply_dataplane(self.store.running())?;
+                    let note = if self.dry_run {
+                        ""
+                    } else {
+                        apply_dataplane(self.store.running())?
+                    };
                     if let Some(svc) = &self.services {
                         svc.reconcile(self.store.running()).map_err(|e| e.to_string())?;
                     }
@@ -679,7 +693,7 @@ mod tests {
 
     #[test]
     fn shell_workflow_set_edit_commit_and_pipe() {
-        let mut shell = ShellState::new(ConfigStore::default(), None);
+        let mut shell = ShellState::new_dry_run(ConfigStore::default());
         shell.execute("configure").unwrap();
         shell.execute("edit interfaces ethernet eth0").unwrap();
         shell.execute("set description \"WAN - Fiber\"").unwrap();
