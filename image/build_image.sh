@@ -98,6 +98,7 @@ EOF
 BOOTX64="$WORK_DIR/BOOTX64.EFI"
 grub-mkstandalone \
     -O x86_64-efi \
+    --modules="part_gpt fat search_fs_file search_label linux normal boot" \
     -o "$BOOTX64" \
     "boot/grub/grub.cfg=$WORK_DIR/grub/boot/grub/grub.cfg"
 
