@@ -36,15 +36,20 @@ mkdir -p "$ROOTFS"/{bin,sbin,usr/bin,usr/sbin,lib,lib64,etc,proc,sys,dev,run,tmp
 
 cp "$(command -v busybox)" "$ROOTFS/bin/busybox"
 chmod +x "$ROOTFS/bin/busybox"
-for applet in sh mount umount mkdir sleep cat echo ls ip blkid modprobe depmod ping grep cut; do
+for applet in sh mount umount mkdir sleep cat echo ls ip modprobe depmod ping grep cut; do
     ln -sf /bin/busybox "$ROOTFS/bin/$applet"
 done
+
+# Copy util-linux blkid (BusyBox blkid can omit ext4 LABEL= output)
+BLKID_BIN="$(command -v blkid)"
+cp "$BLKID_BIN" "$ROOTFS/sbin/blkid"
+chmod +x "$ROOTFS/sbin/blkid"
 
 cp "$BIN" "$ROOTFS/usr/bin/brambled"
 chmod +x "$ROOTFS/usr/bin/brambled"
 
 # Copy dynamic shared libraries AND the dynamic linker (ld-linux-x86-64.so.2)
-ldd "$BIN" | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do
+{ ldd "$BIN"; ldd "$BLKID_BIN"; } | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do
     if [[ -f "$lib" ]]; then
         dest="$ROOTFS$(dirname "$lib")"
         mkdir -p "$dest"

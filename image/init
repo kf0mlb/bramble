@@ -14,14 +14,15 @@ mount -t tmpfs tmpfs /tmp
 # Bring up loopback
 ip link set lo up 2>/dev/null || true
 
-# Load storage, filesystem, NIC, and netfilter modules
+# Load crypto/crc32c first, then storage, filesystem, NIC, and netfilter modules
 KVER="$(uname -r)"
 if [ -d "/lib/modules/$KVER" ]; then
     for mod in \
+        crc32c_generic crc32c-intel \
         virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4 \
         hid hid_generic usbhid \
         realtek r8169 e1000 virtio_net 8021q \
-        crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_masq \
+        nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_masq \
         wireguard; do
         modprobe "$mod" 2>/dev/null || true
     done
@@ -30,12 +31,16 @@ fi
 # Wait up to 5s for block devices (especially USB storage) to settle, then mount BRAMBLE_CFG
 CFG_DEV=""
 for _ in 1 2 3 4 5; do
-    CFG_DEV="$(blkid 2>/dev/null | grep 'LABEL="BRAMBLE_CFG"' | cut -d: -f1 || true)"
+    CFG_DEV="$(blkid -L BRAMBLE_CFG 2>/dev/null || true)"
     [ -n "$CFG_DEV" ] && break
     sleep 1
 done
 if [ -n "$CFG_DEV" ]; then
-    mount -t ext4 "$CFG_DEV" /config || echo "warning: failed to mount $CFG_DEV on /config"
+    if mount -t ext4 "$CFG_DEV" /config; then
+        echo "Mounted $CFG_DEV on /config"
+    else
+        echo "warning: failed to mount $CFG_DEV on /config"
+    fi
 else
     echo "warning: BRAMBLE_CFG partition not found; using ephemeral /config"
 fi
