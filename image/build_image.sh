@@ -133,13 +133,55 @@ mcopy -i "$EFI_IMG" "$INITRAMFS" ::/boot/slot_b/initramfs.cpio.gz
 
 CFG_DIR="$WORK_DIR/cfg_seed"
 mkdir -p "$CFG_DIR"
-cat > "$CFG_DIR/running.json" <<'EOF'
+ADMIN_HASH="$("$BIN" --hash-password bramble)"
+cat > "$CFG_DIR/running.json" <<EOF
 {
-  "system": { "host_name": "bramble" },
+  "system": {
+    "host_name": "bramble",
+    "login": {
+      "user": {
+        "admin": {
+          "encrypted_password": "$ADMIN_HASH"
+        }
+      }
+    },
+    "ssh": { "port": 22 }
+  },
   "interfaces": {
     "ethernet": {
       "eth0": { "description": "WAN", "address": ["dhcp"] },
       "eth1": { "description": "LAN", "address": ["10.10.1.1/24"] }
+    }
+  },
+  "firewall": {
+    "zones": {
+      "wan": { "interfaces": ["eth0"] },
+      "lan": { "interfaces": ["eth1"] }
+    },
+    "policies": {
+      "lan": {
+        "local": {
+          "default_action": "drop",
+          "rules": {
+            "10": {
+              "description": "Allow SSH from LAN",
+              "action": "accept",
+              "protocol": "tcp",
+              "destination": { "port": ["22"] }
+            }
+          }
+        },
+        "wan": { "default_action": "accept", "rules": {} }
+      }
+    }
+  },
+  "nat": {
+    "source": {
+      "10": {
+        "outbound_interface": "eth0",
+        "source_address": "10.10.1.0/24",
+        "translation_address": "masquerade"
+      }
     }
   }
 }

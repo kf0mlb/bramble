@@ -12,6 +12,26 @@ struct CliArgs {
 }
 
 fn main() {
+    let mut raw_args = std::env::args().skip(1);
+    if let Some(first) = raw_args.next()
+        && first == "--hash-password"
+    {
+        let pw = raw_args.next().unwrap_or_else(|| {
+            eprintln!("usage: brambled --hash-password <password>");
+            std::process::exit(1);
+        });
+        match bramble_config::hash_password(&pw) {
+            Ok(h) => {
+                println!("{h}");
+                return;
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let args = parse_args();
     let mut store = if args.config_path.exists() {
         match ConfigStore::load_json_file(&args.config_path) {
