@@ -175,31 +175,21 @@ impl ShellState {
                 _ => "No further options.\n".into(),
             },
             (Mode::Configuration, None) => config_help().to_owned(),
-            (Mode::Configuration, Some("set" | "delete" | "del" | "edit")) => {
+            (Mode::Configuration, Some("set" | "delete" | "del" | "edit" | "show" | "sh")) => {
                 let mut full_prefix = self.edit_path.clone();
                 full_prefix.extend_from_slice(&prefix[1..]);
                 let guard = self.store.lock().expect("config store lock");
                 let opts = complete_path_options(guard.candidate(), &full_prefix);
                 if opts.is_empty() {
-                    "  <value>    Enter a value for this option (no fixed sub-commands)\n".into()
+                    if matches!(prefix.first().map(String::as_str), Some("show" | "sh")) {
+                        "  <cr>       Show configuration at this path\n  commands   Show as `set` commands\n".into()
+                    } else {
+                        "  <value>    Enter a value for this option (no fixed sub-commands)\n".into()
+                    }
                 } else {
                     format_options(&opts)
                 }
             }
-            (Mode::Configuration, Some("show" | "sh")) if prefix.len() == 1 => format_options(&[
-                PathOption {
-                    name: "<cr>".into(),
-                    description: "Candidate config in curly-brace format",
-                },
-                PathOption {
-                    name: "commands".into(),
-                    description: "Candidate config as `set` commands",
-                },
-                PathOption {
-                    name: "json".into(),
-                    description: "Candidate config as JSON",
-                },
-            ]),
             (Mode::Configuration, Some("do")) => {
                 let saved = OperationalHelpView(&prefix[1..]);
                 saved.render()
@@ -337,15 +327,29 @@ impl ShellState {
             }
             "show" | "sh" => {
                 let guard = self.store.lock().expect("config store lock");
-                match tokens.get(1).map(String::as_str) {
-                    None => Ok(Some(guard.show_candidate_curly_at(&self.edit_path))),
-                    Some("commands") => {
-                        Ok(Some(guard.show_candidate_commands_at(&self.edit_path)))
-                    }
-                    Some("json") => render_json(guard.candidate())
+                let args = &tokens[1..];
+                if args.len() == 1 && args[0] == "json" {
+                    render_json(guard.candidate())
                         .map(|s| Some(format!("{s}\n")))
-                        .map_err(|e| e.to_string()),
-                    Some(other) => Err(format!("unknown show option `{other}`")),
+                        .map_err(|e| e.to_string())
+                } else if args.last().map(String::as_str) == Some("commands") {
+                    let mut scope = self.edit_path.clone();
+                    scope.extend_from_slice(&args[..args.len() - 1]);
+                    let out = guard.show_candidate_commands_at(&scope);
+                    Ok(Some(if out.is_empty() {
+                        "No configuration at that path.\n".into()
+                    } else {
+                        out
+                    }))
+                } else {
+                    let mut scope = self.edit_path.clone();
+                    scope.extend_from_slice(args);
+                    let out = guard.show_candidate_curly_at(&scope);
+                    Ok(Some(if out.is_empty() {
+                        "No configuration at that path.\n".into()
+                    } else {
+                        out
+                    }))
                 }
             }
             "load" => {
@@ -576,7 +580,7 @@ impl Completer for BrambleHelper {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            (Mode::Configuration, Some("set" | "delete" | "del" | "edit")) => {
+            (Mode::Configuration, Some("set" | "delete" | "del" | "edit" | "show" | "sh")) => {
                 let mut prefix = state.edit_path.clone();
                 prefix.extend_from_slice(&parts[1..]);
                 let store_guard = state.store.lock().expect("config store lock");
@@ -948,5 +952,25 @@ mod tests {
         let mut shell = ShellState::new_dry_run(ConfigStore::default());
         assert!(shell.execute("ping").is_err());
         assert!(shell.execute("traceroute").is_err());
+    }
+
+    #[test]
+    fn config_show_accepts_optional_namespace_path() {
+        let mut shell = ShellState::new_dry_run(ConfigStore::default());
+        shell.execute("configure").unwrap();
+        shell.execute("set system host-name router").unwrap();
+        shell.execute("set interfaces ethernet eth0 address dhcp").unwrap();
+        shell
+            .execute("set service dhcp-server network 10.10.1.0/24 default-router 10.10.1.1")
+            .unwrap();
+
+        let eth0 = shell.execute("show interfaces ethernet eth0").unwrap().unwrap();
+        assert!(eth0.contains("ethernet eth0"));
+        assert!(!eth0.contains("host-name"));
+        assert!(!eth0.contains("dhcp-server"));
+
+        let dhcp = shell.execute("show service dhcp-server").unwrap().unwrap();
+        assert!(dhcp.contains("dhcp-server"));
+        assert!(!dhcp.contains("eth0"));
     }
 }
