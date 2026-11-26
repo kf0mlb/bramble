@@ -614,7 +614,7 @@ fn console_login(store: &Arc<Mutex<ConfigStore>>) {
 
         print!("Password: ");
         let _ = std::io::stdout().flush();
-        let pass = rpassword::read_password().unwrap_or_default();
+        let pass = read_password_from_stdin();
 
         let valid = {
             let guard = store.lock().expect("config store lock");
@@ -631,6 +631,35 @@ fn console_login(store: &Arc<Mutex<ConfigStore>>) {
             return;
         }
         println!("Login incorrect.");
+    }
+}
+
+fn read_password_from_stdin() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::BufRead;
+        let mut term: libc::termios = unsafe { std::mem::zeroed() };
+        let has_tty = unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut term) } == 0;
+        if has_tty {
+            let mut no_echo = term;
+            no_echo.c_lflag &= !libc::ECHO;
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &no_echo);
+            }
+        }
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        if has_tty {
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &term);
+            }
+            println!();
+        }
+        line.trim_end_matches(&['\r', '\n'][..]).to_owned()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        rpassword::read_password().unwrap_or_default()
     }
 }
 
