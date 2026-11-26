@@ -38,6 +38,10 @@ impl ServiceManager {
         &self.leases
     }
 
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
     /// Stop previous service tasks and start tasks for the newly committed `config`.
     pub fn reconcile(&self, config: &Config) -> Result<(), ServiceError> {
         validate_wireguard(config)?;

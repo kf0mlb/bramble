@@ -7,7 +7,7 @@ pub mod store;
 
 pub use path::{PathOption, complete_path, complete_path_options};
 pub use render::{render_commands, render_curly, render_diff, render_json};
-pub use schema::{Config, ConfigError, FirewallAction, SystemConfig};
+pub use schema::{Config, ConfigError, FirewallAction, SystemConfig, hash_password, verify_password};
 pub use store::{ConfigStore, Revision};
 
 #[cfg(test)]
@@ -106,5 +106,23 @@ mod tests {
                 .set(&tok("interfaces ethernet eth0 hw-id not-a-mac"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn system_login_user_hashes_and_verifies_password() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("system login user admin password secret-pass"))
+            .unwrap();
+        store
+            .set(&tok("system login user admin ssh-key ssh-ed25519"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let user = &store.running().system.login.user["admin"];
+        let hash = user.encrypted_password.as_deref().unwrap();
+        assert_ne!(hash, "secret-pass");
+        assert!(verify_password(hash, "secret-pass"));
+        assert!(!verify_password(hash, "wrong-pass"));
     }
 }

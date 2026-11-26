@@ -5,12 +5,17 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+async-trait = "0.1"
 bramble-config.workspace = true
 bramble-dataplane.workspace = true
 bramble-services.workspace = true
 ctrlc = "3"
+rand_core = { version = "0.6", features = ["getrandom"] }
+rpassword = "7"
+russh = "0.49"
 rustyline.workspace = true
 thiserror.workspace = true
+tokio = { version = "1", features = ["net", "rt", "sync"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

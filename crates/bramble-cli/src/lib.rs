@@ -1,14 +1,17 @@
 //! Interactive VyOS-style CLI and command parser for Bramble.
 
 pub mod diag;
+pub mod ssh;
 
 use std::fmt::Write;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bramble_config::{
     Config, ConfigStore, PathOption, complete_path, complete_path_options, render_json,
+    verify_password,
 };
 use bramble_dataplane::{DataplaneError, compile_firewall_plan};
 use bramble_services::ServiceManager;
@@ -27,9 +30,9 @@ pub enum Mode {
     Configuration,
 }
 
-/// Interactive shell state shared with the tab-completer.
+/// Interactive shell state shared with the tab-completer and SSH sessions.
 pub struct ShellState {
-    pub store: ConfigStore,
+    pub store: Arc<Mutex<ConfigStore>>,
     pub mode: Mode,
     pub edit_path: Vec<String>,
     pub config_path: Option<PathBuf>,
@@ -40,15 +43,7 @@ pub struct ShellState {
 
 impl ShellState {
     pub fn new(store: ConfigStore, config_path: Option<PathBuf>) -> Self {
-        Self {
-            store,
-            mode: Mode::Operational,
-            edit_path: Vec::new(),
-            config_path,
-            pending_confirm: None,
-            services: None,
-            dry_run: false,
-        }
+        Self::shared(Arc::new(Mutex::new(store)), config_path, None)
     }
 
     pub fn new_dry_run(store: ConfigStore) -> Self {
@@ -63,20 +58,29 @@ impl ShellState {
         config_path: Option<PathBuf>,
         services: Arc<ServiceManager>,
     ) -> Self {
+        Self::shared(Arc::new(Mutex::new(store)), config_path, Some(services))
+    }
+
+    pub fn shared(
+        store: Arc<Mutex<ConfigStore>>,
+        config_path: Option<PathBuf>,
+        services: Option<Arc<ServiceManager>>,
+    ) -> Self {
         Self {
             store,
             mode: Mode::Operational,
             edit_path: Vec::new(),
             config_path,
             pending_confirm: None,
-            services: Some(services),
+            services,
             dry_run: false,
         }
     }
 
     /// Format the current prompt including `[edit ...]` if inside a subtree.
     pub fn prompt(&self) -> String {
-        let host = &self.store.running().system.host_name;
+        let guard = self.store.lock().expect("config store lock");
+        let host = &guard.running().system.host_name;
         match self.mode {
             Mode::Operational => format!("{host}> "),
             Mode::Configuration => {
@@ -95,8 +99,10 @@ impl ShellState {
             && Instant::now() >= deadline
         {
             self.pending_confirm = None;
-            let _ = self.store.rollback(rollback_rev);
-            let _ = apply_dataplane(self.store.running());
+            let guard = self.store.lock().expect("config store lock");
+            let mut store = guard;
+            let _ = store.rollback(rollback_rev);
+            let _ = apply_dataplane(store.running());
             return Some(format!(
                 "commit-confirm timer expired; automatically rolled back to revision {rollback_rev}"
             ));
@@ -172,7 +178,8 @@ impl ShellState {
             (Mode::Configuration, Some("set" | "delete" | "del" | "edit")) => {
                 let mut full_prefix = self.edit_path.clone();
                 full_prefix.extend_from_slice(&prefix[1..]);
-                let opts = complete_path_options(self.store.candidate(), &full_prefix);
+                let guard = self.store.lock().expect("config store lock");
+                let opts = complete_path_options(guard.candidate(), &full_prefix);
                 if opts.is_empty() {
                     "  <value>    Enter a value for this option (no fixed sub-commands)\n".into()
                 } else {
@@ -227,10 +234,11 @@ impl ShellState {
                 env!("BRAMBLE_GIT_HASH")
             )),
             Some("configuration") | Some("config") | Some("conf") => {
+                let guard = self.store.lock().expect("config store lock");
                 match args.get(1).map(String::as_str) {
-                    None => Ok(self.store.show_running_curly()),
-                    Some("commands") | Some("cmds") => Ok(self.store.show_running_commands()),
-                    Some("json") => render_json(self.store.running())
+                    None => Ok(guard.show_running_curly()),
+                    Some("commands") | Some("cmds") => Ok(guard.show_running_commands()),
+                    Some("json") => render_json(guard.running())
                         .map(|s| format!("{s}\n"))
                         .map_err(|e| e.to_string()),
                     Some(other) => Err(format!("unknown configuration format `{other}`")),
@@ -245,7 +253,8 @@ impl ShellState {
                 show_interfaces_table()
             }
             Some("firewall") | Some("fw") => {
-                let plan = compile_firewall_plan(self.store.running());
+                let guard = self.store.lock().expect("config store lock");
+                let plan = compile_firewall_plan(guard.running());
                 let mut out = String::from("From             To               Default  Rules\n");
                 for zc in plan.zone_chains {
                     writeln!(
@@ -294,13 +303,21 @@ impl ShellState {
             "set" => {
                 let mut full = self.edit_path.clone();
                 full.extend_from_slice(&tokens[1..]);
-                self.store.set(&full).map_err(|e| e.to_string())?;
+                self.store
+                    .lock()
+                    .expect("config store lock")
+                    .set(&full)
+                    .map_err(|e| e.to_string())?;
                 Ok(Some(String::new()))
             }
             "delete" | "del" => {
                 let mut full = self.edit_path.clone();
                 full.extend_from_slice(&tokens[1..]);
-                self.store.delete(&full).map_err(|e| e.to_string())?;
+                self.store
+                    .lock()
+                    .expect("config store lock")
+                    .delete(&full)
+                    .map_err(|e| e.to_string())?;
                 Ok(Some(String::new()))
             }
             "edit" => {
@@ -318,50 +335,61 @@ impl ShellState {
                 self.edit_path.clear();
                 Ok(Some(String::new()))
             }
-            "show" | "sh" => match tokens.get(1).map(String::as_str) {
-                None => Ok(Some(self.store.show_candidate_curly_at(&self.edit_path))),
-                Some("commands") => {
-                    Ok(Some(self.store.show_candidate_commands_at(&self.edit_path)))
+            "show" | "sh" => {
+                let guard = self.store.lock().expect("config store lock");
+                match tokens.get(1).map(String::as_str) {
+                    None => Ok(Some(guard.show_candidate_curly_at(&self.edit_path))),
+                    Some("commands") => {
+                        Ok(Some(guard.show_candidate_commands_at(&self.edit_path)))
+                    }
+                    Some("json") => render_json(guard.candidate())
+                        .map(|s| Some(format!("{s}\n")))
+                        .map_err(|e| e.to_string()),
+                    Some(other) => Err(format!("unknown show option `{other}`")),
                 }
-                Some("json") => render_json(self.store.candidate())
-                    .map(|s| Some(format!("{s}\n")))
-                    .map_err(|e| e.to_string()),
-                Some(other) => Err(format!("unknown show option `{other}`")),
-            },
+            }
             "load" => {
                 let target = tokens
                     .get(1)
                     .map(PathBuf::from)
                     .ok_or_else(|| "usage: load <path>".to_owned())?;
-                self.store.load_file(&target).map_err(|e| e.to_string())?;
+                self.store
+                    .lock()
+                    .expect("config store lock")
+                    .load_file(&target)
+                    .map_err(|e| e.to_string())?;
                 Ok(Some(format!(
                     "Loaded configuration from {} into candidate (use `compare` and `commit`).\n",
                     target.display()
                 )))
             }
-            "compare" => Ok(Some(self.store.compare())),
-            "commit" => match self.store.commit().map_err(|e| e.to_string())? {
-                Some(rev) => {
-                    let note = if self.dry_run {
-                        ""
-                    } else {
-                        apply_dataplane(self.store.running())?
-                    };
-                    if let Some(svc) = &self.services {
-                        svc.reconcile(self.store.running()).map_err(|e| e.to_string())?;
+            "compare" => Ok(Some(self.store.lock().expect("config store lock").compare())),
+            "commit" => {
+                let mut guard = self.store.lock().expect("config store lock");
+                match guard.commit().map_err(|e| e.to_string())? {
+                    Some(rev) => {
+                        let note = if self.dry_run {
+                            ""
+                        } else {
+                            apply_dataplane(guard.running())?
+                        };
+                        if let Some(svc) = &self.services {
+                            svc.reconcile(guard.running()).map_err(|e| e.to_string())?;
+                        }
+                        Ok(Some(format!("Committed revision {rev}.{note}\n")))
                     }
-                    Ok(Some(format!("Committed revision {rev}.{note}\n")))
+                    None => Ok(Some("No configuration changes to commit.\n".into())),
                 }
-                None => Ok(Some("No configuration changes to commit.\n".into())),
-            },
+            }
             "commit-confirm" => {
                 let mins: u64 = match tokens.get(1) {
                     Some(s) => s.parse().map_err(|_| format!("invalid minutes `{s}`"))?,
                     None => 5,
                 };
-                match self.store.commit().map_err(|e| e.to_string())? {
+                let mut guard = self.store.lock().expect("config store lock");
+                match guard.commit().map_err(|e| e.to_string())? {
                     Some(rev) => {
-                        let note = apply_dataplane(self.store.running())?;
+                        let note = apply_dataplane(guard.running())?;
                         let deadline = Instant::now() + Duration::from_secs(mins * 60);
                         self.pending_confirm = Some((deadline, rev));
                         Ok(Some(format!(
@@ -379,7 +407,7 @@ impl ShellState {
                 }
             }
             "discard" => {
-                self.store.discard();
+                self.store.lock().expect("config store lock").discard();
                 Ok(Some("Uncommitted changes discarded.\n".into()))
             }
             "rollback" => {
@@ -388,8 +416,9 @@ impl ShellState {
                     .ok_or_else(|| "usage: rollback <revision>".to_owned())?
                     .parse()
                     .map_err(|_| "revision must be a positive integer".to_owned())?;
-                self.store.rollback(rev).map_err(|e| e.to_string())?;
-                let note = apply_dataplane(self.store.running())?;
+                let mut guard = self.store.lock().expect("config store lock");
+                guard.rollback(rev).map_err(|e| e.to_string())?;
+                let note = apply_dataplane(guard.running())?;
                 Ok(Some(format!("Rolled back to revision {rev}.{note}\n")))
             }
             "save" => {
@@ -398,7 +427,11 @@ impl ShellState {
                     .map(PathBuf::from)
                     .or_else(|| self.config_path.clone())
                     .ok_or_else(|| "no config file path specified (use `save <path>`)".to_owned())?;
-                self.store.save_json_file(&target).map_err(|e| e.to_string())?;
+                self.store
+                    .lock()
+                    .expect("config store lock")
+                    .save_json_file(&target)
+                    .map_err(|e| e.to_string())?;
                 Ok(Some(format!("Saved configuration to {}.\n", target.display())))
             }
             "do" => {
@@ -410,14 +443,14 @@ impl ShellState {
             "help" => Ok(Some(config_help().into())),
             "exit" => {
                 if tokens.get(1).map(String::as_str) == Some("discard") {
-                    self.store.discard();
+                    self.store.lock().expect("config store lock").discard();
                     self.mode = Mode::Operational;
                     self.edit_path.clear();
                     return Ok(Some(
                         "Discarded uncommitted changes; exiting configuration mode.\n".into(),
                     ));
                 }
-                if self.store.is_dirty() {
+                if self.store.lock().expect("config store lock").is_dirty() {
                     return Err(
                         "uncommitted changes exist (use `commit`, `discard`, or `exit discard`)"
                             .into(),
@@ -546,7 +579,8 @@ impl Completer for BrambleHelper {
             (Mode::Configuration, Some("set" | "delete" | "del" | "edit")) => {
                 let mut prefix = state.edit_path.clone();
                 prefix.extend_from_slice(&parts[1..]);
-                complete_path(state.store.candidate(), &prefix)
+                let store_guard = state.store.lock().expect("config store lock");
+                complete_path(store_guard.candidate(), &prefix)
             }
             _ => Vec::new(),
         };
@@ -559,16 +593,55 @@ impl Completer for BrambleHelper {
     }
 }
 
+/// Prompt for console username/password when `system.login.user` is non-empty.
+fn console_login(store: &Arc<Mutex<ConfigStore>>) {
+    loop {
+        let has_users = {
+            let guard = store.lock().expect("config store lock");
+            !guard.running().system.login.user.is_empty()
+        };
+        if !has_users {
+            return;
+        }
+
+        print!("bramble login: ");
+        let _ = std::io::stdout().flush();
+        let mut user = String::new();
+        if std::io::stdin().read_line(&mut user).is_err() {
+            continue;
+        }
+        let user = user.trim();
+
+        print!("Password: ");
+        let _ = std::io::stdout().flush();
+        let pass = rpassword::read_password().unwrap_or_default();
+
+        let valid = {
+            let guard = store.lock().expect("config store lock");
+            guard
+                .running()
+                .system
+                .login
+                .user
+                .get(user)
+                .and_then(|u| u.encrypted_password.as_deref())
+                .is_some_and(|hash| verify_password(hash, &pass))
+        };
+        if valid {
+            return;
+        }
+        println!("Login incorrect.");
+    }
+}
+
 /// Run the interactive Bramble REPL.
 pub fn run_repl(
-    store: ConfigStore,
+    store: Arc<Mutex<ConfigStore>>,
     config_path: Option<PathBuf>,
     services: Option<Arc<ServiceManager>>,
 ) -> Result<(), String> {
-    let shell = match services {
-        Some(svc) => ShellState::with_services(store, config_path, svc),
-        None => ShellState::new(store, config_path),
-    };
+    console_login(&store);
+    let shell = ShellState::shared(store, config_path, services);
     let state = Arc::new(Mutex::new(shell));
     let helper = BrambleHelper {
         state: Arc::clone(&state),

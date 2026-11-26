@@ -105,6 +105,7 @@ pub struct SystemConfig {
     pub domain_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
+    pub login: LoginConfig,
     pub ntp: NtpConfig,
     pub ssh: SshConfig,
 }
@@ -115,10 +116,25 @@ impl Default for SystemConfig {
             host_name: "bramble".to_owned(),
             domain_name: None,
             time_zone: None,
+            login: LoginConfig::default(),
             ntp: NtpConfig::default(),
             ssh: SshConfig::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoginConfig {
+    pub user: BTreeMap<String, UserConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encrypted_password: Option<String>,
+    pub ssh_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -434,4 +450,30 @@ pub(crate) fn validate_mac(field: &str, value: &str) -> Result<(), ConfigError> 
         });
     }
     Ok(())
+}
+
+/// Hash a plaintext password with Argon2id (PHC string format).
+pub fn hash_password(plain: &str) -> Result<String, ConfigError> {
+    use argon2::password_hash::{PasswordHasher, SaltString};
+    use argon2::Argon2;
+    use rand_core::OsRng;
+
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(plain.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| ConfigError::Validation(format!("password hashing failed: {e}")))
+}
+
+/// Verify a plaintext password against a stored Argon2id PHC hash.
+pub fn verify_password(hash: &str, candidate: &str) -> bool {
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+    use argon2::Argon2;
+
+    let Ok(parsed) = PasswordHash::new(hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(candidate.as_bytes(), &parsed)
+        .is_ok()
 }

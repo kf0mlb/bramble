@@ -84,11 +84,11 @@ pub fn run_ping(args: &[String]) -> Result<String, String> {
             i += 1;
         }
     }
-    let host = host.ok_or_else(|| "usage: ping <host> [-c <count>]".to_owned())?;
+    let _host = host.ok_or_else(|| "usage: ping <host> [-c <count>]".to_owned())?;
 
     #[cfg(target_os = "linux")]
     {
-        linux::native_ping(host, count.unwrap_or(4))
+        linux::native_ping(_host, count.unwrap_or(4))
     }
     #[cfg(not(target_os = "linux"))]
     {

@@ -25,6 +25,20 @@ pub fn render_curly(config: &Config) -> String {
     if let Some(tz) = &config.system.time_zone {
         writeln!(out, "    time-zone {}", quote(tz)).ok();
     }
+    if !config.system.login.user.is_empty() {
+        writeln!(out, "    login {{").ok();
+        for (uname, user) in &config.system.login.user {
+            writeln!(out, "        user {uname} {{").ok();
+            if user.encrypted_password.is_some() {
+                writeln!(out, "            encrypted-password <redacted>").ok();
+            }
+            for k in &user.ssh_keys {
+                writeln!(out, "            ssh-key {}", quote(k)).ok();
+            }
+            writeln!(out, "        }}").ok();
+        }
+        writeln!(out, "    }}").ok();
+    }
     if !config.system.ntp.servers.is_empty() {
         writeln!(out, "    ntp {{").ok();
         for s in &config.system.ntp.servers {
@@ -278,6 +292,19 @@ pub fn render_commands(config: &Config) -> String {
     writeln!(out, "set system host-name {}", quote(&config.system.host_name)).ok();
     if let Some(d) = &config.system.domain_name {
         writeln!(out, "set system domain-name {}", quote(d)).ok();
+    }
+    for (uname, user) in &config.system.login.user {
+        if let Some(hash) = &user.encrypted_password {
+            writeln!(
+                out,
+                "set system login user {uname} encrypted-password {}",
+                quote(hash)
+            )
+            .ok();
+        }
+        for k in &user.ssh_keys {
+            writeln!(out, "set system login user {uname} ssh-key {}", quote(k)).ok();
+        }
     }
     for s in &config.system.ntp.servers {
         writeln!(out, "set system ntp server {}", quote(s)).ok();

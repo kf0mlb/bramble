@@ -1,7 +1,7 @@
 //! Bramble unified routing and firewall daemon.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bramble_config::ConfigStore;
 use bramble_services::ServiceManager;
@@ -53,12 +53,41 @@ fn main() {
         return;
     }
 
+    let ssh_port = store.running().system.ssh.port;
+    let store = Arc::new(Mutex::new(store));
+
     let services = match ServiceManager::new() {
         Ok(mgr) => {
-            if let Err(err) = mgr.reconcile(store.running()) {
-                eprintln!("warning: initial service reconcile failed: {err}");
+            {
+                let guard = store.lock().expect("config store lock");
+                if let Err(err) = mgr.reconcile(guard.running()) {
+                    eprintln!("warning: initial service reconcile failed: {err}");
+                }
             }
-            Some(Arc::new(mgr))
+            let mgr = Arc::new(mgr);
+            let key_dir = args
+                .config_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .to_path_buf();
+            let ssh_store = Arc::clone(&store);
+            let ssh_cfg_path = Some(args.config_path.clone());
+            let ssh_svc = Some(Arc::clone(&mgr));
+            mgr.runtime().spawn(async move {
+                if let Err(err) = bramble_cli::ssh::run_ssh_server(
+                    ssh_port,
+                    key_dir,
+                    ssh_store,
+                    ssh_cfg_path,
+                    ssh_svc,
+                )
+                .await
+                {
+                    eprintln!("ssh server error: {err}");
+                }
+            });
+            Some(mgr)
         }
         Err(err) => {
             eprintln!("warning: failed to start service manager: {err}");

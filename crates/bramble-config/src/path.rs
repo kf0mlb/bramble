@@ -3,8 +3,8 @@
 use crate::schema::{
     Config, ConfigError, DestNatRule, DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig,
     FirewallAction, FirewallRule, PolicyConfig, SourceNatRule, StaticRouteConfig, VlanConfig,
-    WireGuardConfig, WireGuardPeerConfig, ZoneConfig, validate_cidr, validate_interface_address,
-    validate_ip, validate_mac,
+    WireGuardConfig, WireGuardPeerConfig, ZoneConfig, hash_password, validate_cidr,
+    validate_interface_address, validate_ip, validate_mac,
 };
 
 /// A single completion or contextual-help entry at a configuration path level.
@@ -101,6 +101,27 @@ fn set_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
         "host-name" => config.system.host_name = need(path, 1, "host-name")?.to_owned(),
         "domain-name" => config.system.domain_name = Some(need(path, 1, "domain-name")?.to_owned()),
         "time-zone" => config.system.time_zone = Some(need(path, 1, "time-zone")?.to_owned()),
+        "login" => {
+            if need(path, 1, "login option")? != "user" {
+                return Err(ConfigError::InvalidPath(path[1].clone()));
+            }
+            let username = need(path, 2, "username")?.to_owned();
+            let user = config.system.login.user.entry(username).or_default();
+            match need(path, 3, "user property")? {
+                "password" => {
+                    let plain = need(path, 4, "password")?;
+                    user.encrypted_password = Some(hash_password(plain)?);
+                }
+                "encrypted-password" => {
+                    user.encrypted_password =
+                        Some(need(path, 4, "encrypted-password")?.to_owned());
+                }
+                "ssh-key" => {
+                    push_unique(&mut user.ssh_keys, need(path, 4, "ssh public key")?);
+                }
+                other => return Err(ConfigError::InvalidPath(format!("login user {other}"))),
+            }
+        }
         "ntp" => {
             if need(path, 1, "ntp option")? != "server" {
                 return Err(ConfigError::InvalidPath(path[1].clone()));
@@ -122,6 +143,28 @@ fn delete_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError
     match need(path, 0, "system option")? {
         "domain-name" => config.system.domain_name = None,
         "time-zone" => config.system.time_zone = None,
+        "login" => {
+            if need(path, 1, "login option")? == "user" {
+                let username = need(path, 2, "username")?;
+                if path.len() == 3 {
+                    config.system.login.user.remove(username);
+                } else if let Some(user) = config.system.login.user.get_mut(username) {
+                    match path[3].as_str() {
+                        "password" | "encrypted-password" => user.encrypted_password = None,
+                        "ssh-key" => {
+                            if let Some(k) = path.get(4) {
+                                remove_item(&mut user.ssh_keys, k);
+                            } else {
+                                user.ssh_keys.clear();
+                            }
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("login user {other}")));
+                        }
+                    }
+                }
+            }
+        }
         "ntp" => {
             if path.len() == 1 {
                 config.system.ntp.servers.clear();
@@ -777,8 +820,21 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("host-name", "Router hostname"),
             PathOption::new("domain-name", "Local DNS domain name"),
             PathOption::new("time-zone", "System time zone (e.g. America/Chicago)"),
+            PathOption::new("login", "Local user accounts and SSH keys"),
             PathOption::new("ntp", "Network Time Protocol client settings"),
             PathOption::new("ssh", "SSH management service settings"),
+        ],
+        ["system", "login"] => vec![PathOption::new("user", "Local user account")],
+        ["system", "login", "user"] => config
+            .system
+            .login
+            .user
+            .keys()
+            .map(|u| PathOption::new(u, "Configured local user"))
+            .collect(),
+        ["system", "login", "user", _] => vec![
+            PathOption::new("password", "Set user password (hashed with Argon2)"),
+            PathOption::new("ssh-key", "Add OpenSSH public key for key auth"),
         ],
         ["system", "ntp"] => vec![PathOption::new("server", "NTP server hostname or IP")],
         ["system", "ssh"] => vec![PathOption::new("port", "SSH listening port (default 22)")],

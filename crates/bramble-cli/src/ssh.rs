@@ -1,0 +1,302 @@
+//! Embedded `russh` SSH management server for remote Bramble CLI sessions.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use bramble_config::{ConfigStore, verify_password};
+use bramble_services::ServiceManager;
+use rand_core::OsRng;
+use russh::keys::ssh_key::LineEnding;
+use russh::keys::{Algorithm, PrivateKey, PublicKey};
+use russh::server::{Auth, Handler, Msg, Server, Session};
+use russh::{Channel, ChannelId, CryptoVec};
+
+use crate::ShellState;
+
+/// Load an existing Ed25519 host key from `dir/ssh_host_ed25519_key`, or generate one.
+pub fn load_or_generate_host_key(dir: &Path) -> Result<PrivateKey, String> {
+    let key_path = dir.join("ssh_host_ed25519_key");
+    if key_path.exists() {
+        return PrivateKey::read_openssh_file(&key_path)
+            .map_err(|e| format!("failed to read SSH host key {}: {e}", key_path.display()));
+    }
+
+    let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
+        .map_err(|e| format!("failed to generate Ed25519 host key: {e}"))?;
+
+    if !dir.as_os_str().is_empty() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = key.write_openssh_file(&key_path, LineEnding::LF);
+    Ok(key)
+}
+
+#[derive(Clone)]
+struct BrambleSshServer {
+    store: Arc<Mutex<ConfigStore>>,
+    config_path: Option<PathBuf>,
+    services: Option<Arc<ServiceManager>>,
+}
+
+impl Server for BrambleSshServer {
+    type Handler = BrambleSshHandler;
+
+    fn new_client(&mut self, _peer_addr: Option<SocketAddr>) -> Self::Handler {
+        BrambleSshHandler {
+            store: Arc::clone(&self.store),
+            config_path: self.config_path.clone(),
+            services: self.services.clone(),
+            channels: HashMap::new(),
+            line_buffers: HashMap::new(),
+            shells: HashMap::new(),
+        }
+    }
+}
+
+struct BrambleSshHandler {
+    store: Arc<Mutex<ConfigStore>>,
+    config_path: Option<PathBuf>,
+    services: Option<Arc<ServiceManager>>,
+    channels: HashMap<ChannelId, Channel<Msg>>,
+    line_buffers: HashMap<ChannelId, String>,
+    shells: HashMap<ChannelId, ShellState>,
+}
+
+fn send_crlf(session: &mut Session, channel: ChannelId, text: &str) {
+    let normalized = text.replace('\n', "\r\n");
+    let _ = session.data(channel, CryptoVec::from(normalized));
+}
+
+#[async_trait::async_trait]
+impl Handler for BrambleSshHandler {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        let ok = {
+            let guard = self.store.lock().expect("config store lock");
+            guard
+                .running()
+                .system
+                .login
+                .user
+                .get(user)
+                .and_then(|u| u.encrypted_password.as_deref())
+                .is_some_and(|hash| verify_password(hash, password))
+        };
+        if ok {
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::Reject {
+                proceed_with_methods: None,
+            })
+        }
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        public_key: &PublicKey,
+    ) -> Result<Auth, Self::Error> {
+        let ok = {
+            let guard = self.store.lock().expect("config store lock");
+            guard
+                .running()
+                .system
+                .login
+                .user
+                .get(user)
+                .is_some_and(|u| {
+                    u.ssh_keys.iter().any(|k| {
+                        PublicKey::from_openssh(k)
+                            .map(|parsed| &parsed == public_key)
+                            .unwrap_or(false)
+                    })
+                })
+        };
+        if ok {
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::Reject {
+                proceed_with_methods: None,
+            })
+        }
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let id = channel.id();
+        self.channels.insert(id, channel);
+        self.line_buffers.insert(id, String::new());
+        self.shells.insert(
+            id,
+            ShellState::shared(
+                Arc::clone(&self.store),
+                self.config_path.clone(),
+                self.services.clone(),
+            ),
+        );
+        Ok(true)
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _col_width: u32,
+        _row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let _ = session.channel_success(channel);
+        Ok(())
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let _ = session.channel_success(channel);
+        let prompt = self
+            .shells
+            .get(&channel)
+            .map(ShellState::prompt)
+            .unwrap_or_else(|| "bramble> ".into());
+        send_crlf(session, channel, &format!("Bramble OS\n{prompt}"));
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let _ = session.channel_success(channel);
+        let cmd = String::from_utf8_lossy(data);
+        if let Some(shell) = self.shells.get_mut(&channel) {
+            match shell.execute(cmd.trim()) {
+                Ok(Some(out)) => send_crlf(session, channel, &out),
+                Ok(None) => {}
+                Err(err) => send_crlf(session, channel, &format!("error: {err}\n")),
+            }
+        }
+        let _ = session.exit_status_request(channel, 0);
+        let _ = session.eof(channel);
+        let _ = session.close(channel);
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        for &byte in data {
+            match byte {
+                b'\r' | b'\n' => {
+                    send_crlf(session, channel, "\n");
+                    let line = self
+                        .line_buffers
+                        .get_mut(&channel)
+                        .map(std::mem::take)
+                        .unwrap_or_default();
+                    let Some(shell) = self.shells.get_mut(&channel) else {
+                        continue;
+                    };
+                    match shell.execute(line.trim()) {
+                        Ok(Some(out)) => {
+                            if !out.is_empty() {
+                                send_crlf(session, channel, &out);
+                                if !out.ends_with('\n') {
+                                    send_crlf(session, channel, "\n");
+                                }
+                            }
+                            let p = shell.prompt();
+                            send_crlf(session, channel, &p);
+                        }
+                        Ok(None) => {
+                            let _ = session.eof(channel);
+                            let _ = session.close(channel);
+                            return Ok(());
+                        }
+                        Err(err) => {
+                            send_crlf(session, channel, &format!("error: {err}\n"));
+                            let p = shell.prompt();
+                            send_crlf(session, channel, &p);
+                        }
+                    }
+                }
+                0x7f | 0x08 => {
+                    if let Some(buf) = self.line_buffers.get_mut(&channel)
+                        && buf.pop().is_some()
+                    {
+                        let _ = session.data(channel, CryptoVec::from(&b"\x08 \x08"[..]));
+                    }
+                }
+                0x03 => {
+                    if let Some(buf) = self.line_buffers.get_mut(&channel) {
+                        buf.clear();
+                    }
+                    let p = self
+                        .shells
+                        .get(&channel)
+                        .map(ShellState::prompt)
+                        .unwrap_or_else(|| "bramble> ".into());
+                    send_crlf(session, channel, &format!("^C\n{p}"));
+                }
+                0x04 => {
+                    if self
+                        .line_buffers
+                        .get(&channel)
+                        .is_some_and(String::is_empty)
+                    {
+                        let _ = session.eof(channel);
+                        let _ = session.close(channel);
+                        return Ok(());
+                    }
+                }
+                b if (0x20..=0x7e).contains(&b) => {
+                    if let Some(buf) = self.line_buffers.get_mut(&channel) {
+                        buf.push(b as char);
+                        let _ = session.data(channel, CryptoVec::from(&[b][..]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Start the embedded SSH server on `0.0.0.0:<port>`.
+pub async fn run_ssh_server(
+    port: u16,
+    host_key_dir: PathBuf,
+    store: Arc<Mutex<ConfigStore>>,
+    config_path: Option<PathBuf>,
+    services: Option<Arc<ServiceManager>>,
+) -> Result<(), String> {
+    let key = load_or_generate_host_key(&host_key_dir)?;
+    let mut cfg = russh::server::Config::default();
+    cfg.keys.push(key);
+    cfg.inactivity_timeout = Some(std::time::Duration::from_secs(3600));
+
+    let mut server = BrambleSshServer {
+        store,
+        config_path,
+        services,
+    };
+    server
+        .run_on_address(Arc::new(cfg), ("0.0.0.0", port))
+        .await
+        .map_err(|e| format!("ssh server error: {e}"))
+}
