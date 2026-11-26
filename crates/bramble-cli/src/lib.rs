@@ -152,6 +152,30 @@ impl ShellState {
                         description: "Show Bramble version",
                     },
                     PathOption {
+                        name: "interfaces".into(),
+                        description: "Show live kernel interface state",
+                    },
+                    PathOption {
+                        name: "routes".into(),
+                        description: "Show live kernel routing table",
+                    },
+                    PathOption {
+                        name: "firewall".into(),
+                        description: "Show zone-pair firewall policy matrix",
+                    },
+                    PathOption {
+                        name: "conntrack".into(),
+                        description: "Show active kernel conntrack sessions",
+                    },
+                    PathOption {
+                        name: "dhcp".into(),
+                        description: "Show DHCP server state",
+                    },
+                    PathOption {
+                        name: "ip".into(),
+                        description: "Cisco-style IP operational views",
+                    },
+                    PathOption {
                         name: "configuration".into(),
                         description: "Show running configuration",
                     },
@@ -172,6 +196,20 @@ impl ShellState {
                         },
                     ])
                 }
+                2 if prefix[1] == "dhcp" => format_options(&[PathOption {
+                    name: "leases".into(),
+                    description: "Show active DHCPv4 leases",
+                }]),
+                2 if prefix[1] == "ip" => format_options(&[
+                    PathOption {
+                        name: "address".into(),
+                        description: "Show live kernel interface addresses",
+                    },
+                    PathOption {
+                        name: "route".into(),
+                        description: "Show live kernel routing table",
+                    },
+                ]),
                 _ => "No further options.\n".into(),
             },
             (Mode::Configuration, None) => config_help().to_owned(),
@@ -558,6 +596,16 @@ impl Completer for BrambleHelper {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+            (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => {
+                match parts[1].as_str() {
+                    "dhcp" => vec!["leases".into()],
+                    "ip" => vec!["address".into(), "route".into()],
+                    "configuration" | "config" | "conf" => {
+                        vec!["commands".into(), "json".into()]
+                    }
+                    _ => Vec::new(),
+                }
+            }
             (Mode::Configuration, None) => [
                 "set",
                 "delete",
