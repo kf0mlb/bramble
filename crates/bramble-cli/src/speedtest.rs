@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_WAN_DOWN_BYTES: usize = 25 * 1_000_000;
 const DEFAULT_WAN_UP_BYTES: usize = 10 * 1_000_000;
-const MAX_WAN_MB: usize = 100;
+const MAX_WAN_MB: usize = 95;
 const DEFAULT_TCP_PORT: u16 = 5201;
 const DEFAULT_TCP_SECS: u64 = 5;
 
