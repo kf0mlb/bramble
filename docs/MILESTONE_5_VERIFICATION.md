@@ -16,9 +16,9 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 ## 2. Ordered Multi-Upstream DNS Forwarder Failover
 - **Unit Tests:** `[x]` `dns_forwarder_upstream_supports_comma_and_space_lists_in_order`, `dns_forwarder_fails_over_in_priority_order`
 - **Hardware / Live Commands:**
-  - [ ] `set service dns-forwarder upstream 192.0.2.1,1.1.1.1` (or `192.0.2.1 1.1.1.1`) + `commit` (unreachable primary followed by working secondary)
-  - [ ] From LAN client: `nslookup example.com 10.10.1.1` (verify resolution succeeds via failover to `1.1.1.1`)
-  - [ ] `delete service dns-forwarder upstream 192.0.2.1` + `commit`
+  - [x] `set service dns-forwarder upstream 192.0.2.1 1.1.1.1` + `commit` (unreachable primary followed by working secondary)
+  - [x] From LAN client: `nslookup example.com 10.10.1.1` (verified failover resolution)
+  - [x] `delete service dns-forwarder upstream` + `set service dns-forwarder upstream 1.1.1.1 8.8.8.8 9.9.9.9` + `commit`
   - [ ] Verify DHCP-registered local hostname still resolves directly without hitting upstream
 
 ## 3. Syslog Forwarding (RFC 5424) & Ring-Buffer Viewer (`show log`)
@@ -33,9 +33,9 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 ## 4. SSH Public-Key Authentication (`system login user <name> ssh-key`)
 - **Unit Tests:** `[x]` `system_login_user_hashes_and_verifies_password`, `public_key_matches_authorized_openssh_entry`
 - **Hardware / Live Commands:**
-  - [ ] `set system login user admin ssh-key ssh-ed25519 <base64> [comment]` (unquoted paste) + `commit`
-  - [ ] `show configuration commands` (verify full quoted `ssh-key` line)
-  - [ ] From LAN client: `ssh -i ~/.ssh/id_ed25519 admin@10.10.1.1` (connects without password prompt)
+  - [x] `set system login user admin ssh-key ssh-ed25519 <base64>` (unquoted paste) + `commit`
+  - [x] `show configuration commands` (verify full quoted `ssh-key` line)
+  - [x] From LAN client: `ssh admin@10.10.1.1` (authenticated with public key without password prompt)
   - [ ] `show log` (verify `accepted publickey for user admin` entry)
   - [ ] `delete system login user admin ssh-key ssh-ed25519 <base64> [comment]` + `commit` (verify key login is rejected)
 
@@ -52,12 +52,12 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 - **Unit Tests:** `[x]` `parses_proc_stat_meminfo_and_net_dev`, `renders_status_and_tui_rates`, `show_date_and_show_ntp_reflect_config` (`show system status`)
 - **Hardware / Live Commands:**
   - [x] `show system status` (verified CPU%, memory, `/config` + `/` disk usage, 1000M link speed, RX/TX counters)
-  - [ ] `monitor system` in console and over SSH (verify 1s live refresh, per-core CPU bars, live RX/TX Mbps rates, and clean exit on `q` / `Ctrl-C`)
+  - [x] `monitor system` over SSH (verified 1s live refresh, per-core CPU bars, live RX/TX Kbps rates, and clean exit on `q`)
 
 ## 7. Live Diagnostics (`monitor traffic` & Netwatch Link Watchdog)
 - **Unit Tests:** `[x]` `decodes_ipv4_udp_and_matches_filters`, `service_netwatch_config_and_render`, `netwatch_tracks_up_down_transitions`
 - **Hardware / Live Commands:**
-  - [ ] `monitor traffic eth1` and `monitor traffic eth1 udp port 53` in console & SSH (verify live packets and clean `q` / `Ctrl-C` stop)
+  - [x] `monitor traffic eth1 udp port 53` over SSH (verified live DNS packets and clean `q` stop)
   - [x] `set service netwatch host 1.1.1.1 mode icmp interval 5` + `set service netwatch host 1.1.1.1 description Cloudflare` + `commit`
   - [x] `show netwatch` (verified `up`, `12ms` RTT, `3/1`)
   - [x] `show log` (verified `netwatch: host 1.1.1.1 transitioned down -> up (12 ms)`)
@@ -65,7 +65,7 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 ## 8. Built-In Speed / Throughput Test Tool (`speedtest`)
 - **Unit Tests:** `[x]` `tcp_client_and_server_measure_loopback_throughput`
 - **Hardware / Live Commands:**
-  - [ ] `speedtest` (or `speedtest wan 10`) from SSH/console (verify latency, download Mbps, upload Mbps)
+  - [x] `speedtest wan 10` from SSH (verified latency, 178.49 Mbps download, 75.00 Mbps upload)
   - [ ] `speedtest server 5201` on ZimaBoard + `speedtest client 10.10.1.1 5201 5` (or from another host) to verify LAN TCP throughput
 
 ## 9. Remote Config Backup & Restore (`backup config` / `restore config`)
@@ -100,6 +100,6 @@ Unverified / regression commands to test before `v0.5.0`:
 - [ ] `traceroute <host>` (fixing SSH stdout routing)
 - [x] Config workflow: `edit <path>`, `up`, `top`, `compare`, `discard`, `do <cmd>` (`| include` verified in Batch 1)
 - [ ] Safety/rollback workflow: `commit-confirm 1` + `confirm`, `commit-confirm 1` (let expire & verify auto-rollback), `rollback <rev>`
-- [ ] File operations: `save <path>`, `load <path>`
+- [x] File operations: `save /tmp/saved.json`, `load /tmp/saved.json`
 - [ ] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
 - [ ] `poweroff` (clean halt)

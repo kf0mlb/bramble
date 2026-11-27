@@ -614,6 +614,45 @@ impl Handler for BrambleSshHandler {
                             continue;
                         }
                     }
+                    let is_speedtest = {
+                        let guard = shell.lock().expect("shell lock");
+                        guard.mode == Mode::Operational
+                            && (trimmed == "speedtest" || trimmed.starts_with("speedtest "))
+                    };
+                    if is_speedtest {
+                        let tokens: Vec<String> =
+                            trimmed.split_whitespace().map(str::to_owned).collect();
+                        let ssh_handle = session.handle();
+                        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                        let prompt = shell.lock().expect("shell lock").prompt();
+                        tokio::task::spawn_blocking(move || {
+                            let res = crate::speedtest::run_speedtest_with_progress(
+                                &tokens[1..],
+                                |line| {
+                                    let _ = tx.send(format!("{line}\r\n"));
+                                },
+                            );
+                            match res {
+                                Ok(final_out) => {
+                                    if !final_out.is_empty() {
+                                        let _ = tx.send(final_out.replace('\n', "\r\n"));
+                                    }
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(format!("error: {err}\r\n"));
+                                }
+                            }
+                            let _ = tx.send(prompt);
+                        });
+                        tokio::spawn(async move {
+                            while let Some(msg) = rx.recv().await {
+                                if ssh_handle.data(channel, CryptoVec::from(msg)).await.is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                        continue;
+                    }
                     let res = tokio::task::spawn_blocking(move || {
                         let mut guard = shell.lock().expect("shell lock");
                         let exec_res = guard.execute(&trimmed);

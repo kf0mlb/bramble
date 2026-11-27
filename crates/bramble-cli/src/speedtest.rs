@@ -20,8 +20,18 @@ pub fn format_mbps(bytes: u64, elapsed: Duration) -> f64 {
 }
 
 pub fn run_speedtest(args: &[String]) -> Result<String, String> {
+    run_speedtest_with_progress(args, |line| {
+        println!("{line}");
+        let _ = std::io::stdout().flush();
+    })
+}
+
+pub fn run_speedtest_with_progress<F>(args: &[String], mut on_progress: F) -> Result<String, String>
+where
+    F: FnMut(&str),
+{
     match args.first().map(String::as_str) {
-        None => run_wan_speedtest(DEFAULT_WAN_DOWN_BYTES, DEFAULT_WAN_UP_BYTES),
+        None => run_wan_speedtest(DEFAULT_WAN_DOWN_BYTES, DEFAULT_WAN_UP_BYTES, &mut on_progress),
         Some("wan") => {
             let down_mb = args
                 .get(1)
@@ -30,7 +40,11 @@ pub fn run_speedtest(args: &[String]) -> Result<String, String> {
                 .unwrap_or(25)
                 .clamp(1, 200);
             let up_mb = (down_mb / 2).max(1);
-            run_wan_speedtest(down_mb * 1024 * 1024, up_mb * 1024 * 1024)
+            run_wan_speedtest(
+                down_mb * 1024 * 1024,
+                up_mb * 1024 * 1024,
+                &mut on_progress,
+            )
         }
         Some("server") => {
             let port = args
@@ -38,6 +52,7 @@ pub fn run_speedtest(args: &[String]) -> Result<String, String> {
                 .map(|s| s.parse::<u16>().map_err(|_| format!("invalid port `{s}`")))
                 .transpose()?
                 .unwrap_or(DEFAULT_TCP_PORT);
+            on_progress(&format!("Listening for TCP speedtest on 0.0.0.0:{port}..."));
             run_tcp_server_once(port)
         }
         Some("client") => {
@@ -55,6 +70,9 @@ pub fn run_speedtest(args: &[String]) -> Result<String, String> {
                 .transpose()?
                 .unwrap_or(DEFAULT_TCP_SECS)
                 .clamp(1, 60);
+            on_progress(&format!(
+                "Running TCP speedtest client to {host}:{port} for {secs}s..."
+            ));
             run_tcp_client(host, port, secs)
         }
         Some(raw_mb) if raw_mb.chars().all(|c| c.is_ascii_digit()) => {
@@ -63,7 +81,11 @@ pub fn run_speedtest(args: &[String]) -> Result<String, String> {
                 .map_err(|_| format!("invalid size `{raw_mb}`"))?
                 .clamp(1, 200);
             let up_mb = (down_mb / 2).max(1);
-            run_wan_speedtest(down_mb * 1024 * 1024, up_mb * 1024 * 1024)
+            run_wan_speedtest(
+                down_mb * 1024 * 1024,
+                up_mb * 1024 * 1024,
+                &mut on_progress,
+            )
         }
         Some(_) => Err(
             "usage: speedtest [wan [mb] | server [port] | client <host> [port] [seconds]]".into(),
@@ -71,12 +93,22 @@ pub fn run_speedtest(args: &[String]) -> Result<String, String> {
     }
 }
 
-fn run_wan_speedtest(down_bytes: usize, up_bytes: usize) -> Result<String, String> {
+fn run_wan_speedtest<F>(
+    down_bytes: usize,
+    up_bytes: usize,
+    on_progress: &mut F,
+) -> Result<String, String>
+where
+    F: FnMut(&str),
+{
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
         .timeout_read(Duration::from_secs(30))
         .timeout_write(Duration::from_secs(30))
         .build();
+
+    on_progress("Running WAN speedtest (Cloudflare)...");
+    on_progress("  Probing latency (5 samples)...");
 
     // 1. Latency probes
     let mut rtts_ms = Vec::with_capacity(5);
@@ -93,8 +125,15 @@ fn run_wan_speedtest(down_bytes: usize, up_bytes: usize) -> Result<String, Strin
     let avg_rtt = rtts_ms.iter().sum::<f64>() / rtts_ms.len() as f64;
     let min_rtt = rtts_ms.iter().copied().fold(f64::INFINITY, f64::min);
     let max_rtt = rtts_ms.iter().copied().fold(0.0_f64, f64::max);
+    on_progress(&format!(
+        "  Latency:  avg {avg_rtt:.1} ms (min {min_rtt:.1} ms, max {max_rtt:.1} ms)"
+    ));
 
     // 2. Download test
+    on_progress(&format!(
+        "  Testing download ({:.0} MiB)...",
+        down_bytes as f64 / (1024.0 * 1024.0)
+    ));
     let down_url = format!("https://speed.cloudflare.com/__down?bytes={down_bytes}");
     let t_down = Instant::now();
     let resp = agent
@@ -115,8 +154,17 @@ fn run_wan_speedtest(down_bytes: usize, up_bytes: usize) -> Result<String, Strin
     }
     let down_elapsed = t_down.elapsed();
     let down_mbps = format_mbps(total_down, down_elapsed);
+    on_progress(&format!(
+        "  Download: {down_mbps:.2} Mbps ({:.1} MiB in {:.2}s)",
+        total_down as f64 / (1024.0 * 1024.0),
+        down_elapsed.as_secs_f64()
+    ));
 
     // 3. Upload test
+    on_progress(&format!(
+        "  Testing upload ({:.0} MiB)...",
+        up_bytes as f64 / (1024.0 * 1024.0)
+    ));
     let payload = vec![0x55u8; up_bytes];
     let t_up = Instant::now();
     let up_resp = agent
@@ -128,21 +176,6 @@ fn run_wan_speedtest(down_bytes: usize, up_bytes: usize) -> Result<String, Strin
     let up_mbps = format_mbps(up_bytes as u64, up_elapsed);
 
     let mut out = String::new();
-    writeln!(out, "WAN Speedtest (Cloudflare):").ok();
-    writeln!(
-        out,
-        "  Latency:  avg {:.1} ms (min {:.1} ms, max {:.1} ms)",
-        avg_rtt, min_rtt, max_rtt
-    )
-    .ok();
-    writeln!(
-        out,
-        "  Download: {:.2} Mbps ({:.1} MiB in {:.2}s)",
-        down_mbps,
-        total_down as f64 / (1024.0 * 1024.0),
-        down_elapsed.as_secs_f64()
-    )
-    .ok();
     writeln!(
         out,
         "  Upload:   {:.2} Mbps ({:.1} MiB in {:.2}s)",
