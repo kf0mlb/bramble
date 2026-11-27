@@ -1142,7 +1142,10 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["service", "dns-forwarder"] => vec![
             PathOption::new("listen-address", "Local IP to bind DNS listener"),
             PathOption::new("upstream", "Upstream DNS resolver IP"),
-            PathOption::new("register-dhcp-leases", "true | false"),
+            PathOption::new(
+                "register-dhcp-leases",
+                "Auto-register active DHCP client hostnames in local DNS (true | false)",
+            ),
         ],
         ["service", "dns-forwarder", "listen-address"] => {
             vec![PathOption::new("<ip>", "Local IPv4 address to listen on")]
