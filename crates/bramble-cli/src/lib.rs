@@ -2,6 +2,7 @@
 
 pub mod diag;
 pub mod ssh;
+pub mod sysmon;
 
 use std::fmt::Write;
 use std::io::Write as _;
@@ -248,6 +249,7 @@ impl ShellState {
             "show" | "sh" => self.exec_show_operational(&tokens[1..]).map(Some),
             "ping" => diag::run_ping(&tokens[1..]).map(Some),
             "traceroute" => diag::run_traceroute(&tokens[1..]).map(Some),
+            "monitor" => self.exec_monitor_operational(&tokens[1..]).map(Some),
             "update" => self.exec_update_operational(&tokens[1..]).map(Some),
             "reboot" => exec_power(true).map(Some),
             "poweroff" => exec_power(false).map(Some),
@@ -286,6 +288,24 @@ impl ShellState {
             .ok();
         }
         out
+    }
+
+    fn exec_monitor_operational(&self, args: &[String]) -> Result<String, String> {
+        match args.first().map(String::as_str) {
+            Some("system") if args.len() == 1 => {
+                let hostname = self
+                    .store
+                    .lock()
+                    .expect("config store lock")
+                    .running()
+                    .system
+                    .host_name
+                    .clone();
+                sysmon::run_console_monitor(&hostname)?;
+                Ok(String::new())
+            }
+            _ => Err("usage: monitor system".into()),
+        }
     }
 
     fn exec_update_operational(&self, args: &[String]) -> Result<String, String> {
@@ -328,6 +348,17 @@ impl ShellState {
             )),
             Some("system") if matches!(args.get(1).map(String::as_str), Some("image")) => {
                 Ok(self.show_system_image())
+            }
+            Some("system") if matches!(args.get(1).map(String::as_str), Some("status")) => {
+                let hostname = self
+                    .store
+                    .lock()
+                    .expect("config store lock")
+                    .running()
+                    .system
+                    .host_name
+                    .clone();
+                Ok(sysmon::show_system_status(&hostname))
             }
             Some("configuration") | Some("config") | Some("conf") => {
                 let guard = self.store.lock().expect("config store lock");
@@ -413,7 +444,7 @@ impl ShellState {
                 Ok(out)
             }
             _ => Err(
-                "usage: show <version | date | ntp | log [n] | system image | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
+                "usage: show <version | date | ntp | log [n] | system <status|image> | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
                     .into(),
             ),
         }
@@ -697,6 +728,7 @@ impl Completer for BrambleHelper {
             (Mode::Operational, None) => [
                 "configure",
                 "show",
+                "monitor",
                 "update",
                 "ping",
                 "traceroute",
@@ -708,6 +740,7 @@ impl Completer for BrambleHelper {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+            (Mode::Operational, Some("monitor")) if parts.len() == 1 => vec!["system".into()],
             (Mode::Operational, Some("update")) if parts.len() == 1 => vec!["system".into()],
             (Mode::Operational, Some("update")) if parts.len() == 2 && parts[1] == "system" => {
                 vec!["image".into()]
@@ -731,7 +764,7 @@ impl Completer for BrambleHelper {
             .collect(),
             (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => {
                 match parts[1].as_str() {
-                    "system" => vec!["image".into()],
+                    "system" => vec!["status".into(), "image".into()],
                     "dhcp" => vec!["leases".into()],
                     "ip" => vec!["address".into(), "route".into()],
                     "configuration" | "config" | "conf" => {
@@ -1133,7 +1166,7 @@ fn show_log(svc: Option<&ServiceManager>, tz_name: Option<&str>, limit: Option<u
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -1272,6 +1305,9 @@ mod tests {
 
         let img = shell.execute("show system image").unwrap().unwrap();
         assert!(img.contains("Active slot:"));
+        let st = shell.execute("show system status").unwrap().unwrap();
+        assert!(st.contains("Host:"));
+        assert!(st.contains("CPU:"));
         assert!(shell.execute("update system image").is_err());
     }
 }

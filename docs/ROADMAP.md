@@ -47,7 +47,7 @@
 - [x] SSH public-key authentication (`system login user <name> authentication public-keys`)
 - [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm <minutes>`)
 - [x] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
-- [ ] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)
+- [x] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)
 - [ ] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
 - [ ] Built-in speed / throughput test tool for CLI & SSH benchmarking
 - [ ] Remote config backup/restore over HTTPS / WebDAV (with optional passphrase encryption)

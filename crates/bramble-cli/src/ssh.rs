@@ -54,6 +54,7 @@ impl Server for BrambleSshServer {
             histories: HashMap::new(),
             history_idx: HashMap::new(),
             esc_state: HashMap::new(),
+            monitor_tasks: HashMap::new(),
         }
     }
 }
@@ -68,6 +69,7 @@ struct BrambleSshHandler {
     histories: HashMap<ChannelId, Vec<String>>,
     history_idx: HashMap<ChannelId, Option<usize>>,
     esc_state: HashMap<ChannelId, u8>,
+    monitor_tasks: HashMap<ChannelId, tokio::task::JoinHandle<()>>,
 }
 
 fn send_crlf(session: &mut Session, channel: ChannelId, text: &str) {
@@ -88,6 +90,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         (Mode::Operational, None) => [
             "configure",
             "show",
+            "monitor",
             "update",
             "ping",
             "traceroute",
@@ -99,6 +102,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .into_iter()
         .map(str::to_owned)
         .collect(),
+        (Mode::Operational, Some("monitor")) if parts.len() == 1 => vec!["system".into()],
         (Mode::Operational, Some("update")) if parts.len() == 1 => vec!["system".into()],
         (Mode::Operational, Some("update")) if parts.len() == 2 && parts[1] == "system" => {
             vec!["image".into()]
@@ -121,7 +125,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .map(str::to_owned)
         .collect(),
         (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => match parts[1].as_str() {
-            "system" => vec!["image".into()],
+            "system" => vec!["status".into(), "image".into()],
             "dhcp" => vec!["leases".into()],
             "ip" => vec!["address".into(), "route".into()],
             "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],
@@ -334,6 +338,20 @@ impl Handler for BrambleSshHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         for &byte in data {
+            if self.monitor_tasks.contains_key(&channel) {
+                if matches!(byte, b'q' | b'Q' | 0x03) {
+                    if let Some(handle) = self.monitor_tasks.remove(&channel) {
+                        handle.abort();
+                    }
+                    let p = self
+                        .shells
+                        .get(&channel)
+                        .map(|s| s.lock().expect("shell lock").prompt())
+                        .unwrap_or_else(|| "bramble> ".into());
+                    send_crlf(session, channel, &format!("\x1b[?25h\n{p}"));
+                }
+                continue;
+            }
             // Handle ANSI escape sequences (Up/Down/Left/Right arrows: ESC [ A/B/C/D)
             let esc = self.esc_state.get(&channel).copied().unwrap_or(0);
             if esc == 1 {
@@ -395,6 +413,49 @@ impl Handler for BrambleSshHandler {
                     let Some(shell) = self.shells.get(&channel).cloned() else {
                         continue;
                     };
+                    let is_monitor_system = {
+                        let guard = shell.lock().expect("shell lock");
+                        guard.mode == Mode::Operational && trimmed == "monitor system"
+                    };
+                    if is_monitor_system {
+                        let hostname = self
+                            .store
+                            .lock()
+                            .expect("config store lock")
+                            .running()
+                            .system
+                            .host_name
+                            .clone();
+                        let ssh_handle = session.handle();
+                        let task = tokio::spawn(async move {
+                            let _ = ssh_handle
+                                .data(channel, CryptoVec::from("\x1b[?25l"))
+                                .await;
+                            let mut prev = crate::sysmon::collect_snapshot();
+                            let initial = crate::sysmon::render_status_report(
+                                &hostname, &prev, &prev, 1.0, true,
+                            )
+                            .replace('\n', "\r\n");
+                            let _ = ssh_handle.data(channel, CryptoVec::from(initial)).await;
+                            let mut interval =
+                                tokio::time::interval(std::time::Duration::from_secs(1));
+                            interval.tick().await;
+                            loop {
+                                interval.tick().await;
+                                let cur = crate::sysmon::collect_snapshot();
+                                let frame = crate::sysmon::render_status_report(
+                                    &hostname, &prev, &cur, 1.0, true,
+                                )
+                                .replace('\n', "\r\n");
+                                if ssh_handle.data(channel, CryptoVec::from(frame)).await.is_err() {
+                                    break;
+                                }
+                                prev = cur;
+                            }
+                        });
+                        self.monitor_tasks.insert(channel, task);
+                        continue;
+                    }
                     let res = tokio::task::spawn_blocking(move || {
                         let mut guard = shell.lock().expect("shell lock");
                         let exec_res = guard.execute(&trimmed);

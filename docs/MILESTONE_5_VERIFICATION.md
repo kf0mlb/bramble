@@ -48,8 +48,13 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
   - [ ] `reboot` -> `show system image` (verify `Active slot: Slot B (slot_b)` and `BRAMBLE_CFG` preserved)
   - [ ] `show log` (verify `A/B upgrade confirmed (boot-ok) on Slot B`)
 
-## 6. Upcoming Milestone 5 Features (Pending Implementation)
-- [ ] System & interface monitoring (`show system status` / live TUI)
+## 6. System & Interface Monitoring (`show system status` & `monitor system`)
+- **Unit Tests:** `[x]` `parses_proc_stat_meminfo_and_net_dev`, `renders_status_and_tui_rates`, `show_date_and_show_ntp_reflect_config` (`show system status`)
+- **Hardware / Live Commands:**
+  - [ ] `show system status` (verify CPU%, memory, `/config` + `/` disk usage, link speed, RX/TX counters)
+  - [ ] `monitor system` in console and over SSH (verify 1s live refresh, per-core CPU bars, live RX/TX Mbps rates, and clean exit on `q` / `Ctrl-C`)
+
+## 7. Upcoming Milestone 5 Features (Pending Implementation)
 - [ ] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
 - [ ] Built-in speed / throughput test tool
 - [ ] Remote config backup/restore over HTTPS / WebDAV
