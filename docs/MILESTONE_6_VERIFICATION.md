@@ -11,38 +11,38 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
 - [ ] Deletion/cleanup paths (`delete system time-zone`, `delete system syslog host ...`, `delete ... ssh-key`)
 
 ## 1. Firewall Hit Counters (`show firewall statistics`) & Per-Rule Logging (`log enable`)
-- [ ] `set firewall policy from lan to local rule 40 log enable` + `commit`
-- [ ] `show firewall statistics` (verify packet/byte counters increment on matching traffic)
+- [x] `set firewall policy from lan to local rule 40 log enable` + `commit`
+- [x] `show firewall statistics` (verify packet/byte counters increment on matching traffic)
 - [ ] `show log` / syslog (verify kernel/nf_tables log events if `kmsg` or rule counters appear)
 
 ## 2. DNS-Level Blocklists / RPZ Sinkhole
 - **Unit Tests:** `[x]` `dns_blocklist_config_and_render`, `dns_blocklist_parses_hosts_adblock_rpz_and_sinkholes`
 - **Hardware / Live Commands:**
-  - [ ] `set service dns-forwarder block-domain ads.example.com` + `commit`
-  - [ ] `show dns blocklist` (verify domain count)
+  - [x] `set service dns-forwarder block-domain ads.example.com` + `commit`
+  - [x] `show dns blocklist` (verify domain count)
   - [ ] From LAN client: `nslookup ads.example.com 10.10.1.1` (verify `0.0.0.0` sinkhole response & `Blocked queries` increment)
   - [ ] Optional: `set service dns-forwarder blocklist https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` + `commit`
 
 ## 3. External Dynamic Lists (EDLs) as Policy Objects
 - **Unit Tests:** `[x]` `firewall_edl_config_and_render`, `edl_parses_spamhaus_and_host_lists`
 - **Hardware / Live Commands:**
-  - [ ] `set firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt`
-  - [ ] `set firewall policy from wan to local rule 10 action drop` + `set firewall policy from wan to local rule 10 source edl spamhaus` + `commit`
-  - [ ] `show firewall edl` (verify loaded CIDR/IP counts and refresh timestamp)
+  - [x] `set firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt`
+  - [x] `set firewall policy from wan to local rule 10 action drop` + `set firewall policy from wan to local rule 10 source edl spamhaus` + `commit`
+  - [x] `show firewall edl` (verify loaded CIDR/IP counts and refresh timestamp)
 
 ## 4. GeoIP / ASN-Based Policy Objects
 - **Unit Tests:** `[x]` `firewall_geoip_config_and_render`, `geoip_parses_ripe_asn_json`
 - **Hardware / Live Commands:**
-  - [ ] `set firewall geoip block_kp country KP`
-  - [ ] `set firewall policy from wan to local rule 20 action drop` + `set firewall policy from wan to local rule 20 source geoip block_kp` + `commit`
-  - [ ] `show firewall geoip` (verify loaded prefix count and refresh timestamp)
+  - [x] `set firewall geoip block_kp country KP`
+  - [x] `set firewall policy from wan to local rule 20 action drop` + `set firewall policy from wan to local rule 20 source geoip block_kp` + `commit`
+  - [x] `show firewall geoip` (verify loaded prefix count and refresh timestamp)
 
 ## 5. Rate-Limiting, SYN-Flood & WAN Bogon/Martian Protection Presets
 - **Unit Tests:** `[x]` `firewall_presets_and_rate_limit_config_render`
 - **Hardware / Live Commands:**
-  - [ ] `set firewall syn-flood-protection enable` + `commit`
-  - [ ] `set firewall policy from lan to local rule 40 limit 50/sec` + `commit`
-  - [ ] Verify with `show firewall statistics` (and note: keep `wan-bogon-protection` disabled on lab `172.27.255.x` WAN, or test temporarily on a non-RFC1918 WAN)
+  - [x] `set firewall syn-flood-protection enable` + `commit`
+  - [x] `set firewall policy from lan to local rule 40 limit 50/sec` + `commit`
+  - [x] Verify with `show firewall statistics` (and note: keep `wan-bogon-protection` disabled on lab `172.27.255.x` WAN, or test temporarily on a non-RFC1918 WAN)
 
 ## 6. Dynamic DNS (DDNS) Client
 - **Unit Tests:** `[x]` `service_ddns_config_and_render`, `formats_generic_ddns_urls`
