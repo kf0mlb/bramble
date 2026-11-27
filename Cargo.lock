@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "bramble-cli"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bramble-config",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "bramble-config"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "rand_core",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "bramble-dataplane"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "bramble-config",
  "futures",
@@ -218,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "bramble-services"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "base64",
  "bramble-config",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "brambled"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "bramble-cli",
  "bramble-config",
