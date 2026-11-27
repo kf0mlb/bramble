@@ -56,6 +56,6 @@
 - [ ] VRRP active/passive high availability
 - [x] SSH server embedded in `brambled` (`russh`) for remote CLI access
 - [x] Local user accounts & authentication (`system login user`) to protect console and SSH access
-- [ ] In-place A/B OS image upgrades from CLI (`update system image <url|file>`) without reflashing storage
+- [ ] In-place A/B OS image upgrades from CLI (`update system image <url|file>`) without reflashing storage or overwriting `BRAMBLE_CFG`
 - [ ] REST/WebSocket API for a future Web UI or WinBox-style desktop client
 - [ ] Dynamic routing (OSPF / BGP) and IPv6 RA / DHCPv6-PD
