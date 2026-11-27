@@ -58,7 +58,7 @@
 - [x] DNS-level blocklists / RPZ sinkhole in built-in DNS forwarder
 - [x] External Dynamic Lists (EDLs) for periodic IP/CIDR blocklist/allowlist updates into `nf_tables` sets
 - [x] GeoIP / ASN-based `nf_tables` prefix sets
-- [ ] Rate-limiting, port knocking, SYN-flood, and WAN bogon/martian protection presets
+- [x] Rate-limiting, SYN-flood, and WAN bogon/martian protection presets (per-rule `limit`, `syn-flood-protection`, `wan-bogon-protection`)
 - [ ] Dynamic DNS (DDNS) client (Cloudflare, DuckDNS, generic HTTPS)
 - [ ] NetFlow / IPFIX flow export
 

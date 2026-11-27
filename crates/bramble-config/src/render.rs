@@ -129,8 +129,16 @@ pub fn render_curly(config: &Config) -> String {
         || !config.firewall.group.port_group.is_empty()
         || !config.firewall.edl.is_empty()
         || !config.firewall.geoip.is_empty()
+        || config.firewall.syn_flood_protection
+        || config.firewall.wan_bogon_protection
     {
         writeln!(out, "firewall {{").ok();
+        if config.firewall.syn_flood_protection {
+            writeln!(out, "    syn-flood-protection enable").ok();
+        }
+        if config.firewall.wan_bogon_protection {
+            writeln!(out, "    wan-bogon-protection enable").ok();
+        }
         for (zname, zone) in &config.firewall.zones {
             writeln!(out, "    zone {zname} {{").ok();
             if let Some(desc) = &zone.description {
@@ -166,6 +174,9 @@ pub fn render_curly(config: &Config) -> String {
                     }
                     if rule.log {
                         writeln!(out, "            log enable").ok();
+                    }
+                    if let Some(pps) = rule.rate_limit_per_sec {
+                        writeln!(out, "            limit {pps}").ok();
                     }
                     writeln!(out, "        }}").ok();
                 }
@@ -465,8 +476,28 @@ pub fn render_commands(config: &Config) -> String {
                     )
                     .ok();
                 }
+                if rule.log {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} log enable"
+                    )
+                    .ok();
+                }
+                if let Some(pps) = rule.rate_limit_per_sec {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} limit {pps}"
+                    )
+                    .ok();
+                }
             }
         }
+    }
+    if config.firewall.syn_flood_protection {
+        writeln!(out, "set firewall syn-flood-protection enable").ok();
+    }
+    if config.firewall.wan_bogon_protection {
+        writeln!(out, "set firewall wan-bogon-protection enable").ok();
     }
 
     for (name, edl) in &config.firewall.edl {

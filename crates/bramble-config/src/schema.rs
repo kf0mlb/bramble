@@ -293,6 +293,10 @@ pub struct FirewallConfig {
     pub edl: BTreeMap<String, EdlConfig>,
     /// GeoIP / ASN-based prefix sets.
     pub geoip: BTreeMap<String, GeoIpConfig>,
+    /// Drop excessive new TCP SYN packets on input/forward chains.
+    pub syn_flood_protection: bool,
+    /// Drop bogon/martian source IPs arriving on WAN zone interfaces.
+    pub wan_bogon_protection: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,6 +419,9 @@ pub struct FirewallRule {
     pub source: RuleEndpoint,
     pub destination: RuleEndpoint,
     pub log: bool,
+    /// Optional packet rate limit (packets/sec) for this rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit_per_sec: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

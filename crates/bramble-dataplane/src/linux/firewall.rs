@@ -133,6 +133,12 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     batch.add(&input_chain, MsgType::Add);
     add_lo_accept(&mut batch, &input_chain, true)?;
     add_conntrack_rules(&mut batch, &input_chain)?;
+    if plan.syn_flood_protection {
+        add_syn_flood_protection(&mut batch, &input_chain);
+    }
+    if plan.wan_bogon_protection {
+        add_wan_bogon_protection(&mut batch, &input_chain, plan)?;
+    }
     {
         let mut edl_jump = Rule::new(&input_chain);
         edl_jump.add_expr(&Verdict::Jump {
@@ -156,6 +162,12 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     forward_chain.set_policy(Policy::Drop);
     batch.add(&forward_chain, MsgType::Add);
     add_conntrack_rules(&mut batch, &forward_chain)?;
+    if plan.syn_flood_protection {
+        add_syn_flood_protection(&mut batch, &forward_chain);
+    }
+    if plan.wan_bogon_protection {
+        add_wan_bogon_protection(&mut batch, &forward_chain, plan)?;
+    }
     {
         let mut edl_jump = Rule::new(&forward_chain);
         edl_jump.add_expr(&Verdict::Jump {
@@ -356,6 +368,67 @@ fn add_conntrack_rules<'a>(batch: &mut Batch, chain: &'a Chain<'a>) -> Result<()
     Ok(())
 }
 
+const IPV4_BOGONS: &[&str] = &[
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.0.0.0/24",
+    "192.0.2.0/24",
+    "192.168.0.0/16",
+    "198.18.0.0/15",
+    "198.51.100.0/24",
+    "203.0.113.0/24",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+];
+
+fn add_syn_flood_protection<'a>(batch: &mut Batch, chain: &'a Chain<'a>) {
+    let mut r = Rule::new(chain);
+    r.add_expr(&nft_expr!(meta l4proto));
+    r.add_expr(&Cmp::new(CmpOp::Eq, &[libc::IPPROTO_TCP as u8][..]));
+    r.add_expr(&nft_expr!(payload tcp flags));
+    r.add_expr(&Bitwise::new(&[0x02u8][..], &[0x00u8][..]));
+    r.add_expr(&Cmp::new(CmpOp::Neq, &[0x00u8][..]));
+    r.add_expr(&NftLimit {
+        rate: 25,
+        unit: 1,
+        burst: 50,
+        invert: true,
+    });
+    r.add_expr(&Counter);
+    r.add_expr(&Verdict::Drop);
+    batch.add(&r, MsgType::Add);
+}
+
+fn add_wan_bogon_protection<'a>(
+    batch: &mut Batch,
+    chain: &'a Chain<'a>,
+    plan: &FirewallPlan,
+) -> Result<(), DataplaneError> {
+    let wan_ifaces: Vec<&str> = plan
+        .iface_to_zone
+        .iter()
+        .filter(|(_, z)| z.eq_ignore_ascii_case("wan"))
+        .map(|(iface, _)| iface.as_str())
+        .collect();
+    for ifname in wan_ifaces {
+        let padded = pad_ifname(ifname)?;
+        for cidr in IPV4_BOGONS {
+            let mut r = Rule::new(chain);
+            r.add_expr(&nft_expr!(meta iifname));
+            r.add_expr(&Cmp::new(CmpOp::Eq, padded.as_slice()));
+            add_cidr_match(&mut r, cidr, true)?;
+            r.add_expr(&Counter);
+            r.add_expr(&Verdict::Drop);
+            batch.add(&r, MsgType::Add);
+        }
+    }
+    Ok(())
+}
+
 struct NftLog {
     prefix: CString,
 }
@@ -369,6 +442,48 @@ impl Expression for NftLog {
                 expr,
                 nftnl_sys::NFTNL_EXPR_LOG_PREFIX as u16,
                 self.prefix.as_ptr(),
+            );
+            std::ptr::NonNull::new_unchecked(expr)
+        }
+    }
+}
+
+struct NftLimit {
+    rate: u64,
+    unit: u64,
+    burst: u32,
+    invert: bool,
+}
+
+impl Expression for NftLimit {
+    fn to_expr(&self, _rule: &Rule) -> std::ptr::NonNull<nftnl_sys::nftnl_expr> {
+        unsafe {
+            let expr = nftnl_sys::nftnl_expr_alloc(c"limit".as_ptr());
+            assert!(!expr.is_null(), "failed to allocate nftnl limit expr");
+            nftnl_sys::nftnl_expr_set_u64(
+                expr,
+                nftnl_sys::NFTNL_EXPR_LIMIT_RATE as u16,
+                self.rate,
+            );
+            nftnl_sys::nftnl_expr_set_u64(
+                expr,
+                nftnl_sys::NFTNL_EXPR_LIMIT_UNIT as u16,
+                self.unit,
+            );
+            nftnl_sys::nftnl_expr_set_u32(
+                expr,
+                nftnl_sys::NFTNL_EXPR_LIMIT_BURST as u16,
+                self.burst,
+            );
+            nftnl_sys::nftnl_expr_set_u32(
+                expr,
+                nftnl_sys::NFTNL_EXPR_LIMIT_TYPE as u16,
+                0, // NFT_LIMIT_PKTS
+            );
+            nftnl_sys::nftnl_expr_set_u32(
+                expr,
+                nftnl_sys::NFTNL_EXPR_LIMIT_FLAGS as u16,
+                u32::from(self.invert), // NFT_LIMIT_F_INV = 1
             );
             std::ptr::NonNull::new_unchecked(expr)
         }
@@ -399,6 +514,14 @@ fn build_rule_exprs(
         })?;
         rule.add_expr(&nft_expr!(payload tcp dport));
         rule.add_expr(&Cmp::new(CmpOp::Eq, &port.to_be_bytes()[..]));
+    }
+    if let Some(pps) = cfg.rate_limit_per_sec {
+        rule.add_expr(&NftLimit {
+            rate: u64::from(pps),
+            unit: 1,
+            burst: pps.saturating_mul(2).max(5),
+            invert: false,
+        });
     }
     rule.add_expr(&Counter);
     if cfg.log {

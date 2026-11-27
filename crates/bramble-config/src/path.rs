@@ -503,6 +503,24 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                         "action" => rule.action = parse_action(need(path, 8, "action")?)?,
                         "protocol" => rule.protocol = Some(need(path, 8, "protocol")?.to_owned()),
                         "log" => rule.log = need(path, 8, "log")? == "enable",
+                        "limit" => {
+                            let raw = need(path, 8, "packets/sec")?;
+                            let trimmed = raw.strip_suffix("/sec").unwrap_or(raw);
+                            let pps: u32 = trimmed.parse().map_err(|_| ConfigError::InvalidValue {
+                                field: "firewall rule limit".into(),
+                                value: raw.into(),
+                                reason: "expected positive integer packets/sec (e.g. 50 or 50/sec)"
+                                    .into(),
+                            })?;
+                            if pps == 0 {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "firewall rule limit".into(),
+                                    value: raw.into(),
+                                    reason: "must be >= 1".into(),
+                                });
+                            }
+                            rule.rate_limit_per_sec = Some(pps);
+                        }
                         "source" => match need(path, 8, "source property")? {
                             "address" => {
                                 rule.source.address = Some(need(path, 9, "address")?.to_owned())
@@ -662,6 +680,32 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                 }
             }
         }
+        "syn-flood-protection" => {
+            config.firewall.syn_flood_protection = match need(path, 1, "enable|disable")? {
+                "enable" => true,
+                "disable" => false,
+                other => {
+                    return Err(ConfigError::InvalidValue {
+                        field: "firewall syn-flood-protection".into(),
+                        value: other.into(),
+                        reason: "expected enable or disable".into(),
+                    });
+                }
+            };
+        }
+        "wan-bogon-protection" => {
+            config.firewall.wan_bogon_protection = match need(path, 1, "enable|disable")? {
+                "enable" => true,
+                "disable" => false,
+                other => {
+                    return Err(ConfigError::InvalidValue {
+                        field: "firewall wan-bogon-protection".into(),
+                        value: other.into(),
+                        reason: "expected enable or disable".into(),
+                    });
+                }
+            };
+        }
         other => return Err(ConfigError::InvalidPath(format!("firewall {other}"))),
     }
     Ok(())
@@ -711,6 +755,8 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                 }
             }
         }
+        "syn-flood-protection" => config.firewall.syn_flood_protection = false,
+        "wan-bogon-protection" => config.firewall.wan_bogon_protection = false,
         "edl" => {
             if let Some(name) = path.get(1) {
                 config.firewall.edl.remove(name);
@@ -1311,6 +1357,12 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("group", "Reusable address and port groups"),
             PathOption::new("edl", "External Dynamic Lists (IP/CIDR blocklists/allowlists)"),
             PathOption::new("geoip", "GeoIP country & ASN prefix sets"),
+            PathOption::new("syn-flood-protection", "SYN-flood rate-limit protection preset"),
+            PathOption::new("wan-bogon-protection", "Drop bogon/martian source IPs on WAN"),
+        ],
+        ["firewall", "syn-flood-protection" | "wan-bogon-protection"] => vec![
+            PathOption::new("enable", "Enable protection preset"),
+            PathOption::new("disable", "Disable protection preset"),
         ],
         ["firewall", "geoip"] => config
             .firewall
@@ -1445,7 +1497,11 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("source", "Match source address or port"),
             PathOption::new("destination", "Match destination address or port"),
             PathOption::new("log", "enable | disable packet logging"),
+            PathOption::new("limit", "Rate limit in packets/sec (e.g. 50 or 50/sec)"),
         ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "limit"] => {
+            vec![PathOption::new("<pps>", "Packets per second (e.g. 50 or 50/sec)")]
+        }
         ["firewall", "policy", "from", _, "to", _, "rule", _, "action"] => vec![
             PathOption::new("accept", "Allow matching traffic"),
             PathOption::new("drop", "Silently drop matching traffic"),

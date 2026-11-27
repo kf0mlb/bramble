@@ -277,4 +277,32 @@ mod tests {
         assert!(cmds.contains("set firewall geoip block_ru asn AS4134"));
         assert!(cmds.contains("set firewall geoip block_ru action drop"));
     }
+
+    #[test]
+    fn firewall_presets_and_rate_limit_config_render() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("firewall zone wan interface eth0"))
+            .unwrap();
+        store
+            .set(&tok("firewall syn-flood-protection enable"))
+            .unwrap();
+        store
+            .set(&tok("firewall wan-bogon-protection enable"))
+            .unwrap();
+        store
+            .set(&tok(
+                "firewall policy from wan to local rule 10 action accept",
+            ))
+            .unwrap();
+        store
+            .set(&tok("firewall policy from wan to local rule 10 limit 50/sec"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set firewall syn-flood-protection enable"));
+        assert!(cmds.contains("set firewall wan-bogon-protection enable"));
+        assert!(cmds.contains("set firewall policy from wan to local rule 10 limit 50"));
+    }
 }

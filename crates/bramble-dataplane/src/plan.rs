@@ -20,6 +20,10 @@ pub struct FirewallPlan {
     pub snat_rules: Vec<(u32, SourceNatRule)>,
     /// Destination NAT rules (prerouting).
     pub dnat_rules: Vec<(u32, DestNatRule)>,
+    /// Drop excessive new TCP SYN packets on input/forward chains.
+    pub syn_flood_protection: bool,
+    /// Drop bogon/martian source IPs arriving on WAN zone interfaces.
+    pub wan_bogon_protection: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,5 +107,7 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         zone_chains,
         snat_rules,
         dnat_rules,
+        syn_flood_protection: config.firewall.syn_flood_protection,
+        wan_bogon_protection: config.firewall.wan_bogon_protection,
     }
 }

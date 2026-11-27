@@ -35,7 +35,13 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
   - [ ] `set firewall geoip block_kp country KP` + `set firewall geoip block_kp action drop` + `commit`
   - [ ] `show firewall geoip` (verify loaded prefix count and refresh timestamp)
 
-## 5. Upcoming Milestone 6 Features
-- [ ] Rate-limiting, port knocking, SYN-flood, and WAN bogon/martian protection presets
+## 5. Rate-Limiting, SYN-Flood & WAN Bogon/Martian Protection Presets
+- **Unit Tests:** `[x]` `firewall_presets_and_rate_limit_config_render`
+- **Hardware / Live Commands:**
+  - [ ] `set firewall syn-flood-protection enable` + `commit`
+  - [ ] `set firewall policy from lan to local rule 40 limit 50/sec` + `commit`
+  - [ ] Verify with `show firewall statistics` (and note: keep `wan-bogon-protection` disabled on lab `172.27.255.x` WAN, or test temporarily on a non-RFC1918 WAN)
+
+## 6. Upcoming Milestone 6 Features
 - [ ] Dynamic DNS (DDNS) client
 - [ ] NetFlow / IPFIX flow export
