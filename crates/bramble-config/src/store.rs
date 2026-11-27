@@ -4,7 +4,8 @@ use std::path::Path;
 
 use crate::path::{apply_delete, apply_set};
 use crate::render::{
-    render_commands, render_commands_at, render_curly, render_curly_at, render_diff,
+    render_commands, render_commands_at, render_curly, render_curly_at, render_curly_diff_at,
+    render_diff,
 };
 use crate::schema::{Config, ConfigError};
 
@@ -184,7 +185,7 @@ impl ConfigStore {
     }
 
     pub fn show_candidate_curly_at(&self, prefix: &[String]) -> String {
-        render_curly_at(&self.candidate, prefix)
+        render_curly_diff_at(&self.running, &self.candidate, prefix)
     }
 
     pub fn show_running_curly(&self) -> String {

@@ -483,6 +483,55 @@ pub fn render_commands_at(config: &Config, prefix: &[String]) -> String {
     out
 }
 
+/// Render a line-by-line curly-brace diff between `running` and `candidate` at `prefix`.
+/// Uncommitted additions are prefixed with `+`, removals with `-`.
+pub fn render_curly_diff_at(running: &Config, candidate: &Config, prefix: &[String]) -> String {
+    let old_str = render_curly_at(running, prefix);
+    let new_str = render_curly_at(candidate, prefix);
+    if old_str == new_str {
+        return new_str;
+    }
+
+    let old: Vec<&str> = old_str.lines().collect();
+    let new: Vec<&str> = new_str.lines().collect();
+    let (m, n) = (old.len(), new.len());
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if old[i] == new[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    let mut out = String::new();
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if old[i] == new[j] {
+            writeln!(out, "  {}", new[j]).ok();
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            writeln!(out, "- {}", old[i]).ok();
+            i += 1;
+        } else {
+            writeln!(out, "+ {}", new[j]).ok();
+            j += 1;
+        }
+    }
+    while i < m {
+        writeln!(out, "- {}", old[i]).ok();
+        i += 1;
+    }
+    while j < n {
+        writeln!(out, "+ {}", new[j]).ok();
+        j += 1;
+    }
+    out
+}
+
 /// Render the configuration as pretty-printed JSON.
 pub fn render_json(config: &Config) -> Result<String, ConfigError> {
     Ok(serde_json::to_string_pretty(config)?)

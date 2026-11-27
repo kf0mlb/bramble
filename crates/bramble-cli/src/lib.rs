@@ -1051,4 +1051,19 @@ mod tests {
         assert!(dhcp.contains("dhcp-server"));
         assert!(!dhcp.contains("eth0"));
     }
+
+    #[test]
+    fn config_show_marks_uncommitted_additions_and_removals() {
+        let mut shell = ShellState::new_dry_run(ConfigStore::default());
+        shell.execute("configure").unwrap();
+        shell.execute("set system host-name router-v1").unwrap();
+        let diff_view = shell.execute("show system").unwrap().unwrap();
+        assert!(diff_view.contains("+     host-name router-v1"));
+        assert!(diff_view.contains("-     host-name bramble"));
+
+        shell.execute("commit").unwrap();
+        let clean_view = shell.execute("show system").unwrap().unwrap();
+        assert!(!clean_view.contains("+ "));
+        assert!(!clean_view.contains("- "));
+    }
 }
