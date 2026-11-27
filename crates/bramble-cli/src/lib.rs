@@ -192,6 +192,10 @@ impl ShellState {
                         description: "Show Dynamic DNS client status",
                     },
                     PathOption {
+                        name: "netflow".into(),
+                        description: "Show NetFlow/IPFIX exporter status",
+                    },
+                    PathOption {
                         name: "system".into(),
                         description: "Show system status, image, or commit history",
                     },
@@ -587,6 +591,12 @@ impl ShellState {
                 let tz = guard.running().system.time_zone.clone();
                 drop(guard);
                 Ok(show_ddns(self.services.as_deref(), tz.as_deref()))
+            }
+            Some("netflow") => {
+                let guard = self.store.lock().expect("config store lock");
+                let tz = guard.running().system.time_zone.clone();
+                drop(guard);
+                Ok(show_netflow(self.services.as_deref(), tz.as_deref()))
             }
             Some("dns") if matches!(args.get(1).map(String::as_str), Some("blocklist")) => {
                 let guard = self.store.lock().expect("config store lock");
@@ -1115,6 +1125,7 @@ impl Completer for BrambleHelper {
                 "log",
                 "netwatch",
                 "ddns",
+                "netflow",
                 "dns",
                 "system",
                 "interfaces",
@@ -1679,6 +1690,33 @@ fn show_ddns(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> String {
         if let Some(err) = &e.last_error {
             writeln!(out, "  error: {err}").ok();
         }
+    }
+    out
+}
+
+fn show_netflow(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> String {
+    let Some(svc) = svc else {
+        return "NetFlow service manager not active.\n".into();
+    };
+    let s = svc.netflow_status().snapshot();
+    if s.collectors.is_empty() {
+        return "No NetFlow/IPFIX collectors configured.\n".into();
+    }
+    let last = s
+        .last_export_unix
+        .map(|ts| format_timestamp(ts, tz_name))
+        .unwrap_or_else(|| "-".into());
+    let mut out = format!(
+        "NetFlow/IPFIX Exporter\n  Version:        {}\n  Collectors:     {}\n  Interval:       {}s\n  Flows exported: {}\n  Packets sent:   {}\n  Last export:    {}\n",
+        s.version.as_str(),
+        s.collectors.join(", "),
+        s.interval_secs,
+        s.flows_exported,
+        s.packets_sent,
+        last,
+    );
+    if let Some(err) = &s.last_error {
+        writeln!(out, "  Last error:     {err}").ok();
     }
     out
 }

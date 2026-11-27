@@ -1181,6 +1181,54 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 }
             }
         }
+        "netflow" => match need(path, 1, "netflow property")? {
+            "collector" => {
+                let raw = need(path, 2, "collector <ip:port>")?;
+                if raw.parse::<std::net::SocketAddr>().is_err() {
+                    return Err(ConfigError::InvalidValue {
+                        field: "service netflow collector".into(),
+                        value: raw.into(),
+                        reason: "expected <ip>:<port> (e.g. 10.10.1.50:2055)".into(),
+                    });
+                }
+                push_unique(&mut config.service.netflow.collectors, raw);
+            }
+            "version" => {
+                let raw = need(path, 2, "v5|ipfix")?;
+                config.service.netflow.version = match raw {
+                    "v5" => crate::schema::NetflowVersion::V5,
+                    "ipfix" => crate::schema::NetflowVersion::Ipfix,
+                    _ => {
+                        return Err(ConfigError::InvalidValue {
+                            field: "service netflow version".into(),
+                            value: raw.into(),
+                            reason: "expected v5 or ipfix".into(),
+                        });
+                    }
+                };
+            }
+            "interval" => {
+                let raw = need(path, 2, "seconds")?;
+                let secs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                    field: "service netflow interval".into(),
+                    value: raw.into(),
+                    reason: "expected positive integer seconds".into(),
+                })?;
+                if secs < 5 {
+                    return Err(ConfigError::InvalidValue {
+                        field: "service netflow interval".into(),
+                        value: raw.into(),
+                        reason: "must be >= 5 seconds".into(),
+                    });
+                }
+                config.service.netflow.interval_secs = secs;
+            }
+            "engine-id" => {
+                config.service.netflow.engine_id =
+                    parse_u32("netflow engine-id", need(path, 2, "engine-id")?)?;
+            }
+            other => return Err(ConfigError::InvalidPath(format!("netflow {other}"))),
+        },
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -1247,6 +1295,31 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 config.service.ddns.remove(name);
             } else {
                 config.service.ddns.clear();
+            }
+        }
+        "netflow" => {
+            if path.len() == 1 {
+                config.service.netflow = crate::schema::NetflowConfig::default();
+            } else {
+                match path[1].as_str() {
+                    "collector" => {
+                        if let Some(addr) = path.get(2) {
+                            remove_item(&mut config.service.netflow.collectors, addr);
+                        } else {
+                            config.service.netflow.collectors.clear();
+                        }
+                    }
+                    "version" => {
+                        config.service.netflow.version = crate::schema::NetflowVersion::Ipfix;
+                    }
+                    "interval" => {
+                        config.service.netflow.interval_secs = 30;
+                    }
+                    "engine-id" => {
+                        config.service.netflow.engine_id = 1;
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("netflow {other}"))),
+                }
             }
         }
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
@@ -1620,6 +1693,17 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("dns-forwarder", "Built-in DNS forwarder"),
             PathOption::new("netwatch", "Link availability watchdog (ICMP/TCP)"),
             PathOption::new("ddns", "Dynamic DNS client (Cloudflare, DuckDNS, HTTPS)"),
+            PathOption::new("netflow", "NetFlow v5 / IPFIX flow exporter"),
+        ],
+        ["service", "netflow"] => vec![
+            PathOption::new("collector", "Collector <ip:port> (e.g. 10.10.1.50:2055)"),
+            PathOption::new("version", "Flow protocol version (v5 | ipfix)"),
+            PathOption::new("interval", "Export interval in seconds (default 30)"),
+            PathOption::new("engine-id", "Observation domain / engine ID (default 1)"),
+        ],
+        ["service", "netflow", "version"] => vec![
+            PathOption::new("ipfix", "IPFIX v10 (RFC 7011, default)"),
+            PathOption::new("v5", "NetFlow v5"),
         ],
         ["service", "ddns"] => config
             .service

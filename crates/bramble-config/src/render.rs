@@ -311,6 +311,7 @@ pub fn render_curly(config: &Config) -> String {
         || !config.service.dns_forwarder.upstream.is_empty()
         || !config.service.netwatch.host.is_empty()
         || !config.service.ddns.is_empty()
+        || !config.service.netflow.collectors.is_empty()
     {
         writeln!(out, "service {{").ok();
         if !config.service.dhcp_server.network.is_empty() {
@@ -413,6 +414,23 @@ pub fn render_curly(config: &Config) -> String {
                 }
                 writeln!(out, "            interval {}", ddns.interval_secs).ok();
                 writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        if !config.service.netflow.collectors.is_empty() {
+            writeln!(out, "    netflow {{").ok();
+            for c in &config.service.netflow.collectors {
+                writeln!(out, "        collector {}", quote(c)).ok();
+            }
+            writeln!(
+                out,
+                "        version {}",
+                config.service.netflow.version.as_str()
+            )
+            .ok();
+            writeln!(out, "        interval {}", config.service.netflow.interval_secs).ok();
+            if config.service.netflow.engine_id != 1 {
+                writeln!(out, "        engine-id {}", config.service.netflow.engine_id).ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -800,6 +818,31 @@ pub fn render_commands(config: &Config) -> String {
             ddns.interval_secs
         )
         .ok();
+    }
+    if !config.service.netflow.collectors.is_empty() {
+        for c in &config.service.netflow.collectors {
+            writeln!(out, "set service netflow collector {}", quote(c)).ok();
+        }
+        writeln!(
+            out,
+            "set service netflow version {}",
+            config.service.netflow.version.as_str()
+        )
+        .ok();
+        writeln!(
+            out,
+            "set service netflow interval {}",
+            config.service.netflow.interval_secs
+        )
+        .ok();
+        if config.service.netflow.engine_id != 1 {
+            writeln!(
+                out,
+                "set service netflow engine-id {}",
+                config.service.netflow.engine_id
+            )
+            .ok();
+        }
     }
 
     out

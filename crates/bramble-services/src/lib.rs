@@ -7,6 +7,7 @@ pub mod dns;
 pub mod edl;
 pub mod lease;
 pub mod manager;
+pub mod netflow;
 pub mod netwatch;
 pub mod ntp;
 pub mod syslog;

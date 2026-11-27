@@ -9,8 +9,8 @@ pub use path::{PathOption, complete_path, complete_path_options};
 pub use render::{render_commands, render_curly, render_diff, render_json};
 pub use schema::{
     Config, ConfigError, DdnsConfig, DdnsProvider, EdlConfig, FirewallAction, GeoIpConfig,
-    NetwatchHostConfig, NetwatchMode, SyslogHostConfig, SyslogLevel, SystemConfig,
-    hash_password, verify_password,
+    NetflowConfig, NetflowVersion, NetwatchHostConfig, NetwatchMode, SyslogHostConfig,
+    SyslogLevel, SystemConfig, hash_password, verify_password,
 };
 pub use store::{ConfigStore, Revision};
 
@@ -354,5 +354,21 @@ mod tests {
 
         let curly = render_curly(store.running());
         assert!(curly.contains("token \"********\""));
+    }
+
+    #[test]
+    fn service_netflow_config_and_render() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("service netflow collector 10.10.1.50:2055"))
+            .unwrap();
+        store.set(&tok("service netflow version ipfix")).unwrap();
+        store.set(&tok("service netflow interval 15")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service netflow collector 10.10.1.50:2055"));
+        assert!(cmds.contains("set service netflow version ipfix"));
+        assert!(cmds.contains("set service netflow interval 15"));
     }
 }

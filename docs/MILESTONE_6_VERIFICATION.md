@@ -50,5 +50,8 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
   - [ ] `set service ddns <name> provider <cloudflare|duckdns|generic>` + `hostname` + `token` + `commit`
   - [ ] `show ddns` (verify detected public IP and update timestamp)
 
-## 7. Upcoming Milestone 6 Features
-- [ ] NetFlow / IPFIX flow export
+## 7. NetFlow / IPFIX Flow Export
+- **Unit Tests:** `[x]` `service_netflow_config_and_render`, `parses_conntrack_and_encodes_v5_and_ipfix`
+- **Hardware / Live Commands:**
+  - [ ] `set service netflow collector <lan-host>:2055` + `set service netflow version ipfix` + `commit`
+  - [ ] `show netflow` (verify exported flow and packet counts increment)

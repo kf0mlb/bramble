@@ -13,6 +13,7 @@ use crate::dhcp_client::run_dhcp_client;
 use crate::dns::{DnsBlocklist, run_blocklist_refresher, run_dns_forwarder};
 use crate::edl::{EdlStatus, GeoIpStatus, run_edl_and_geoip_refresher};
 use crate::lease::LeaseTable;
+use crate::netflow::{NetflowStatus, run_netflow_exporter};
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
 use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
@@ -28,6 +29,7 @@ pub struct ServiceManager {
     edl_status: EdlStatus,
     geoip_status: GeoIpStatus,
     ddns_status: DdnsStatus,
+    netflow_status: NetflowStatus,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -47,6 +49,7 @@ impl ServiceManager {
             edl_status: EdlStatus::new(),
             geoip_status: GeoIpStatus::new(),
             ddns_status: DdnsStatus::new(),
+            netflow_status: NetflowStatus::new(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -78,6 +81,10 @@ impl ServiceManager {
 
     pub fn ddns_status(&self) -> &DdnsStatus {
         &self.ddns_status
+    }
+
+    pub fn netflow_status(&self) -> &NetflowStatus {
+        &self.netflow_status
     }
 
     pub fn logger(&self) -> &LogRingBuffer {
@@ -242,6 +249,17 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_ddns_updater(entries, status, logger).await;
+            }));
+        }
+
+        // 9. NetFlow / IPFIX flow export
+        self.netflow_status.configure(&config.service.netflow);
+        if !config.service.netflow.collectors.is_empty() {
+            let nf_cfg = config.service.netflow.clone();
+            let status = self.netflow_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_netflow_exporter(nf_cfg, status, logger).await;
             }));
         }
 

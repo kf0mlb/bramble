@@ -137,6 +137,14 @@ impl Config {
             }
         }
 
+        for addr in &self.service.netflow.collectors {
+            if addr.parse::<std::net::SocketAddr>().is_err() {
+                return Err(ConfigError::Validation(format!(
+                    "service netflow collector `{addr}` must be <ip>:<port>"
+                )));
+            }
+        }
+
         Ok(())
     }
 
@@ -518,6 +526,44 @@ pub struct ServiceConfig {
     pub dns_forwarder: DnsForwarderConfig,
     pub netwatch: NetwatchConfig,
     pub ddns: BTreeMap<String, DdnsConfig>,
+    pub netflow: NetflowConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetflowVersion {
+    V5,
+    #[default]
+    Ipfix,
+}
+
+impl NetflowVersion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V5 => "v5",
+            Self::Ipfix => "ipfix",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetflowConfig {
+    pub collectors: Vec<String>,
+    pub version: NetflowVersion,
+    pub interval_secs: u64,
+    pub engine_id: u32,
+}
+
+impl Default for NetflowConfig {
+    fn default() -> Self {
+        Self {
+            collectors: Vec::new(),
+            version: NetflowVersion::Ipfix,
+            interval_secs: 30,
+            engine_id: 1,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

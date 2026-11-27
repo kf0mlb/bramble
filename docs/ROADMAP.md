@@ -60,7 +60,7 @@
 - [x] GeoIP / ASN-based `nf_tables` prefix sets
 - [x] Rate-limiting, SYN-flood, and WAN bogon/martian protection presets (per-rule `limit`, `syn-flood-protection`, `wan-bogon-protection`)
 - [x] Dynamic DNS (DDNS) client (Cloudflare, DuckDNS, generic HTTPS)
-- [ ] NetFlow / IPFIX flow export
+- [x] NetFlow / IPFIX flow export
 
 ## Milestone 7 (0.7.0) — Performance & Multi-WAN
 - [ ] `nf_tables` hardware flowtable offloading & SQM/CAKE QoS traffic shaping
