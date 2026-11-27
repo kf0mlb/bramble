@@ -7,6 +7,7 @@ pub mod lease;
 pub mod manager;
 pub mod ntp;
 pub mod syslog;
+pub mod upgrade;
 pub mod wireguard;
 
 use bramble_config::Config;
@@ -278,5 +279,59 @@ mod tests {
         // local0 (16) * 8 + err (3) = 131
         assert!(formatted.starts_with("<131>1 "));
         assert!(formatted.contains(" zimabramble dns - - - third"));
+    }
+
+    #[test]
+    fn upgrade_bundle_verifies_sha256_and_renders_grub() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use sha2::{Digest, Sha256};
+
+        let kernel = b"fake-vmlinuz-bytes";
+        let initrd = b"fake-initramfs-bytes";
+        let hex = |data: &[u8]| -> String {
+            Sha256::digest(data)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let manifest = format!(
+            "{{\"version\":\"0.5.0\",\"arch\":\"{}\",\"vmlinuz_sha256\":\"{}\",\"initramfs_sha256\":\"{}\"}}",
+            std::env::consts::ARCH,
+            hex(kernel),
+            hex(initrd)
+        );
+
+        let mut tar_buf = Vec::new();
+        {
+            let enc = GzEncoder::new(&mut tar_buf, Compression::default());
+            let mut ar = tar::Builder::new(enc);
+            for (name, data) in [
+                ("vmlinuz", kernel.as_slice()),
+                ("initramfs.cpio.gz", initrd.as_slice()),
+                ("manifest.json", manifest.as_bytes()),
+            ] {
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_size(data.len() as u64);
+                hdr.set_mode(0o644);
+                hdr.set_cksum();
+                ar.append_data(&mut hdr, name, data).unwrap();
+            }
+            ar.into_inner().unwrap().finish().unwrap();
+        }
+
+        let extracted = upgrade::extract_and_verify_bundle(&tar_buf).unwrap();
+        assert_eq!(extracted.vmlinuz, kernel);
+        assert_eq!(extracted.initramfs, initrd);
+        assert_eq!(extracted.manifest.unwrap().version, "0.5.0");
+
+        let grub_b = upgrade::render_grub_cfg(upgrade::Slot::B);
+        assert!(grub_b.contains("set default=1"));
+        assert!(grub_b.contains("set fallback=0"));
+        assert!(grub_b.contains("bramble_slot=b panic=10"));
+        assert_eq!(
+            upgrade::parse_slot_from_cmdline("console=ttyS0 bramble_slot=b panic=10"),
+            Some(upgrade::Slot::B)
+        );
     }
 }

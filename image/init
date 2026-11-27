@@ -19,7 +19,7 @@ KVER="$(uname -r)"
 if [ -d "/lib/modules/$KVER" ]; then
     for mod in \
         crc32c_generic crc32c-intel \
-        virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4 \
+        virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4 vfat fat nls_cp437 nls_iso8859-1 nls_ascii \
         hid hid_generic usbhid \
         realtek r8169 e1000 virtio_net 8021q \
         nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_chain_nat nft_masq \
@@ -43,6 +43,36 @@ if [ -n "$CFG_DEV" ]; then
     fi
 else
     echo "warning: BRAMBLE_CFG partition not found; using ephemeral /config"
+fi
+
+# Early A/B boot rollback guard: if a previous boot into a pending slot failed
+# before brambled marked boot-ok, revert GRUB default to the previous slot.
+if [ -f /config/.upgrade_boot_tried ] && [ -f /config/upgrade_pending.json ]; then
+    PREV_SLOT="$(sed -n 's/.*"previous_slot"[[:space:]]*:[[:space:]]*"\([ab]\)".*/\1/p' /config/upgrade_pending.json | head -n1)"
+    TARGET_SLOT="$(sed -n 's/.*"target_slot"[[:space:]]*:[[:space:]]*"\([ab]\)".*/\1/p' /config/upgrade_pending.json | head -n1)"
+    CUR_SLOT="$(sed -n 's/.*bramble_slot=\([ab]\).*/\1/p' /proc/cmdline | head -n1)"
+    if [ -n "$PREV_SLOT" ] && [ "$CUR_SLOT" = "$TARGET_SLOT" ]; then
+        echo "A/B upgrade watchdog: previous boot of slot $TARGET_SLOT failed; rolling back to slot $PREV_SLOT..."
+        EFI_DEV="$(blkid -L BRAMBLE_EFI 2>/dev/null || true)"
+        if [ -n "$EFI_DEV" ]; then
+            mkdir -p /boot/efi
+            if mount -t vfat "$EFI_DEV" /boot/efi 2>/dev/null; then
+                if [ "$PREV_SLOT" = "a" ]; then
+                    DEF_IDX=0; FB_IDX=1
+                else
+                    DEF_IDX=1; FB_IDX=0
+                fi
+                sed -i "s/^set default=.*/set default=$DEF_IDX/; s/^set fallback=.*/set fallback=$FB_IDX/" /boot/efi/EFI/BOOT/grub.cfg 2>/dev/null || true
+                umount /boot/efi 2>/dev/null || true
+            fi
+        fi
+        rm -f /config/.upgrade_boot_tried /config/upgrade_pending.json
+        sync
+        reboot -f
+    fi
+elif [ -f /config/upgrade_pending.json ]; then
+    touch /config/.upgrade_boot_tried
+    sync
 fi
 
 echo ""

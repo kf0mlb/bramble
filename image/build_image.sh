@@ -36,7 +36,7 @@ mkdir -p "$ROOTFS"/{bin,sbin,usr/bin,usr/sbin,lib,lib64,etc,proc,sys,dev,run,tmp
 
 cp "$(command -v busybox)" "$ROOTFS/bin/busybox"
 chmod +x "$ROOTFS/bin/busybox"
-for applet in sh mount umount mkdir sleep cat echo ls ip modprobe depmod ping traceroute grep cut; do
+for applet in sh mount umount mkdir sleep cat echo ls ip modprobe depmod ping traceroute grep cut sed reboot sync; do
     ln -sf /bin/busybox "$ROOTFS/bin/$applet"
 done
 
@@ -60,7 +60,7 @@ done
 # Copy only the required kernel modules and their exact dependencies
 if [[ -d "/lib/modules/$KVER/kernel" ]]; then
     REQ_MODS=(
-        virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4
+        virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4 vfat fat nls_cp437 nls_iso8859-1 nls_ascii
         hid hid_generic usbhid
         realtek r8169 e1000 virtio_net 8021q
         crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_chain_nat nft_masq
@@ -98,16 +98,17 @@ GRUB_CFG="$WORK_DIR/grub.cfg"
 cat > "$GRUB_CFG" <<'EOF'
 set timeout=2
 set default=0
+set fallback=1
 
 menuentry "Bramble OS (Slot A)" {
     search --no-floppy --set=root --label BRAMBLE_EFI
-    linux /boot/slot_a/vmlinuz console=ttyS0,115200 console=tty0
+    linux /boot/slot_a/vmlinuz console=ttyS0,115200 console=tty0 bramble_slot=a panic=10
     initrd /boot/slot_a/initramfs.cpio.gz
 }
 
-menuentry "Bramble OS (Slot B - Recovery)" {
+menuentry "Bramble OS (Slot B)" {
     search --no-floppy --set=root --label BRAMBLE_EFI
-    linux /boot/slot_b/vmlinuz console=ttyS0,115200 console=tty0
+    linux /boot/slot_b/vmlinuz console=ttyS0,115200 console=tty0 bramble_slot=b panic=10
     initrd /boot/slot_b/initramfs.cpio.gz
 }
 EOF
@@ -238,6 +239,25 @@ dd if="$EFI_IMG" of="$IMG_PATH" bs=1M seek=1 conv=notrunc status=none
 dd if="$CFG_IMG" of="$IMG_PATH" bs=1M seek=257 conv=notrunc status=none
 cp "$EFI_IMG" "$OUT_DIR/bramble-efi.img"
 
+BUNDLE_DIR="$WORK_DIR/update_bundle"
+mkdir -p "$BUNDLE_DIR"
+cp "$KERNEL" "$BUNDLE_DIR/vmlinuz"
+cp "$INITRAMFS" "$BUNDLE_DIR/initramfs.cpio.gz"
+VMLINUZ_SHA="$(sha256sum "$BUNDLE_DIR/vmlinuz" | awk '{print $1}')"
+INITRAMFS_SHA="$(sha256sum "$BUNDLE_DIR/initramfs.cpio.gz" | awk '{print $1}')"
+BRAMBLE_VER="$(awk -F'"' '/^version = / {print $2; exit}' "$ROOT_DIR/Cargo.toml")"
+cat > "$BUNDLE_DIR/manifest.json" <<EOF
+{
+  "version": "${BRAMBLE_VER:-0.4.0}",
+  "arch": "x86_64",
+  "vmlinuz_sha256": "$VMLINUZ_SHA",
+  "initramfs_sha256": "$INITRAMFS_SHA"
+}
+EOF
+UPDATE_TAR="$OUT_DIR/bramble-update-x86_64.tar.gz"
+tar -C "$BUNDLE_DIR" -czf "$UPDATE_TAR" vmlinuz initramfs.cpio.gz manifest.json
+
 echo "Done!"
 echo "  Full disk image (initial flash): $IMG_PATH"
 echo "  OS-only partition (preserves BRAMBLE_CFG): $OUT_DIR/bramble-efi.img"
+echo "  In-place A/B upgrade bundle: $UPDATE_TAR"

@@ -39,8 +39,16 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
   - [ ] `show log` (verify `accepted publickey for user admin` entry)
   - [ ] `delete system login user admin ssh-key ssh-ed25519 <base64> [comment]` + `commit` (verify key login is rejected)
 
-## 5. Upcoming Milestone 5 Features (Pending Implementation)
-- [ ] In-place A/B OS image upgrades (`update system image <url|file>`) + automatic rollback (`boot-ok`)
+## 5. In-Place A/B OS Image Upgrades (`update system image`) & Boot-OK Rollback
+- **Unit Tests:** `[x]` `upgrade_bundle_verifies_sha256_and_renders_grub`, `show_date_and_show_ntp_reflect_config` (`show system image`)
+- **Hardware / Live Commands:**
+  - [ ] `show system image` (verify `Active slot: Slot A (slot_a)`)
+  - [ ] Build bundle via `./image/build_image.sh` (`target/image/bramble-update-x86_64.tar.gz`) and serve over HTTP on LAN
+  - [ ] `update system image http://<lan-ip>/bramble-update-x86_64.tar.gz` (verify SHA-256 + `Slot B` flash)
+  - [ ] `reboot` -> `show system image` (verify `Active slot: Slot B (slot_b)` and `BRAMBLE_CFG` preserved)
+  - [ ] `show log` (verify `A/B upgrade confirmed (boot-ok) on Slot B`)
+
+## 6. Upcoming Milestone 5 Features (Pending Implementation)
 - [ ] System & interface monitoring (`show system status` / live TUI)
 - [ ] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
 - [ ] Built-in speed / throughput test tool

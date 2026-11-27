@@ -91,6 +91,10 @@ fn main() {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .to_path_buf();
+            if let Some(msg) = bramble_services::upgrade::confirm_boot_ok(&key_dir) {
+                eprintln!("{msg}");
+                mgr.logger().notice("upgrade", msg);
+            }
             let ssh_store = Arc::clone(&store);
             let ssh_cfg_path = Some(args.config_path.clone());
             let ssh_svc = Some(Arc::clone(&mgr));

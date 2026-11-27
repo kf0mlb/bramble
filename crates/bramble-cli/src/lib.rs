@@ -248,12 +248,75 @@ impl ShellState {
             "show" | "sh" => self.exec_show_operational(&tokens[1..]).map(Some),
             "ping" => diag::run_ping(&tokens[1..]).map(Some),
             "traceroute" => diag::run_traceroute(&tokens[1..]).map(Some),
+            "update" => self.exec_update_operational(&tokens[1..]).map(Some),
             "reboot" => exec_power(true).map(Some),
             "poweroff" => exec_power(false).map(Some),
             "help" => Ok(Some(operational_help().into())),
             "exit" | "quit" => Ok(None),
             other => Err(format!("unknown operational command `{other}` (try `help` or `?`)")),
         }
+    }
+
+    fn config_dir(&self) -> PathBuf {
+        self.config_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .to_path_buf()
+    }
+
+    fn show_system_image(&self) -> String {
+        let active = bramble_services::upgrade::current_slot();
+        let pending = bramble_services::upgrade::read_pending_upgrade(&self.config_dir());
+        let mut out = format!(
+            "Active slot:  {} ({})\nVersion:      {} ({})\n",
+            active.label(),
+            active.dir_name(),
+            env!("CARGO_PKG_VERSION"),
+            env!("BRAMBLE_GIT_HASH")
+        );
+        if let Some(p) = pending {
+            writeln!(
+                out,
+                "Pending boot: {} (version {}, awaiting boot-ok)",
+                p.target_slot.label(),
+                p.version.as_deref().unwrap_or("unknown")
+            )
+            .ok();
+        }
+        out
+    }
+
+    fn exec_update_operational(&self, args: &[String]) -> Result<String, String> {
+        if !matches!(
+            (args.first().map(String::as_str), args.get(1).map(String::as_str)),
+            (Some("system"), Some("image"))
+        ) || args.len() != 3
+        {
+            return Err("usage: update system image <url|file>".into());
+        }
+        let source = &args[2];
+        let outcome = bramble_services::upgrade::apply_upgrade_from_source(source, &self.config_dir())
+            .map_err(|e| e.to_string())?;
+        if let Some(svc) = &self.services {
+            svc.logger().notice(
+                "upgrade",
+                format!(
+                    "flashed {} (version {}) from {source}; reboot to activate",
+                    outcome.target_slot.label(),
+                    outcome.version.as_deref().unwrap_or("unknown")
+                ),
+            );
+        }
+        Ok(format!(
+            "Flashed {} ({} bytes kernel, {} bytes initramfs, version {}).\nRun `reboot` to boot into {} (automatic rollback armed).\n",
+            outcome.target_slot.label(),
+            outcome.vmlinuz_bytes,
+            outcome.initramfs_bytes,
+            outcome.version.as_deref().unwrap_or("unknown"),
+            outcome.target_slot.label()
+        ))
     }
 
     fn exec_show_operational(&self, args: &[String]) -> Result<String, String> {
@@ -263,6 +326,9 @@ impl ShellState {
                 env!("CARGO_PKG_VERSION"),
                 env!("BRAMBLE_GIT_HASH")
             )),
+            Some("system") if matches!(args.get(1).map(String::as_str), Some("image")) => {
+                Ok(self.show_system_image())
+            }
             Some("configuration") | Some("config") | Some("conf") => {
                 let guard = self.store.lock().expect("config store lock");
                 match args.get(1).map(String::as_str) {
@@ -347,7 +413,7 @@ impl ShellState {
                 Ok(out)
             }
             _ => Err(
-                "usage: show <version | date | ntp | log [n] | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
+                "usage: show <version | date | ntp | log [n] | system image | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
                     .into(),
             ),
         }
@@ -631,6 +697,7 @@ impl Completer for BrambleHelper {
             (Mode::Operational, None) => [
                 "configure",
                 "show",
+                "update",
                 "ping",
                 "traceroute",
                 "reboot",
@@ -641,11 +708,16 @@ impl Completer for BrambleHelper {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+            (Mode::Operational, Some("update")) if parts.len() == 1 => vec!["system".into()],
+            (Mode::Operational, Some("update")) if parts.len() == 2 && parts[1] == "system" => {
+                vec!["image".into()]
+            }
             (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => [
                 "version",
                 "date",
                 "ntp",
                 "log",
+                "system",
                 "interfaces",
                 "routes",
                 "firewall",
@@ -659,6 +731,7 @@ impl Completer for BrambleHelper {
             .collect(),
             (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => {
                 match parts[1].as_str() {
+                    "system" => vec!["image".into()],
                     "dhcp" => vec!["leases".into()],
                     "ip" => vec!["address".into(), "route".into()],
                     "configuration" | "config" | "conf" => {
@@ -1060,7 +1133,7 @@ fn show_log(svc: Option<&ServiceManager>, tz_name: Option<&str>, limit: Option<u
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -1196,5 +1269,9 @@ mod tests {
 
         let ntp_cfg = shell.execute("show ntp").unwrap().unwrap();
         assert!(ntp_cfg.contains("Configured servers: pool.ntp.org"));
+
+        let img = shell.execute("show system image").unwrap().unwrap();
+        assert!(img.contains("Active slot:"));
+        assert!(shell.execute("update system image").is_err());
     }
 }

@@ -88,6 +88,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         (Mode::Operational, None) => [
             "configure",
             "show",
+            "update",
             "ping",
             "traceroute",
             "reboot",
@@ -98,11 +99,16 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .into_iter()
         .map(str::to_owned)
         .collect(),
+        (Mode::Operational, Some("update")) if parts.len() == 1 => vec!["system".into()],
+        (Mode::Operational, Some("update")) if parts.len() == 2 && parts[1] == "system" => {
+            vec!["image".into()]
+        }
         (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => [
             "version",
             "date",
             "ntp",
             "log",
+            "system",
             "interfaces",
             "routes",
             "firewall",
@@ -115,6 +121,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .map(str::to_owned)
         .collect(),
         (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => match parts[1].as_str() {
+            "system" => vec!["image".into()],
             "dhcp" => vec!["leases".into()],
             "ip" => vec!["address".into(), "route".into()],
             "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],

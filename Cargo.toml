@@ -16,10 +16,14 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 chrono-tz = "0.10"
+flate2 = "1"
 rustyline = "15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
 thiserror = "2"
+ureq = "2"
 
 bramble-config = { path = "crates/bramble-config" }
 bramble-cli = { path = "crates/bramble-cli" }

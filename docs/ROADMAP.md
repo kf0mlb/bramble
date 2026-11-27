@@ -40,8 +40,8 @@
 - [x] End-to-end LAN → WAN routing, NAT, DHCP server, and DNS soak test on ZimaBoard
 
 ## Milestone 5 (0.5.0) — Operations & Upgradeability
-- [ ] In-place A/B OS image upgrades from CLI (`update system image <url|file>`) without reflashing storage or overwriting `BRAMBLE_CFG`
-- [ ] Automatic A/B boot rollback (`boot-ok` watchdog) on failed post-upgrade startup
+- [x] In-place A/B OS image upgrades from CLI (`update system image <url|file>`) without reflashing storage or overwriting `BRAMBLE_CFG`
+- [x] Automatic A/B boot rollback (`boot-ok` watchdog) on failed post-upgrade startup
 - [x] NTP client & timezone configuration (`system ntp`, `system time-zone`)
 - [x] Ordered multi-upstream DNS forwarder failover (try `service dns-forwarder upstream` entries in priority order)
 - [x] SSH public-key authentication (`system login user <name> authentication public-keys`)
