@@ -4,8 +4,7 @@ use std::path::Path;
 
 use crate::path::{apply_delete, apply_set};
 use crate::render::{
-    render_commands, render_commands_at, render_curly, render_curly_at, render_curly_diff_at,
-    render_diff,
+    render_commands, render_commands_at, render_curly, render_curly_diff_at, render_diff,
 };
 use crate::schema::{Config, ConfigError};
 
