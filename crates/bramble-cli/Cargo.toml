@@ -18,6 +18,7 @@ russh = "0.49"
 rustyline.workspace = true
 thiserror.workspace = true
 tokio = { version = "1", features = ["net", "rt", "sync"] }
+ureq.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

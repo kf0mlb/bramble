@@ -49,7 +49,7 @@
 - [x] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
 - [x] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)
 - [x] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
-- [ ] Built-in speed / throughput test tool for CLI & SSH benchmarking
+- [x] Built-in speed / throughput test tool for CLI & SSH benchmarking
 - [ ] Remote config backup/restore over HTTPS / WebDAV (with optional passphrase encryption)
 
 ## Milestone 6 (0.6.0) — Security & Filtering

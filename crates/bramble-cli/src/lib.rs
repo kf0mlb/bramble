@@ -1,6 +1,7 @@
 //! Interactive VyOS-style CLI and command parser for Bramble.
 
 pub mod diag;
+pub mod speedtest;
 pub mod ssh;
 pub mod sysmon;
 pub mod traffic;
@@ -250,6 +251,7 @@ impl ShellState {
             "show" | "sh" => self.exec_show_operational(&tokens[1..]).map(Some),
             "ping" => diag::run_ping(&tokens[1..]).map(Some),
             "traceroute" => diag::run_traceroute(&tokens[1..]).map(Some),
+            "speedtest" => speedtest::run_speedtest(&tokens[1..]).map(Some),
             "monitor" => self.exec_monitor_operational(&tokens[1..]).map(Some),
             "update" => self.exec_update_operational(&tokens[1..]).map(Some),
             "reboot" => exec_power(true).map(Some),
@@ -736,6 +738,7 @@ impl Completer for BrambleHelper {
                 "show",
                 "monitor",
                 "update",
+                "speedtest",
                 "ping",
                 "traceroute",
                 "reboot",
@@ -746,6 +749,9 @@ impl Completer for BrambleHelper {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+            (Mode::Operational, Some("speedtest")) if parts.len() == 1 => {
+                vec!["wan".into(), "server".into(), "client".into()]
+            }
             (Mode::Operational, Some("monitor")) if parts.len() == 1 => {
                 vec!["system".into(), "traffic".into()]
             }
@@ -1209,7 +1215,7 @@ fn show_netwatch(svc: Option<&ServiceManager>) -> String {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {

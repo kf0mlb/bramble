@@ -62,8 +62,13 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
   - [ ] `show netwatch` (verify `up`, RTT ms, `up_count` incrementing)
   - [ ] `show log` (verify `netwatch: host 1.1.1.1 transitioned unknown -> up` entry)
 
-## 8. Upcoming Milestone 5 Features (Pending Implementation)
-- [ ] Built-in speed / throughput test tool
+## 8. Built-In Speed / Throughput Test Tool (`speedtest`)
+- **Unit Tests:** `[x]` `tcp_client_and_server_measure_loopback_throughput`
+- **Hardware / Live Commands:**
+  - [ ] `speedtest` (or `speedtest wan 10`) from SSH/console (verify latency, download Mbps, upload Mbps)
+  - [ ] `speedtest server 5201` on ZimaBoard + `speedtest client 10.10.1.1 5201 5` (or from another host) to verify LAN TCP throughput
+
+## 9. Upcoming Milestone 5 Features (Pending Implementation)
 - [ ] Remote config backup/restore over HTTPS / WebDAV
 - [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm`) — verify/extend existing support
 

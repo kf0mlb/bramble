@@ -92,6 +92,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "show",
             "monitor",
             "update",
+            "speedtest",
             "ping",
             "traceroute",
             "reboot",
@@ -102,6 +103,9 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .into_iter()
         .map(str::to_owned)
         .collect(),
+        (Mode::Operational, Some("speedtest")) if parts.len() == 1 => {
+            vec!["wan".into(), "server".into(), "client".into()]
+        }
         (Mode::Operational, Some("monitor")) if parts.len() == 1 => {
             vec!["system".into(), "traffic".into()]
         }

@@ -1,0 +1,244 @@
+//! Built-in WAN (Cloudflare HTTPS) and LAN/TCP throughput benchmarking (`speedtest`).
+
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::time::{Duration, Instant};
+
+const DEFAULT_WAN_DOWN_BYTES: usize = 25 * 1024 * 1024;
+const DEFAULT_WAN_UP_BYTES: usize = 10 * 1024 * 1024;
+const DEFAULT_TCP_PORT: u16 = 5201;
+const DEFAULT_TCP_SECS: u64 = 5;
+
+pub fn format_mbps(bytes: u64, elapsed: Duration) -> f64 {
+    let secs = elapsed.as_secs_f64();
+    if secs <= 0.0 {
+        0.0
+    } else {
+        (bytes as f64 * 8.0) / (secs * 1_000_000.0)
+    }
+}
+
+pub fn run_speedtest(args: &[String]) -> Result<String, String> {
+    match args.first().map(String::as_str) {
+        None => run_wan_speedtest(DEFAULT_WAN_DOWN_BYTES, DEFAULT_WAN_UP_BYTES),
+        Some("wan") => {
+            let down_mb = args
+                .get(1)
+                .map(|s| s.parse::<usize>().map_err(|_| format!("invalid size `{s}`")))
+                .transpose()?
+                .unwrap_or(25)
+                .clamp(1, 200);
+            let up_mb = (down_mb / 2).max(1);
+            run_wan_speedtest(down_mb * 1024 * 1024, up_mb * 1024 * 1024)
+        }
+        Some("server") => {
+            let port = args
+                .get(1)
+                .map(|s| s.parse::<u16>().map_err(|_| format!("invalid port `{s}`")))
+                .transpose()?
+                .unwrap_or(DEFAULT_TCP_PORT);
+            run_tcp_server_once(port)
+        }
+        Some("client") => {
+            let Some(host) = args.get(1) else {
+                return Err("usage: speedtest client <host> [port] [seconds]".into());
+            };
+            let port = args
+                .get(2)
+                .map(|s| s.parse::<u16>().map_err(|_| format!("invalid port `{s}`")))
+                .transpose()?
+                .unwrap_or(DEFAULT_TCP_PORT);
+            let secs = args
+                .get(3)
+                .map(|s| s.parse::<u64>().map_err(|_| format!("invalid seconds `{s}`")))
+                .transpose()?
+                .unwrap_or(DEFAULT_TCP_SECS)
+                .clamp(1, 60);
+            run_tcp_client(host, port, secs)
+        }
+        Some(raw_mb) if raw_mb.chars().all(|c| c.is_ascii_digit()) => {
+            let down_mb = raw_mb
+                .parse::<usize>()
+                .map_err(|_| format!("invalid size `{raw_mb}`"))?
+                .clamp(1, 200);
+            let up_mb = (down_mb / 2).max(1);
+            run_wan_speedtest(down_mb * 1024 * 1024, up_mb * 1024 * 1024)
+        }
+        Some(_) => Err(
+            "usage: speedtest [wan [mb] | server [port] | client <host> [port] [seconds]]".into(),
+        ),
+    }
+}
+
+fn run_wan_speedtest(down_bytes: usize, up_bytes: usize) -> Result<String, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(30))
+        .timeout_write(Duration::from_secs(30))
+        .build();
+
+    // 1. Latency probes
+    let mut rtts_ms = Vec::with_capacity(5);
+    for _ in 0..5 {
+        let t0 = Instant::now();
+        let resp = agent
+            .get("https://speed.cloudflare.com/__down?bytes=0")
+            .call()
+            .map_err(|e| format!("WAN speedtest latency probe failed: {e}"))?;
+        let mut sink = [0u8; 64];
+        let _ = resp.into_reader().read(&mut sink);
+        rtts_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    let avg_rtt = rtts_ms.iter().sum::<f64>() / rtts_ms.len() as f64;
+    let min_rtt = rtts_ms.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_rtt = rtts_ms.iter().copied().fold(0.0_f64, f64::max);
+
+    // 2. Download test
+    let down_url = format!("https://speed.cloudflare.com/__down?bytes={down_bytes}");
+    let t_down = Instant::now();
+    let resp = agent
+        .get(&down_url)
+        .call()
+        .map_err(|e| format!("WAN speedtest download failed: {e}"))?;
+    let mut reader = resp.into_reader();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total_down: u64 = 0;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("WAN speedtest download read error: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total_down += n as u64;
+    }
+    let down_elapsed = t_down.elapsed();
+    let down_mbps = format_mbps(total_down, down_elapsed);
+
+    // 3. Upload test
+    let payload = vec![0x55u8; up_bytes];
+    let t_up = Instant::now();
+    let up_resp = agent
+        .post("https://speed.cloudflare.com/__up")
+        .send_bytes(&payload)
+        .map_err(|e| format!("WAN speedtest upload failed: {e}"))?;
+    let _ = up_resp.into_string();
+    let up_elapsed = t_up.elapsed();
+    let up_mbps = format_mbps(up_bytes as u64, up_elapsed);
+
+    let mut out = String::new();
+    writeln!(out, "WAN Speedtest (Cloudflare):").ok();
+    writeln!(
+        out,
+        "  Latency:  avg {:.1} ms (min {:.1} ms, max {:.1} ms)",
+        avg_rtt, min_rtt, max_rtt
+    )
+    .ok();
+    writeln!(
+        out,
+        "  Download: {:.2} Mbps ({:.1} MiB in {:.2}s)",
+        down_mbps,
+        total_down as f64 / (1024.0 * 1024.0),
+        down_elapsed.as_secs_f64()
+    )
+    .ok();
+    writeln!(
+        out,
+        "  Upload:   {:.2} Mbps ({:.1} MiB in {:.2}s)",
+        up_mbps,
+        up_bytes as f64 / (1024.0 * 1024.0),
+        up_elapsed.as_secs_f64()
+    )
+    .ok();
+    Ok(out)
+}
+
+/// Listen for a single TCP throughput test connection on `0.0.0.0:<port>`.
+pub fn run_tcp_server_once(port: u16) -> Result<String, String> {
+    let listener = TcpListener::bind(("0.0.0.0", port))
+        .map_err(|e| format!("failed to bind speedtest server on port {port}: {e}"))?;
+    let (mut stream, peer) = listener
+        .accept()
+        .map_err(|e| format!("speedtest accept failed: {e}"))?;
+    let t0 = Instant::now();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = stream
+            .read(&mut buf)
+            .map_err(|e| format!("speedtest server read error: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+    }
+    let elapsed = t0.elapsed();
+    let mbps = format_mbps(total, elapsed);
+    Ok(format!(
+        "TCP speedtest server (peer {peer}): {:.2} Mbps ({:.1} MiB in {:.2}s)\n",
+        mbps,
+        total as f64 / (1024.0 * 1024.0),
+        elapsed.as_secs_f64()
+    ))
+}
+
+/// Blast TCP data to `<host>:<port>` for `secs` seconds and report throughput.
+pub fn run_tcp_client(host: &str, port: u16, secs: u64) -> Result<String, String> {
+    let addr = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve `{host}:{port}`: {e}"))?
+        .next()
+        .ok_or_else(|| format!("no address resolved for `{host}:{port}`"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("failed to connect to `{addr}`: {e}"))?;
+    let _ = stream.set_nodelay(true);
+
+    let payload = [0xAAu8; 64 * 1024];
+    let t0 = Instant::now();
+    let dur = Duration::from_secs(secs);
+    let mut total: u64 = 0;
+    while t0.elapsed() < dur {
+        stream
+            .write_all(&payload)
+            .map_err(|e| format!("speedtest write error: {e}"))?;
+        total += payload.len() as u64;
+    }
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    let elapsed = t0.elapsed();
+    let mbps = format_mbps(total, elapsed);
+    Ok(format!(
+        "TCP speedtest client ({addr}): {:.2} Mbps ({:.1} MiB in {:.2}s)\n",
+        mbps,
+        total as f64 / (1024.0 * 1024.0),
+        elapsed.as_secs_f64()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tcp_client_and_server_measure_loopback_throughput() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv_handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 32 * 1024];
+            let mut total = 0u64;
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+            }
+            total
+        });
+
+        let out = run_tcp_client("127.0.0.1", port, 1).unwrap();
+        let rx_total = srv_handle.join().unwrap();
+        assert!(rx_total > 0);
+        assert!(out.contains("Mbps"));
+    }
+}
