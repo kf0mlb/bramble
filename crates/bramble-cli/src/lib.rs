@@ -629,13 +629,11 @@ impl ShellState {
                     args.get(1).map(String::as_str),
                     Some("edl" | "edls")
                 ) {
-                    let guard = self.store.lock().expect("config store lock");
                     let tz = guard.running().system.time_zone.clone();
                     drop(guard);
                     return Ok(show_firewall_edl(self.services.as_deref(), tz.as_deref()));
                 }
                 if matches!(args.get(1).map(String::as_str), Some("geoip")) {
-                    let guard = self.store.lock().expect("config store lock");
                     let tz = guard.running().system.time_zone.clone();
                     drop(guard);
                     return Ok(show_firewall_geoip(self.services.as_deref(), tz.as_deref()));
