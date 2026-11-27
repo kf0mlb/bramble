@@ -614,6 +614,12 @@ impl ShellState {
                     drop(guard);
                     return Ok(show_firewall_edl(self.services.as_deref(), tz.as_deref()));
                 }
+                if matches!(args.get(1).map(String::as_str), Some("geoip")) {
+                    let guard = self.store.lock().expect("config store lock");
+                    let tz = guard.running().system.time_zone.clone();
+                    drop(guard);
+                    return Ok(show_firewall_geoip(self.services.as_deref(), tz.as_deref()));
+                }
                 if matches!(
                     args.get(1).map(String::as_str),
                     Some("statistics" | "stats")
@@ -1114,7 +1120,7 @@ impl Completer for BrambleHelper {
             (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 2 => {
                 match eff_parts[1].as_str() {
                     "system" => vec!["status".into(), "image".into(), "commit".into()],
-                    "firewall" | "fw" => vec!["statistics".into(), "edl".into()],
+                    "firewall" | "fw" => vec!["statistics".into(), "edl".into(), "geoip".into()],
                     "dns" => vec!["blocklist".into()],
                     "dhcp" => vec!["leases".into()],
                     "ip" => vec!["address".into(), "route".into()],
@@ -1679,6 +1685,42 @@ fn show_firewall_edl(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> Str
             e.direction.as_str(),
             e.ip_count,
             e.cidr_count,
+            refresh
+        )
+        .ok();
+        if let Some(err) = &e.last_error {
+            writeln!(out, "  error: {err}").ok();
+        }
+    }
+    out
+}
+
+fn show_firewall_geoip(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> String {
+    let Some(svc) = svc else {
+        return "GeoIP service manager not active.\n".into();
+    };
+    let list = svc.geoip_status().list();
+    if list.is_empty() {
+        return "No firewall GeoIP/ASN sets configured.\n".into();
+    }
+    let mut out = String::from(
+        "Name             Action   Direction  Prefixes  Targets             Last Refresh\n",
+    );
+    for e in list {
+        let refresh = e
+            .last_refresh_unix
+            .map(|ts| format_timestamp(ts, tz_name))
+            .unwrap_or_else(|| "-".into());
+        let mut targets = e.countries.clone();
+        targets.extend(e.asns.iter().cloned());
+        writeln!(
+            out,
+            "{:<16} {:<8} {:<10} {:<9} {:<19} {}",
+            e.name,
+            e.action,
+            e.direction.as_str(),
+            e.cidr_count,
+            targets.join(","),
             refresh
         )
         .ok();

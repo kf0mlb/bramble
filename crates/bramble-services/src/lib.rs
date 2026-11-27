@@ -409,4 +409,19 @@ mod tests {
         );
         assert_eq!(cidrs, vec!["1.10.16.0/20"]);
     }
+
+    #[test]
+    fn geoip_parses_ripe_asn_json() {
+        let json = r#"{
+            "data": {
+                "prefixes": [
+                    { "prefix": "192.0.2.0/24" },
+                    { "prefix": "2001:db8::/32" },
+                    { "prefix": "198.51.100.0/24" }
+                ]
+            }
+        }"#;
+        let cidrs = edl::parse_ripe_announced_prefixes(json).unwrap();
+        assert_eq!(cidrs, vec!["192.0.2.0/24", "198.51.100.0/24"]);
+    }
 }

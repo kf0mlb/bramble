@@ -592,6 +592,76 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                 }
             }
         }
+        "geoip" => {
+            let name = need(path, 1, "geoip rule name")?.to_owned();
+            let entry = config.firewall.geoip.entry(name).or_default();
+            if let Some(prop) = path.get(2) {
+                match prop.as_str() {
+                    "country" => {
+                        let cc = need(path, 3, "country code")?.to_ascii_uppercase();
+                        if cc.len() != 2 || !cc.chars().all(|c| c.is_ascii_alphabetic()) {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall geoip country".into(),
+                                value: cc,
+                                reason: "expected 2-letter ISO country code (e.g. CN, RU)".into(),
+                            });
+                        }
+                        push_unique(&mut entry.country, &cc);
+                    }
+                    "asn" => {
+                        let raw = need(path, 3, "ASN")?.to_ascii_uppercase();
+                        let digits = raw.strip_prefix("AS").unwrap_or(&raw);
+                        if digits.is_empty() || digits.parse::<u32>().is_err() {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall geoip asn".into(),
+                                value: raw,
+                                reason: "expected ASN number (e.g. AS4134 or 4134)".into(),
+                            });
+                        }
+                        push_unique(&mut entry.asn, &format!("AS{digits}"));
+                    }
+                    "action" => entry.action = parse_action(need(path, 3, "action")?)?,
+                    "direction" => {
+                        let raw = need(path, 3, "inbound|outbound|both")?;
+                        entry.direction = match raw {
+                            "inbound" => crate::schema::EdlDirection::Inbound,
+                            "outbound" => crate::schema::EdlDirection::Outbound,
+                            "both" => crate::schema::EdlDirection::Both,
+                            _ => {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "firewall geoip direction".into(),
+                                    value: raw.into(),
+                                    reason: "expected inbound, outbound, or both".into(),
+                                });
+                            }
+                        };
+                    }
+                    "refresh" => {
+                        let raw = need(path, 3, "hours")?;
+                        let hrs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "firewall geoip refresh".into(),
+                            value: raw.into(),
+                            reason: "expected positive integer hours".into(),
+                        })?;
+                        if hrs == 0 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall geoip refresh".into(),
+                                value: raw.into(),
+                                reason: "must be >= 1".into(),
+                            });
+                        }
+                        entry.refresh_hours = hrs;
+                    }
+                    "description" => {
+                        if path.len() < 4 {
+                            return Err(ConfigError::MissingValue("description".into()));
+                        }
+                        entry.description = Some(path[3..].join(" "));
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("geoip {other}"))),
+                }
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("firewall {other}"))),
     }
     Ok(())
@@ -646,6 +716,13 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                 config.firewall.edl.remove(name);
             } else {
                 config.firewall.edl.clear();
+            }
+        }
+        "geoip" => {
+            if let Some(name) = path.get(1) {
+                config.firewall.geoip.remove(name);
+            } else {
+                config.firewall.geoip.clear();
             }
         }
         other => return Err(ConfigError::InvalidPath(format!("firewall {other}"))),
@@ -1233,6 +1310,31 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("policy", "Zone-to-zone firewall policies and rules"),
             PathOption::new("group", "Reusable address and port groups"),
             PathOption::new("edl", "External Dynamic Lists (IP/CIDR blocklists/allowlists)"),
+            PathOption::new("geoip", "GeoIP country & ASN prefix sets"),
+        ],
+        ["firewall", "geoip"] => config
+            .firewall
+            .geoip
+            .keys()
+            .map(|k| PathOption::new(k, "Configured GeoIP/ASN set"))
+            .collect(),
+        ["firewall", "geoip", _] => vec![
+            PathOption::new("country", "2-letter ISO country code (e.g. CN, RU)"),
+            PathOption::new("asn", "Autonomous System Number (e.g. AS4134)"),
+            PathOption::new("action", "drop | accept | reject"),
+            PathOption::new("direction", "inbound | outbound | both"),
+            PathOption::new("refresh", "Refresh interval in hours (default 168)"),
+            PathOption::new("description", "GeoIP rule description"),
+        ],
+        ["firewall", "geoip", _, "action"] => vec![
+            PathOption::new("drop", "Silently drop matching traffic"),
+            PathOption::new("accept", "Allow matching traffic"),
+            PathOption::new("reject", "Reject matching traffic"),
+        ],
+        ["firewall", "geoip", _, "direction"] => vec![
+            PathOption::new("inbound", "Match source IP (saddr)"),
+            PathOption::new("outbound", "Match destination IP (daddr)"),
+            PathOption::new("both", "Match either source or destination IP"),
         ],
         ["firewall", "edl"] => config
             .firewall

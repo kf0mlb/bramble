@@ -10,7 +10,7 @@ use crate::ServiceError;
 use crate::dhcp::{compile_pools, run_dhcp_server};
 use crate::dhcp_client::run_dhcp_client;
 use crate::dns::{DnsBlocklist, run_blocklist_refresher, run_dns_forwarder};
-use crate::edl::{EdlStatus, run_edl_refresher};
+use crate::edl::{EdlStatus, GeoIpStatus, run_edl_and_geoip_refresher};
 use crate::lease::LeaseTable;
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
@@ -25,6 +25,7 @@ pub struct ServiceManager {
     netwatch_status: NetwatchStatus,
     dns_blocklist: DnsBlocklist,
     edl_status: EdlStatus,
+    geoip_status: GeoIpStatus,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -42,6 +43,7 @@ impl ServiceManager {
             netwatch_status: NetwatchStatus::new(),
             dns_blocklist: DnsBlocklist::new(),
             edl_status: EdlStatus::new(),
+            geoip_status: GeoIpStatus::new(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -65,6 +67,10 @@ impl ServiceManager {
 
     pub fn edl_status(&self) -> &EdlStatus {
         &self.edl_status
+    }
+
+    pub fn geoip_status(&self) -> &GeoIpStatus {
+        &self.geoip_status
     }
 
     pub fn logger(&self) -> &LogRingBuffer {
@@ -207,14 +213,17 @@ impl ServiceManager {
             }));
         }
 
-        // 7. External Dynamic Lists (EDLs) -> nf_tables sets
+        // 7. External Dynamic Lists (EDLs) & GeoIP/ASN -> nf_tables sets
         self.edl_status.configure(&config.firewall.edl);
-        if !config.firewall.edl.is_empty() {
+        self.geoip_status.configure(&config.firewall.geoip);
+        if !config.firewall.edl.is_empty() || !config.firewall.geoip.is_empty() {
             let edls = config.firewall.edl.clone();
-            let status = self.edl_status.clone();
+            let edl_status = self.edl_status.clone();
+            let geoips = config.firewall.geoip.clone();
+            let geoip_status = self.geoip_status.clone();
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
-                run_edl_refresher(edls, status, logger).await;
+                run_edl_and_geoip_refresher(edls, edl_status, geoips, geoip_status, logger).await;
             }));
         }
 

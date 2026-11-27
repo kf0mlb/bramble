@@ -29,8 +29,13 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
   - [ ] `set firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt` + `set firewall edl spamhaus action drop` + `commit`
   - [ ] `show firewall edl` (verify loaded CIDR/IP counts and refresh timestamp)
 
-## 4. Upcoming Milestone 6 Features
-- [ ] GeoIP / ASN-based `nf_tables` prefix sets
+## 4. GeoIP / ASN-Based `nf_tables` Prefix Sets
+- **Unit Tests:** `[x]` `firewall_geoip_config_and_render`, `geoip_parses_ripe_asn_json`
+- **Hardware / Live Commands:**
+  - [ ] `set firewall geoip block_kp country KP` + `set firewall geoip block_kp action drop` + `commit`
+  - [ ] `show firewall geoip` (verify loaded prefix count and refresh timestamp)
+
+## 5. Upcoming Milestone 6 Features
 - [ ] Rate-limiting, port knocking, SYN-flood, and WAN bogon/martian protection presets
 - [ ] Dynamic DNS (DDNS) client
 - [ ] NetFlow / IPFIX flow export

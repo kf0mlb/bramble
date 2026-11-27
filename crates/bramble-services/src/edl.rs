@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bramble_config::{EdlConfig, EdlDirection, FirewallAction};
+use bramble_config::{EdlConfig, EdlDirection, FirewallAction, GeoIpConfig};
 use bramble_dataplane::{EdlDataplaneEntry, apply_edl_sets};
 use tokio::time::sleep;
 
@@ -210,4 +210,232 @@ fn fetch_edl_url(url: &str) -> Result<String, String> {
         .read_to_string(&mut text)
         .map_err(|e| format!("read `{url}`: {e}"))?;
     Ok(text)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeoIpEntryStatus {
+    pub name: String,
+    pub countries: Vec<String>,
+    pub asns: Vec<String>,
+    pub action: FirewallAction,
+    pub direction: EdlDirection,
+    pub cidr_count: usize,
+    pub last_refresh_unix: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GeoIpStatus {
+    inner: Arc<Mutex<BTreeMap<String, GeoIpEntryStatus>>>,
+}
+
+impl GeoIpStatus {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn configure(&self, geoips: &BTreeMap<String, GeoIpConfig>) {
+        let mut guard = self.inner.lock().expect("geoip status lock");
+        guard.retain(|k, _| geoips.contains_key(k));
+        for (name, cfg) in geoips {
+            guard
+                .entry(name.clone())
+                .and_modify(|s| {
+                    s.countries = cfg.country.clone();
+                    s.asns = cfg.asn.clone();
+                    s.action = cfg.action;
+                    s.direction = cfg.direction;
+                })
+                .or_insert_with(|| GeoIpEntryStatus {
+                    name: name.clone(),
+                    countries: cfg.country.clone(),
+                    asns: cfg.asn.clone(),
+                    action: cfg.action,
+                    direction: cfg.direction,
+                    cidr_count: 0,
+                    last_refresh_unix: None,
+                    last_error: None,
+                });
+        }
+    }
+
+    pub fn record_success(&self, name: &str, cidr_count: usize) {
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Some(entry) = self.inner.lock().expect("geoip status lock").get_mut(name) {
+            entry.cidr_count = cidr_count;
+            entry.last_refresh_unix = Some(now_unix);
+            entry.last_error = None;
+        }
+    }
+
+    pub fn record_error(&self, name: &str, err: String) {
+        if let Some(entry) = self.inner.lock().expect("geoip status lock").get_mut(name) {
+            entry.last_error = Some(err);
+        }
+    }
+
+    pub fn list(&self) -> Vec<GeoIpEntryStatus> {
+        self.inner
+            .lock()
+            .expect("geoip status lock")
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+/// Extract IPv4 prefixes from a RIPE Stat `announced-prefixes` JSON response.
+pub fn parse_ripe_announced_prefixes(json_str: &str) -> Result<Vec<String>, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(json_str).map_err(|e| format!("invalid RIPE Stat JSON: {e}"))?;
+    let mut cidrs = Vec::new();
+    if let Some(arr) = val
+        .get("data")
+        .and_then(|d| d.get("prefixes"))
+        .and_then(|p| p.as_array())
+    {
+        for item in arr {
+            if let Some(prefix) = item.get("prefix").and_then(|p| p.as_str())
+                && let Some((ip_str, plen_str)) = prefix.split_once('/')
+                && ip_str.parse::<Ipv4Addr>().is_ok()
+                && plen_str.parse::<u8>().is_ok_and(|p| p <= 32)
+            {
+                cidrs.push(prefix.to_owned());
+            }
+        }
+    }
+    Ok(cidrs)
+}
+
+/// Periodically download and push both EDLs and GeoIP/ASN sets into `nf_tables`.
+pub async fn run_edl_and_geoip_refresher(
+    edls: BTreeMap<String, EdlConfig>,
+    edl_status: EdlStatus,
+    geoips: BTreeMap<String, GeoIpConfig>,
+    geoip_status: GeoIpStatus,
+    logger: LogRingBuffer,
+) {
+    if edls.is_empty() && geoips.is_empty() {
+        let _ = apply_edl_sets(&[]);
+        return;
+    }
+
+    let min_edl = edls.values().map(|e| e.refresh_hours.max(1)).min();
+    let min_geo = geoips.values().map(|g| g.refresh_hours.max(1)).min();
+    let min_refresh_hrs = [min_edl, min_geo]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(24);
+    let retry_secs = [5u64, 15, 30, 60];
+    let mut failures = 0usize;
+
+    loop {
+        let mut compiled = Vec::new();
+        let mut any_err = false;
+
+        for (name, cfg) in &edls {
+            let Some(url) = &cfg.url else {
+                continue;
+            };
+            let url_clone = url.clone();
+            match tokio::task::spawn_blocking(move || fetch_edl_url(&url_clone)).await {
+                Ok(Ok(body)) => {
+                    let (host_ips, cidrs) = parse_edl_text(&body);
+                    let ip_count = host_ips.len();
+                    let cidr_count = cidrs.len();
+                    edl_status.record_success(name, ip_count, cidr_count);
+                    logger.info(
+                        "edl",
+                        format!("loaded EDL `{name}` ({ip_count} IPs, {cidr_count} CIDRs)"),
+                    );
+                    compiled.push(EdlDataplaneEntry {
+                        name: name.clone(),
+                        action: cfg.action,
+                        direction: cfg.direction,
+                        host_ips,
+                        cidrs,
+                    });
+                }
+                Ok(Err(err)) => {
+                    any_err = true;
+                    edl_status.record_error(name, err.clone());
+                    logger.warn("edl", format!("EDL `{name}` fetch failed: {err}"));
+                }
+                Err(_) => any_err = true,
+            }
+        }
+
+        for (name, cfg) in &geoips {
+            let cfg_clone = cfg.clone();
+            match tokio::task::spawn_blocking(move || fetch_geoip_prefixes(&cfg_clone)).await {
+                Ok(Ok((host_ips, cidrs))) => {
+                    let total = host_ips.len() + cidrs.len();
+                    geoip_status.record_success(name, total);
+                    logger.info(
+                        "geoip",
+                        format!("loaded GeoIP/ASN `{name}` ({total} prefixes)"),
+                    );
+                    compiled.push(EdlDataplaneEntry {
+                        name: format!("geo_{name}"),
+                        action: cfg.action,
+                        direction: cfg.direction,
+                        host_ips,
+                        cidrs,
+                    });
+                }
+                Ok(Err(err)) => {
+                    any_err = true;
+                    geoip_status.record_error(name, err.clone());
+                    logger.warn("geoip", format!("GeoIP/ASN `{name}` fetch failed: {err}"));
+                }
+                Err(_) => any_err = true,
+            }
+        }
+
+        if !compiled.is_empty()
+            && let Err(err) = apply_edl_sets(&compiled)
+        {
+            logger.error("edl", format!("failed to apply nf_tables sets: {err}"));
+        }
+
+        if any_err {
+            let delay = retry_secs[failures.min(retry_secs.len() - 1)];
+            failures += 1;
+            sleep(Duration::from_secs(delay)).await;
+        } else {
+            failures = 0;
+            sleep(Duration::from_secs(min_refresh_hrs * 3600)).await;
+        }
+    }
+}
+
+fn fetch_geoip_prefixes(cfg: &GeoIpConfig) -> Result<(Vec<Ipv4Addr>, Vec<String>), String> {
+    let mut host_ips = Vec::new();
+    let mut cidrs = Vec::new();
+
+    for cc in &cfg.country {
+        let lower = cc.to_ascii_lowercase();
+        let url = format!(
+            "https://raw.githubusercontent.com/herrbischoff/country-ip-blocks/master/ipv4/{lower}.cidr"
+        );
+        let body = fetch_edl_url(&url)?;
+        let (ips, nets) = parse_edl_text(&body);
+        host_ips.extend(ips);
+        cidrs.extend(nets);
+    }
+
+    for asn in &cfg.asn {
+        let url = format!(
+            "https://stat.ripe.net/data/announced-prefixes/data.json?resource={asn}"
+        );
+        let body = fetch_edl_url(&url)?;
+        let nets = parse_ripe_announced_prefixes(&body)?;
+        cidrs.extend(nets);
+    }
+
+    Ok((host_ips, cidrs))
 }

@@ -128,6 +128,7 @@ pub fn render_curly(config: &Config) -> String {
         || !config.firewall.group.address_group.is_empty()
         || !config.firewall.group.port_group.is_empty()
         || !config.firewall.edl.is_empty()
+        || !config.firewall.geoip.is_empty()
     {
         writeln!(out, "firewall {{").ok();
         for (zname, zone) in &config.firewall.zones {
@@ -180,6 +181,22 @@ pub fn render_curly(config: &Config) -> String {
             writeln!(out, "        direction {}", edl.direction.as_str()).ok();
             writeln!(out, "        refresh {}", edl.refresh_hours).ok();
             if let Some(desc) = &edl.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        for (name, geo) in &config.firewall.geoip {
+            writeln!(out, "    geoip {name} {{").ok();
+            for cc in &geo.country {
+                writeln!(out, "        country {}", quote(cc)).ok();
+            }
+            for asn in &geo.asn {
+                writeln!(out, "        asn {}", quote(asn)).ok();
+            }
+            writeln!(out, "        action {}", geo.action).ok();
+            writeln!(out, "        direction {}", geo.direction.as_str()).ok();
+            writeln!(out, "        refresh {}", geo.refresh_hours).ok();
+            if let Some(desc) = &geo.description {
                 writeln!(out, "        description {}", quote(desc)).ok();
             }
             writeln!(out, "    }}").ok();
@@ -466,6 +483,25 @@ pub fn render_commands(config: &Config) -> String {
         writeln!(out, "set firewall edl {name} refresh {}", edl.refresh_hours).ok();
         if let Some(desc) = &edl.description {
             writeln!(out, "set firewall edl {name} description {}", quote(desc)).ok();
+        }
+    }
+    for (name, geo) in &config.firewall.geoip {
+        for cc in &geo.country {
+            writeln!(out, "set firewall geoip {name} country {}", quote(cc)).ok();
+        }
+        for asn in &geo.asn {
+            writeln!(out, "set firewall geoip {name} asn {}", quote(asn)).ok();
+        }
+        writeln!(out, "set firewall geoip {name} action {}", geo.action).ok();
+        writeln!(
+            out,
+            "set firewall geoip {name} direction {}",
+            geo.direction.as_str()
+        )
+        .ok();
+        writeln!(out, "set firewall geoip {name} refresh {}", geo.refresh_hours).ok();
+        if let Some(desc) = &geo.description {
+            writeln!(out, "set firewall geoip {name} description {}", quote(desc)).ok();
         }
     }
 

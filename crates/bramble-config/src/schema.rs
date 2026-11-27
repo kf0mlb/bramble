@@ -291,6 +291,33 @@ pub struct FirewallConfig {
     pub policies: BTreeMap<String, BTreeMap<String, PolicyConfig>>,
     /// External Dynamic Lists (EDLs) for periodic IP/CIDR blocklists/allowlists.
     pub edl: BTreeMap<String, EdlConfig>,
+    /// GeoIP / ASN-based prefix sets.
+    pub geoip: BTreeMap<String, GeoIpConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeoIpConfig {
+    pub country: Vec<String>,
+    pub asn: Vec<String>,
+    pub action: FirewallAction,
+    pub direction: EdlDirection,
+    pub refresh_hours: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Default for GeoIpConfig {
+    fn default() -> Self {
+        Self {
+            country: Vec::new(),
+            asn: Vec::new(),
+            action: FirewallAction::Drop,
+            direction: EdlDirection::Inbound,
+            refresh_hours: 168,
+            description: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

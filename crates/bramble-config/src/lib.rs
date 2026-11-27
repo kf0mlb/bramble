@@ -8,8 +8,9 @@ pub mod store;
 pub use path::{PathOption, complete_path, complete_path_options};
 pub use render::{render_commands, render_curly, render_diff, render_json};
 pub use schema::{
-    Config, ConfigError, EdlConfig, EdlDirection, FirewallAction, NetwatchHostConfig,
-    NetwatchMode, SyslogHostConfig, SyslogLevel, SystemConfig, hash_password, verify_password,
+    Config, ConfigError, EdlConfig, EdlDirection, FirewallAction, GeoIpConfig,
+    NetwatchHostConfig, NetwatchMode, SyslogHostConfig, SyslogLevel, SystemConfig,
+    hash_password, verify_password,
 };
 pub use store::{ConfigStore, Revision};
 
@@ -261,5 +262,19 @@ mod tests {
         assert!(cmds.contains("set firewall edl spamhaus action drop"));
         assert!(cmds.contains("set firewall edl spamhaus direction inbound"));
         assert!(cmds.contains("set firewall edl spamhaus refresh 12"));
+    }
+
+    #[test]
+    fn firewall_geoip_config_and_render() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("firewall geoip block_ru country ru")).unwrap();
+        store.set(&tok("firewall geoip block_ru asn 4134")).unwrap();
+        store.set(&tok("firewall geoip block_ru action drop")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set firewall geoip block_ru country RU"));
+        assert!(cmds.contains("set firewall geoip block_ru asn AS4134"));
+        assert!(cmds.contains("set firewall geoip block_ru action drop"));
     }
 }
