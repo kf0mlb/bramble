@@ -7,13 +7,16 @@ use std::fmt::Write;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bramble_config::{
     Config, ConfigStore, PathOption, complete_path_options, render_json, verify_password,
 };
 use bramble_dataplane::{DataplaneError, compile_firewall_plan};
 use bramble_services::ServiceManager;
+use bramble_services::ntp::NtpSnapshot;
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use rustyline::completion::Completer;
 use rustyline::config::CompletionType;
 use rustyline::error::ReadlineError;
@@ -297,6 +300,18 @@ impl ShellState {
                 Ok(out)
             }
             Some("conntrack") | Some("ct") => show_conntrack(),
+            Some("date") | Some("time") => {
+                let guard = self.store.lock().expect("config store lock");
+                Ok(show_date(guard.running().system.time_zone.as_deref()))
+            }
+            Some("ntp") => {
+                let guard = self.store.lock().expect("config store lock");
+                let servers = guard.running().system.ntp.servers.clone();
+                let tz = guard.running().system.time_zone.clone();
+                drop(guard);
+                let snap = self.services.as_ref().map(|s| s.ntp_status().snapshot());
+                Ok(show_ntp(&servers, tz.as_deref(), snap))
+            }
             Some("dhcp") if matches!(args.get(1).map(String::as_str), Some("leases")) => {
                 let Some(svc) = &self.services else {
                     return Ok("DHCP service manager not active.\n".into());
@@ -319,7 +334,7 @@ impl ShellState {
                 Ok(out)
             }
             _ => Err(
-                "usage: show <version | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
+                "usage: show <version | date | ntp | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
                     .into(),
             ),
         }
@@ -615,6 +630,8 @@ impl Completer for BrambleHelper {
             .collect(),
             (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => [
                 "version",
+                "date",
+                "ntp",
                 "interfaces",
                 "routes",
                 "firewall",
@@ -951,8 +968,62 @@ fn exec_power(restart: bool) -> Result<String, String> {
     }
 }
 
+fn format_timestamp(unix_secs: u64, tz_name: Option<&str>) -> String {
+    let Some(utc) = DateTime::<Utc>::from_timestamp(unix_secs as i64, 0) else {
+        return format!("{unix_secs}s");
+    };
+    if let Some(name) = tz_name
+        && let Ok(tz) = name.parse::<Tz>()
+    {
+        return utc.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S %Z").to_string();
+    }
+    utc.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+}
+
+fn show_date(tz_name: Option<&str>) -> String {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let utc_str = format_timestamp(now_secs, None);
+    let local_str = format_timestamp(now_secs, tz_name);
+    let tz_label = tz_name.unwrap_or("UTC (default)");
+    format!("Local time: {local_str}\nUTC time:   {utc_str}\nTime zone:  {tz_label}\n")
+}
+
+fn show_ntp(servers: &[String], tz_name: Option<&str>, snap: Option<NtpSnapshot>) -> String {
+    if servers.is_empty() {
+        return "No NTP servers configured.\n".into();
+    }
+    let mut out = String::new();
+    writeln!(out, "Configured servers: {}", servers.join(", ")).ok();
+    match snap {
+        Some(s) => {
+            if let Some(srv) = &s.synced_server {
+                writeln!(out, "Status:             synchronized").ok();
+                writeln!(out, "Active server:      {srv}").ok();
+                if let Some(ts) = s.last_sync_unix {
+                    writeln!(out, "Last sync:          {}", format_timestamp(ts, tz_name)).ok();
+                }
+                if let Some(off) = s.last_offset_secs {
+                    writeln!(out, "Last offset:        {off:+}s").ok();
+                }
+            } else {
+                writeln!(out, "Status:             not yet synchronized").ok();
+            }
+            if let Some(err) = &s.last_error {
+                writeln!(out, "Last error:         {err}").ok();
+            }
+        }
+        None => {
+            writeln!(out, "Status:             NTP service manager not active").ok();
+        }
+    }
+    out
+}
+
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -1065,5 +1136,28 @@ mod tests {
         let clean_view = shell.execute("show system").unwrap().unwrap();
         assert!(!clean_view.contains("+ "));
         assert!(!clean_view.contains("- "));
+    }
+
+    #[test]
+    fn show_date_and_show_ntp_reflect_config() {
+        let mut shell = ShellState::new_dry_run(ConfigStore::default());
+        let date_default = shell.execute("show date").unwrap().unwrap();
+        assert!(date_default.contains("UTC (default)"));
+
+        let ntp_empty = shell.execute("show ntp").unwrap().unwrap();
+        assert!(ntp_empty.contains("No NTP servers configured."));
+
+        shell.execute("configure").unwrap();
+        shell.execute("set system time-zone America/Chicago").unwrap();
+        shell.execute("set system ntp server pool.ntp.org").unwrap();
+        shell.execute("commit").unwrap();
+        shell.execute("exit").unwrap();
+
+        let date_tz = shell.execute("show date").unwrap().unwrap();
+        assert!(date_tz.contains("Time zone:  America/Chicago"));
+        assert!(date_tz.contains("Local time:"));
+
+        let ntp_cfg = shell.execute("show ntp").unwrap().unwrap();
+        assert!(ntp_cfg.contains("Configured servers: pool.ntp.org"));
     }
 }

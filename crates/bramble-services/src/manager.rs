@@ -11,13 +11,14 @@ use crate::dhcp::{compile_pools, run_dhcp_server};
 use crate::dhcp_client::run_dhcp_client;
 use crate::dns::run_dns_forwarder;
 use crate::lease::LeaseTable;
-use crate::ntp::run_ntp_sync;
+use crate::ntp::{NtpStatus, run_ntp_sync};
 use crate::wireguard::{reconcile_wireguard, validate_wireguard};
 
-/// Owns the background `tokio` runtime, live [`LeaseTable`], and active service tasks.
+/// Owns the background `tokio` runtime, live [`LeaseTable`], [`NtpStatus`], and active service tasks.
 pub struct ServiceManager {
     runtime: Runtime,
     leases: LeaseTable,
+    ntp_status: NtpStatus,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -30,12 +31,17 @@ impl ServiceManager {
         Ok(Self {
             runtime,
             leases: LeaseTable::new(),
+            ntp_status: NtpStatus::new(),
             tasks: Mutex::new(Vec::new()),
         })
     }
 
     pub fn leases(&self) -> &LeaseTable {
         &self.leases
+    }
+
+    pub fn ntp_status(&self) -> &NtpStatus {
+        &self.ntp_status
     }
 
     pub fn runtime(&self) -> &Runtime {
@@ -107,11 +113,15 @@ impl ServiceManager {
             }));
         }
 
-        // 5. SNTP time sync
+        // 5. SNTP time sync & timezone
+        apply_timezone_file(config.system.time_zone.as_deref());
+        self.ntp_status
+            .set_servers(config.system.ntp.servers.clone());
         if !config.system.ntp.servers.is_empty() {
             let servers = config.system.ntp.servers.clone();
+            let status = self.ntp_status.clone();
             tasks.push(self.runtime.spawn(async move {
-                run_ntp_sync(servers).await;
+                run_ntp_sync(servers, status).await;
             }));
         }
 
@@ -130,4 +140,15 @@ fn parse_mac_or_default(mac: Option<&str>) -> [u8; 6] {
         }
     }
     [0x02, 0x42, 0x52, 0x4D, 0x00, 0x01]
+}
+
+/// Best-effort sync of `/etc/TZ` on Linux so BusyBox/musl child processes see the timezone.
+fn apply_timezone_file(tz: Option<&str>) {
+    #[cfg(target_os = "linux")]
+    {
+        let value = tz.unwrap_or("UTC");
+        let _ = std::fs::write("/etc/TZ", format!("{value}\n"));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = tz;
 }

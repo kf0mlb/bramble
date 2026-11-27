@@ -145,6 +145,9 @@ cat > "$CFG_DIR/running.json" <<EOF
         }
       }
     },
+    "ntp": {
+      "servers": ["pool.ntp.org", "time.cloudflare.com"]
+    },
     "ssh": { "port": 22 }
   },
   "interfaces": {

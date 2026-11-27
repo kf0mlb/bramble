@@ -100,7 +100,11 @@ fn set_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
     match need(path, 0, "system option")? {
         "host-name" => config.system.host_name = need(path, 1, "host-name")?.to_owned(),
         "domain-name" => config.system.domain_name = Some(need(path, 1, "domain-name")?.to_owned()),
-        "time-zone" => config.system.time_zone = Some(need(path, 1, "time-zone")?.to_owned()),
+        "time-zone" => {
+            let tz = need(path, 1, "time-zone")?;
+            crate::schema::validate_time_zone(tz)?;
+            config.system.time_zone = Some(tz.to_owned());
+        }
         "login" => {
             if need(path, 1, "login option")? != "user" {
                 return Err(ConfigError::InvalidPath(path[1].clone()));
@@ -838,9 +842,10 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ],
         ["system", "host-name"] => vec![PathOption::new("<hostname>", "Router hostname")],
         ["system", "domain-name"] => vec![PathOption::new("<domain>", "Local DNS domain name")],
-        ["system", "time-zone"] => {
-            vec![PathOption::new("<tz>", "IANA time zone (e.g. America/Chicago)")]
-        }
+        ["system", "time-zone"] => chrono_tz::TZ_VARIANTS
+            .iter()
+            .map(|tz| PathOption::new(tz.name(), "IANA time zone"))
+            .collect(),
         ["system", "ntp"] => vec![PathOption::new("server", "NTP server hostname or IP")],
         ["system", "ntp", "server"] => {
             vec![PathOption::new("<host|ip>", "NTP server hostname or IPv4/IPv6")]

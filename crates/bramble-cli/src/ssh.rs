@@ -100,6 +100,8 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .collect(),
         (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => [
             "version",
+            "date",
+            "ntp",
             "interfaces",
             "routes",
             "firewall",

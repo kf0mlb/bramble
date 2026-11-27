@@ -125,4 +125,18 @@ mod tests {
         assert!(verify_password(hash, "secret-pass"));
         assert!(!verify_password(hash, "wrong-pass"));
     }
+
+    #[test]
+    fn system_time_zone_validates_and_renders_commands() {
+        let mut store = ConfigStore::default();
+        assert!(store.set(&tok("system time-zone Mars/Olympus")).is_err());
+
+        store.set(&tok("system time-zone America/Chicago")).unwrap();
+        store.set(&tok("system ntp server pool.ntp.org")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set system time-zone America/Chicago"));
+        assert!(cmds.contains("set system ntp server pool.ntp.org"));
+    }
 }

@@ -293,6 +293,9 @@ pub fn render_commands(config: &Config) -> String {
     if let Some(d) = &config.system.domain_name {
         writeln!(out, "set system domain-name {}", quote(d)).ok();
     }
+    if let Some(tz) = &config.system.time_zone {
+        writeln!(out, "set system time-zone {}", quote(tz)).ok();
+    }
     for (uname, user) in &config.system.login.user {
         if let Some(hash) = &user.encrypted_password {
             writeln!(

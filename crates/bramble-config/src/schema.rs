@@ -56,6 +56,10 @@ impl Config {
             ));
         }
 
+        if let Some(tz) = &self.system.time_zone {
+            validate_time_zone(tz)?;
+        }
+
         if self.firewall.zones.contains_key("local") {
             return Err(ConfigError::Validation(
                 "`local` is a built-in zone and cannot be explicitly defined".into(),
@@ -385,6 +389,17 @@ pub struct DnsForwarderConfig {
     pub listen_address: Vec<String>,
     pub upstream: Vec<String>,
     pub register_dhcp_leases: bool,
+}
+
+/// Validate an IANA time zone name (e.g. `America/Chicago` or `UTC`).
+pub fn validate_time_zone(value: &str) -> Result<chrono_tz::Tz, ConfigError> {
+    value
+        .parse::<chrono_tz::Tz>()
+        .map_err(|_| ConfigError::InvalidValue {
+            field: "system time-zone".into(),
+            value: value.into(),
+            reason: "expected a valid IANA time zone (e.g. America/Chicago, UTC)".into(),
+        })
 }
 
 /// Validate an interface address string (`dhcp` or `<ip>/<prefix>`).
