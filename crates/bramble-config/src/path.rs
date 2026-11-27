@@ -531,7 +531,72 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                         other => return Err(ConfigError::InvalidPath(format!("rule {other}"))),
                     }
                 }
-                other => return Err(ConfigError::InvalidPath(format!("policy {other}"))),
+        other => return Err(ConfigError::InvalidPath(format!("policy {other}"))),
+            }
+        }
+        "edl" => {
+            let name = need(path, 1, "edl name")?.to_owned();
+            let entry = config.firewall.edl.entry(name).or_default();
+            if let Some(prop) = path.get(2) {
+                match prop.as_str() {
+                    "url" => {
+                        let url = need(path, 3, "edl URL")?;
+                        if !url.starts_with("http://") && !url.starts_with("https://") {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall edl url".into(),
+                                value: url.into(),
+                                reason: "expected http:// or https:// URL".into(),
+                            });
+                        }
+                        entry.url = Some(url.to_owned());
+                    }
+                    "action" => entry.action = parse_action(need(path, 3, "action")?)?,
+                    "direction" => {
+                        let raw = need(path, 3, "inbound|outbound|both")?;
+                        entry.direction = match raw {
+                            "inbound" => crate::schema::EdlDirection::Inbound,
+                            "outbound" => crate::schema::EdlDirection::Outbound,
+                            "both" => crate::schema::EdlDirection::Both,
+                            _ => {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "firewall edl direction".into(),
+                                    value: raw.into(),
+                                    reason: "expected inbound, outbound, or both".into(),
+                                });
+                            }
+                        };
+                    }
+                    "refresh" => {
+                        let raw = need(path, 3, "hours")?;
+                        let hrs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "firewall edl refresh".into(),
+                            value: raw.into(),
+                            reason: "expected positive integer hours".into(),
+                        })?;
+                        if hrs == 0 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall edl refresh".into(),
+                                value: raw.into(),
+                                reason: "must be >= 1".into(),
+                            });
+                        }
+                        entry.refresh_hours = hrs;
+                    }
+                    "description" => {
+                        if path.len() < 4 {
+                            return Err(ConfigError::MissingValue("description".into()));
+                        }
+                        entry.description = Some(path[3..].join(" "));
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("edl {other}"))),
+                }
+            }
+        }
+        "edl" => {
+            if let Some(name) = path.get(1) {
+                config.firewall.edl.remove(name);
+            } else {
+                config.firewall.edl.clear();
             }
         }
         other => return Err(ConfigError::InvalidPath(format!("firewall {other}"))),
@@ -581,6 +646,13 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                 {
                     policy.rules.remove(&rule_num);
                 }
+            }
+        }
+        "edl" => {
+            if let Some(name) = path.get(1) {
+                config.firewall.edl.remove(name);
+            } else {
+                config.firewall.edl.clear();
             }
         }
         other => return Err(ConfigError::InvalidPath(format!("firewall {other}"))),
@@ -1167,6 +1239,30 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("zone", "Security zone definitions and interface bindings"),
             PathOption::new("policy", "Zone-to-zone firewall policies and rules"),
             PathOption::new("group", "Reusable address and port groups"),
+            PathOption::new("edl", "External Dynamic Lists (IP/CIDR blocklists/allowlists)"),
+        ],
+        ["firewall", "edl"] => config
+            .firewall
+            .edl
+            .keys()
+            .map(|k| PathOption::new(k, "Configured EDL"))
+            .collect(),
+        ["firewall", "edl", _] => vec![
+            PathOption::new("url", "HTTP(S) URL of IP/CIDR list"),
+            PathOption::new("action", "drop | accept | reject"),
+            PathOption::new("direction", "inbound | outbound | both"),
+            PathOption::new("refresh", "Refresh interval in hours (default 24)"),
+            PathOption::new("description", "EDL description"),
+        ],
+        ["firewall", "edl", _, "action"] => vec![
+            PathOption::new("drop", "Silently drop matching traffic"),
+            PathOption::new("accept", "Allow matching traffic"),
+            PathOption::new("reject", "Reject matching traffic"),
+        ],
+        ["firewall", "edl", _, "direction"] => vec![
+            PathOption::new("inbound", "Match source IP (saddr)"),
+            PathOption::new("outbound", "Match destination IP (daddr)"),
+            PathOption::new("both", "Match either source or destination IP"),
         ],
         ["firewall", "zone"] => config
             .firewall

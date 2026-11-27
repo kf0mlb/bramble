@@ -44,6 +44,16 @@ pub struct RouteStatus {
     pub interface: Option<String>,
 }
 
+/// Compiled EDL payload pushed to `nf_tables` (`edl_filter` chain + named sets).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdlDataplaneEntry {
+    pub name: String,
+    pub action: bramble_config::FirewallAction,
+    pub direction: bramble_config::EdlDirection,
+    pub host_ips: Vec<std::net::Ipv4Addr>,
+    pub cidrs: Vec<String>,
+}
+
 /// Verify whether the current host supports the Linux dataplane.
 pub const fn is_supported() -> bool {
     cfg!(target_os = "linux")
@@ -129,6 +139,19 @@ pub fn query_firewall_statistics(config: &Config) -> Result<Vec<FirewallRuleStat
     #[cfg(not(target_os = "linux"))]
     {
         Ok(correlate_firewall_stats(config, &[]))
+    }
+}
+
+/// Atomically update `nf_tables` EDL sets and `edl_filter` rules.
+pub fn apply_edl_sets(entries: &[EdlDataplaneEntry]) -> Result<(), DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::firewall::apply_edl_sets(entries)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = entries;
+        Ok(())
     }
 }
 

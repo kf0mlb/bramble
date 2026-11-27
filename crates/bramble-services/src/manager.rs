@@ -10,6 +10,7 @@ use crate::ServiceError;
 use crate::dhcp::{compile_pools, run_dhcp_server};
 use crate::dhcp_client::run_dhcp_client;
 use crate::dns::{DnsBlocklist, run_blocklist_refresher, run_dns_forwarder};
+use crate::edl::{EdlStatus, run_edl_refresher};
 use crate::lease::LeaseTable;
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
@@ -23,6 +24,7 @@ pub struct ServiceManager {
     ntp_status: NtpStatus,
     netwatch_status: NetwatchStatus,
     dns_blocklist: DnsBlocklist,
+    edl_status: EdlStatus,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -39,6 +41,7 @@ impl ServiceManager {
             ntp_status: NtpStatus::new(),
             netwatch_status: NetwatchStatus::new(),
             dns_blocklist: DnsBlocklist::new(),
+            edl_status: EdlStatus::new(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -58,6 +61,10 @@ impl ServiceManager {
 
     pub fn dns_blocklist(&self) -> &DnsBlocklist {
         &self.dns_blocklist
+    }
+
+    pub fn edl_status(&self) -> &EdlStatus {
+        &self.edl_status
     }
 
     pub fn logger(&self) -> &LogRingBuffer {
@@ -197,6 +204,17 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_netwatch_host(target, host_cfg, status, logger).await;
+            }));
+        }
+
+        // 7. External Dynamic Lists (EDLs) -> nf_tables sets
+        self.edl_status.configure(&config.firewall.edl);
+        if !config.firewall.edl.is_empty() {
+            let edls = config.firewall.edl.clone();
+            let status = self.edl_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_edl_refresher(edls, status, logger).await;
             }));
         }
 

@@ -607,6 +607,15 @@ impl ShellState {
                 let guard = self.store.lock().expect("config store lock");
                 if matches!(
                     args.get(1).map(String::as_str),
+                    Some("edl" | "edls")
+                ) {
+                    let guard = self.store.lock().expect("config store lock");
+                    let tz = guard.running().system.time_zone.clone();
+                    drop(guard);
+                    return Ok(show_firewall_edl(self.services.as_deref(), tz.as_deref()));
+                }
+                if matches!(
+                    args.get(1).map(String::as_str),
                     Some("statistics" | "stats")
                 ) {
                     let stats = bramble_dataplane::query_firewall_statistics(guard.running())
@@ -1105,7 +1114,7 @@ impl Completer for BrambleHelper {
             (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 2 => {
                 match eff_parts[1].as_str() {
                     "system" => vec!["status".into(), "image".into(), "commit".into()],
-                    "firewall" | "fw" => vec!["statistics".into()],
+                    "firewall" | "fw" => vec!["statistics".into(), "edl".into()],
                     "dns" => vec!["blocklist".into()],
                     "dhcp" => vec!["leases".into()],
                     "ip" => vec!["address".into(), "route".into()],
@@ -1642,6 +1651,40 @@ fn show_dns_blocklist(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> St
     }
     if let Some(err) = &snap.last_error {
         writeln!(out, "Last error:      {err}").ok();
+    }
+    out
+}
+
+fn show_firewall_edl(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> String {
+    let Some(svc) = svc else {
+        return "EDL service manager not active.\n".into();
+    };
+    let list = svc.edl_status().list();
+    if list.is_empty() {
+        return "No firewall EDLs configured.\n".into();
+    }
+    let mut out = String::from(
+        "Name             Action   Direction  IPs     CIDRs   Last Refresh\n",
+    );
+    for e in list {
+        let refresh = e
+            .last_refresh_unix
+            .map(|ts| format_timestamp(ts, tz_name))
+            .unwrap_or_else(|| "-".into());
+        writeln!(
+            out,
+            "{:<16} {:<8} {:<10} {:<7} {:<7} {}",
+            e.name,
+            e.action,
+            e.direction.as_str(),
+            e.ip_count,
+            e.cidr_count,
+            refresh
+        )
+        .ok();
+        if let Some(err) = &e.last_error {
+            writeln!(out, "  error: {err}").ok();
+        }
     }
     out
 }

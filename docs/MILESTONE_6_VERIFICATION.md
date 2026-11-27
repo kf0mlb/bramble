@@ -23,8 +23,13 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
   - [ ] From LAN client: `nslookup ads.example.com 10.10.1.1` (verify `0.0.0.0` sinkhole response & `Blocked queries` increment)
   - [ ] Optional: `set service dns-forwarder blocklist https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` + `commit`
 
-## 3. Upcoming Milestone 6 Features
-- [ ] External Dynamic Lists (EDLs) into `nf_tables` sets
+## 3. External Dynamic Lists (EDLs) into `nf_tables` Sets
+- **Unit Tests:** `[x]` `firewall_edl_config_and_render`, `edl_parses_spamhaus_and_host_lists`
+- **Hardware / Live Commands:**
+  - [ ] `set firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt` + `set firewall edl spamhaus action drop` + `commit`
+  - [ ] `show firewall edl` (verify loaded CIDR/IP counts and refresh timestamp)
+
+## 4. Upcoming Milestone 6 Features
 - [ ] GeoIP / ASN-based `nf_tables` prefix sets
 - [ ] Rate-limiting, port knocking, SYN-flood, and WAN bogon/martian protection presets
 - [ ] Dynamic DNS (DDNS) client

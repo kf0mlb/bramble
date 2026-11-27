@@ -3,6 +3,7 @@
 pub mod dhcp;
 pub mod dhcp_client;
 pub mod dns;
+pub mod edl;
 pub mod lease;
 pub mod manager;
 pub mod netwatch;
@@ -387,5 +388,25 @@ mod tests {
         let resp = dns::build_sinkhole_response(&query, qtype, q_end);
         // Last 4 bytes are 0.0.0.0
         assert_eq!(&resp[resp.len() - 4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn edl_parses_spamhaus_and_host_lists() {
+        let raw = "\
+; Spamhaus DROP List
+1.10.16.0/20 ; SBL256894
+# host IP
+203.0.113.55
+198.51.100.4/32
+";
+        let (ips, cidrs) = edl::parse_edl_text(raw);
+        assert_eq!(
+            ips,
+            vec![
+                Ipv4Addr::new(203, 0, 113, 55),
+                Ipv4Addr::new(198, 51, 100, 4)
+            ]
+        );
+        assert_eq!(cidrs, vec!["1.10.16.0/20"]);
     }
 }

@@ -161,7 +161,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 2 => {
             match eff_parts[1].as_str() {
                 "system" => vec!["status".into(), "image".into(), "commit".into()],
-                "firewall" | "fw" => vec!["statistics".into()],
+                "firewall" | "fw" => vec!["statistics".into(), "edl".into()],
                 "dns" => vec!["blocklist".into()],
                 "dhcp" => vec!["leases".into()],
                 "ip" => vec!["address".into(), "route".into()],

@@ -127,6 +127,7 @@ pub fn render_curly(config: &Config) -> String {
         || !config.firewall.policies.is_empty()
         || !config.firewall.group.address_group.is_empty()
         || !config.firewall.group.port_group.is_empty()
+        || !config.firewall.edl.is_empty()
     {
         writeln!(out, "firewall {{").ok();
         for (zname, zone) in &config.firewall.zones {
@@ -169,6 +170,19 @@ pub fn render_curly(config: &Config) -> String {
                 }
                 writeln!(out, "    }}").ok();
             }
+        }
+        for (name, edl) in &config.firewall.edl {
+            writeln!(out, "    edl {name} {{").ok();
+            if let Some(u) = &edl.url {
+                writeln!(out, "        url {}", quote(u)).ok();
+            }
+            writeln!(out, "        action {}", edl.action).ok();
+            writeln!(out, "        direction {}", edl.direction.as_str()).ok();
+            writeln!(out, "        refresh {}", edl.refresh_hours).ok();
+            if let Some(desc) = &edl.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            writeln!(out, "    }}").ok();
         }
         writeln!(out, "}}").ok();
     }
@@ -435,6 +449,23 @@ pub fn render_commands(config: &Config) -> String {
                     .ok();
                 }
             }
+        }
+    }
+
+    for (name, edl) in &config.firewall.edl {
+        if let Some(u) = &edl.url {
+            writeln!(out, "set firewall edl {name} url {}", quote(u)).ok();
+        }
+        writeln!(out, "set firewall edl {name} action {}", edl.action).ok();
+        writeln!(
+            out,
+            "set firewall edl {name} direction {}",
+            edl.direction.as_str()
+        )
+        .ok();
+        writeln!(out, "set firewall edl {name} refresh {}", edl.refresh_hours).ok();
+        if let Some(desc) = &edl.description {
+            writeln!(out, "set firewall edl {name} description {}", quote(desc)).ok();
         }
     }
 

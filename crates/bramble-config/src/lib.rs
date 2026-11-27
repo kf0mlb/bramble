@@ -8,8 +8,8 @@ pub mod store;
 pub use path::{PathOption, complete_path, complete_path_options};
 pub use render::{render_commands, render_curly, render_diff, render_json};
 pub use schema::{
-    Config, ConfigError, FirewallAction, NetwatchHostConfig, NetwatchMode, SyslogHostConfig,
-    SyslogLevel, SystemConfig, hash_password, verify_password,
+    Config, ConfigError, EdlConfig, EdlDirection, FirewallAction, NetwatchHostConfig,
+    NetwatchMode, SyslogHostConfig, SyslogLevel, SystemConfig, hash_password, verify_password,
 };
 pub use store::{ConfigStore, Revision};
 
@@ -241,5 +241,25 @@ mod tests {
             cmds.contains("set service dns-forwarder blocklist https://example.com/hosts.txt")
         );
         assert!(cmds.contains("set service dns-forwarder blocklist-refresh 12"));
+    }
+
+    #[test]
+    fn firewall_edl_config_and_render() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt"))
+            .unwrap();
+        store.set(&tok("firewall edl spamhaus action drop")).unwrap();
+        store
+            .set(&tok("firewall edl spamhaus direction inbound"))
+            .unwrap();
+        store.set(&tok("firewall edl spamhaus refresh 12")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt"));
+        assert!(cmds.contains("set firewall edl spamhaus action drop"));
+        assert!(cmds.contains("set firewall edl spamhaus direction inbound"));
+        assert!(cmds.contains("set firewall edl spamhaus refresh 12"));
     }
 }

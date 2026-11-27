@@ -56,7 +56,7 @@
 ## Milestone 6 (0.6.0) — Security & Filtering
 - [x] Firewall hit counters (`show firewall statistics`) & per-rule `nf_tables` logging (`log enable`)
 - [x] DNS-level blocklists / RPZ sinkhole in built-in DNS forwarder
-- [ ] External Dynamic Lists (EDLs) for periodic IP/CIDR blocklist/allowlist updates into `nf_tables` sets
+- [x] External Dynamic Lists (EDLs) for periodic IP/CIDR blocklist/allowlist updates into `nf_tables` sets
 - [ ] GeoIP / ASN-based `nf_tables` prefix sets
 - [ ] Rate-limiting, port knocking, SYN-flood, and WAN bogon/martian protection presets
 - [ ] Dynamic DNS (DDNS) client (Cloudflare, DuckDNS, generic HTTPS)

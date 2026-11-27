@@ -7,9 +7,10 @@ use bramble_config::FirewallAction;
 use bramble_config::schema::FirewallRule;
 use ipnetwork::IpNetwork;
 use nftnl::expr::{
-    Bitwise, Cmp, CmpOp, Counter, Expression, Immediate, Masquerade, Nat, NatType, Register,
-    States, Verdict,
+    Bitwise, Cmp, CmpOp, Counter, Expression, Immediate, Lookup, Masquerade, Nat, NatType,
+    Register, States, Verdict,
 };
+use nftnl::set::Set;
 use nftnl::{
     Batch, Chain, ChainType, FinalizedBatch, Hook, MsgType, Policy, ProtoFamily, Rule, Table,
     nft_expr,
@@ -118,6 +119,11 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
         batch.add(&default_rule, MsgType::Add);
     }
 
+    // Dedicated EDL filter chain (populated/refreshed asynchronously by `apply_edl_sets`).
+    let edl_name = cstr("edl_filter")?;
+    let edl_chain = Chain::new(&edl_name, &table);
+    batch.add(&edl_chain, MsgType::Add);
+
     // Base chains: input, forward, output.
     let input_name = cstr("input")?;
     let mut input_chain = Chain::new(&input_name, &table);
@@ -127,6 +133,13 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     batch.add(&input_chain, MsgType::Add);
     add_lo_accept(&mut batch, &input_chain, true)?;
     add_conntrack_rules(&mut batch, &input_chain)?;
+    {
+        let mut edl_jump = Rule::new(&input_chain);
+        edl_jump.add_expr(&Verdict::Jump {
+            chain: cstr("edl_filter")?,
+        });
+        batch.add(&edl_jump, MsgType::Add);
+    }
     for (ifname, zone) in &plan.iface_to_zone {
         let target = cstr(&format!("zone_{zone}_to_local"))?;
         let mut r = Rule::new(&input_chain);
@@ -143,6 +156,13 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     forward_chain.set_policy(Policy::Drop);
     batch.add(&forward_chain, MsgType::Add);
     add_conntrack_rules(&mut batch, &forward_chain)?;
+    {
+        let mut edl_jump = Rule::new(&forward_chain);
+        edl_jump.add_expr(&Verdict::Jump {
+            chain: cstr("edl_filter")?,
+        });
+        batch.add(&edl_jump, MsgType::Add);
+    }
     for (iif, from_z) in &plan.iface_to_zone {
         for (oif, to_z) in &plan.iface_to_zone {
             if from_z == to_z {
@@ -460,6 +480,91 @@ fn has_nlmsg_done(mut buf: &[u8]) -> bool {
         buf = &buf[step..];
     }
     false
+}
+
+/// Atomically replace `edl_filter` rules and `edl_<name>` `nf_tables` sets.
+pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), DataplaneError> {
+    use bramble_config::EdlDirection;
+    use std::net::Ipv4Addr;
+
+    let table_name = cstr(TABLE_NAME)?;
+    let table = Table::new(&table_name, ProtoFamily::Inet);
+    let edl_name = cstr("edl_filter")?;
+    let edl_chain = Chain::new(&edl_name, &table);
+
+    // 1. Flush existing rules in `edl_filter` so referenced sets can be replaced cleanly.
+    let mut flush_batch = Batch::new();
+    flush_batch.add(&Rule::new(&edl_chain), MsgType::Del);
+    let _ = send_batch(flush_batch.finalize());
+
+    let mut set_storage: Vec<Set<'_, Ipv4Addr>> = Vec::new();
+    let mut set_names: Vec<CString> = Vec::new();
+
+    for (idx, entry) in entries.iter().enumerate() {
+        if !entry.host_ips.is_empty() {
+            let sname = cstr(&format!("edl_{}", entry.name))?;
+            set_names.push(sname);
+            let sname_ref = set_names.last().unwrap();
+            let mut set = Set::new_named(sname_ref, (idx + 1) as u32, &table, ProtoFamily::Inet);
+            for ip in &entry.host_ips {
+                set.add(ip);
+            }
+            set_storage.push(set);
+        }
+    }
+
+    // 2. Best-effort delete old named sets (ignoring ENOENT on first run).
+    for set in &set_storage {
+        let mut del_set = Batch::new();
+        del_set.add(set, MsgType::Del);
+        let _ = send_batch(del_set.finalize());
+    }
+
+    // 3. Create new sets, populate elements, and add `edl_filter` rules atomically.
+    let mut batch = Batch::new();
+    let mut set_idx = 0usize;
+    for entry in entries {
+        let dirs: &[bool] = match entry.direction {
+            EdlDirection::Inbound => &[true],
+            EdlDirection::Outbound => &[false],
+            EdlDirection::Both => &[true, false],
+        };
+
+        if !entry.host_ips.is_empty() {
+            let set = &set_storage[set_idx];
+            set_idx += 1;
+            batch.add(set, MsgType::Add);
+            for elem in set.elems_iter() {
+                batch.add(&elem, MsgType::Add);
+            }
+            for &is_src in dirs {
+                let mut rule = Rule::new(&edl_chain);
+                rule.add_expr(&nft_expr!(meta nfproto));
+                rule.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV4 as u8][..]));
+                if is_src {
+                    rule.add_expr(&nft_expr!(payload ipv4 saddr));
+                } else {
+                    rule.add_expr(&nft_expr!(payload ipv4 daddr));
+                }
+                rule.add_expr(&Lookup::new(set));
+                rule.add_expr(&Counter);
+                rule.add_expr(&action_to_verdict(entry.action));
+                batch.add(&rule, MsgType::Add);
+            }
+        }
+
+        for cidr in &entry.cidrs {
+            for &is_src in dirs {
+                let mut rule = Rule::new(&edl_chain);
+                add_cidr_match(&mut rule, cidr, is_src)?;
+                rule.add_expr(&Counter);
+                rule.add_expr(&action_to_verdict(entry.action));
+                batch.add(&rule, MsgType::Add);
+            }
+        }
+    }
+
+    send_batch(batch.finalize())
 }
 
 fn add_cidr_match(rule: &mut Rule<'_>, cidr: &str, is_src: bool) -> Result<(), DataplaneError> {

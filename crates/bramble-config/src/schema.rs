@@ -289,6 +289,51 @@ pub struct FirewallConfig {
     pub zones: BTreeMap<String, ZoneConfig>,
     /// Nested map: `policies[from_zone][to_zone]`.
     pub policies: BTreeMap<String, BTreeMap<String, PolicyConfig>>,
+    /// External Dynamic Lists (EDLs) for periodic IP/CIDR blocklists/allowlists.
+    pub edl: BTreeMap<String, EdlConfig>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdlDirection {
+    #[default]
+    Inbound,
+    Outbound,
+    Both,
+}
+
+impl EdlDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inbound => "inbound",
+            Self::Outbound => "outbound",
+            Self::Both => "both",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EdlConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub action: FirewallAction,
+    pub direction: EdlDirection,
+    pub refresh_hours: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Default for EdlConfig {
+    fn default() -> Self {
+        Self {
+            url: None,
+            action: FirewallAction::Drop,
+            direction: EdlDirection::Inbound,
+            refresh_hours: 24,
+            description: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
