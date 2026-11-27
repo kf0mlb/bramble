@@ -65,7 +65,7 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 ## 8. Built-In Speed / Throughput Test Tool (`speedtest`)
 - **Unit Tests:** `[x]` `tcp_client_and_server_measure_loopback_throughput`
 - **Hardware / Live Commands:**
-  - [x] `speedtest wan 10` from SSH (verified latency, 178.49 Mbps download, 75.00 Mbps upload)
+  - [x] `speedtest wan 10` & `speedtest wan 80 4` from SSH (verified latency, 779.76 Mbps download, 238.38 Mbps single-stream upload)
   - [ ] `speedtest server 5201` on ZimaBoard + `speedtest client 10.10.1.1 5201 5` (or from another host) to verify LAN TCP throughput
 
 ## 9. Remote Config Backup & Restore (`backup config` / `restore config`)
@@ -99,7 +99,7 @@ Unverified / regression commands to test before `v0.5.0`:
 - [x] `show configuration json` (`| include host_name`)
 - [x] `traceroute 1.1.1.1` (verified 13-hop output in SSH session)
 - [x] Config workflow: `edit <path>`, `up`, `top`, `compare`, `discard`, `do <cmd>` (`| include` verified in Batch 1)
-- [ ] Safety/rollback workflow: `commit-confirm 1` + `confirm`, `commit-confirm 1` (let expire & verify auto-rollback), `rollback <rev>`
+- [x] Safety/rollback workflow: `commit-confirm 1` + `confirm`, `commit-confirm 1` (let expire & verified auto-rollback from `name-test#` back to `bramble#`)
 - [x] File operations: `save /tmp/saved.json`, `load /tmp/saved.json`
 - [ ] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
 - [ ] `poweroff` (clean halt)
