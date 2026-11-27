@@ -26,9 +26,9 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 - **Hardware / Live Commands:**
   - [x] `show log` (verified startup/reconcile/NTP/Netwatch entries with CST timestamps)
   - [x] `show log 5` / `show log 20` (verified line-count limiting)
-  - [ ] `set system syslog host <lan-client-ip> port 514` + `set system syslog host <lan-client-ip> level info` + `commit`
-  - [ ] Trigger a log event (e.g. `commit` or NTP sync) and verify RFC 5424 UDP packet arrives on `<lan-client-ip>:514`
-  - [ ] `delete system syslog host <lan-client-ip>` + `commit`
+  - [x] `set system syslog host 10.10.1.100 port 514` + `set system syslog host 10.10.1.100 level info` + `commit`
+  - [x] Trigger a log event (`commit` / NTP sync / Netwatch) and verify RFC 5424 UDP packet arrives on `10.10.1.100:514` (verified in Tftpd64)
+  - [ ] `delete system syslog host 10.10.1.100` + `commit`
 
 ## 4. SSH Public-Key Authentication (`system login user <name> ssh-key`)
 - **Unit Tests:** `[x]` `system_login_user_hashes_and_verifies_password`, `public_key_matches_authorized_openssh_entry`
@@ -43,10 +43,10 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 - **Unit Tests:** `[x]` `upgrade_bundle_verifies_sha256_and_renders_grub`, `show_date_and_show_ntp_reflect_config` (`show system image`)
 - **Hardware / Live Commands:**
   - [x] `show system image` (verified `Active slot: Slot A (slot_a)` on ZimaBoard)
-  - [ ] Build bundle via `./image/build_image.sh` (`target/image/bramble-update-x86_64.tar.gz`) and serve over HTTP on LAN
-  - [ ] `update system image http://<lan-ip>/bramble-update-x86_64.tar.gz` (verify SHA-256 + `Slot B` flash)
-  - [ ] `reboot` -> `show system image` (verify `Active slot: Slot B (slot_b)` and `BRAMBLE_CFG` preserved)
-  - [ ] `show log` (verify `A/B upgrade confirmed (boot-ok) on Slot B`)
+  - [x] Build bundle via `./image/build_image.sh` (`target/image/bramble-update-x86_64.tar.gz`) and serve over HTTP on LAN
+  - [x] `update system image http://10.10.1.100:8000/bramble-update-x86_64.tar.gz` (verified SHA-256 + `Slot B` flash + syslog event)
+  - [x] `reboot` -> `show system image` (verified `Active slot: Slot B (slot_b)` and `BRAMBLE_CFG` preserved)
+  - [x] `show log` (verify `A/B upgrade confirmed (boot-ok) on Slot B`)
 
 ## 6. System & Interface Monitoring (`show system status` & `monitor system`)
 - **Unit Tests:** `[x]` `parses_proc_stat_meminfo_and_net_dev`, `renders_status_and_tui_rates`, `show_date_and_show_ntp_reflect_config` (`show system status`)
@@ -97,7 +97,7 @@ Unverified / regression commands to test before `v0.5.0`:
 - [x] `show firewall`
 - [x] `show dhcp leases`
 - [x] `show configuration json` (`| include host_name`)
-- [ ] `traceroute <host>` (fixing SSH stdout routing)
+- [x] `traceroute 1.1.1.1` (verified 13-hop output in SSH session)
 - [x] Config workflow: `edit <path>`, `up`, `top`, `compare`, `discard`, `do <cmd>` (`| include` verified in Batch 1)
 - [ ] Safety/rollback workflow: `commit-confirm 1` + `confirm`, `commit-confirm 1` (let expire & verify auto-rollback), `rollback <rev>`
 - [x] File operations: `save /tmp/saved.json`, `load /tmp/saved.json`

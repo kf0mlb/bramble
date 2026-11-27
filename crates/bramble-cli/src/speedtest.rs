@@ -5,8 +5,9 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
-const DEFAULT_WAN_DOWN_BYTES: usize = 25 * 1024 * 1024;
-const DEFAULT_WAN_UP_BYTES: usize = 10 * 1024 * 1024;
+const DEFAULT_WAN_DOWN_BYTES: usize = 25 * 1_000_000;
+const DEFAULT_WAN_UP_BYTES: usize = 10 * 1_000_000;
+const MAX_WAN_MB: usize = 100;
 const DEFAULT_TCP_PORT: u16 = 5201;
 const DEFAULT_TCP_SECS: u64 = 5;
 
@@ -38,11 +39,11 @@ where
                 .map(|s| s.parse::<usize>().map_err(|_| format!("invalid size `{s}`")))
                 .transpose()?
                 .unwrap_or(25)
-                .clamp(1, 200);
+                .clamp(1, MAX_WAN_MB);
             let up_mb = (down_mb / 2).max(1);
             run_wan_speedtest(
-                down_mb * 1024 * 1024,
-                up_mb * 1024 * 1024,
+                down_mb * 1_000_000,
+                up_mb * 1_000_000,
                 &mut on_progress,
             )
         }
@@ -79,11 +80,11 @@ where
             let down_mb = raw_mb
                 .parse::<usize>()
                 .map_err(|_| format!("invalid size `{raw_mb}`"))?
-                .clamp(1, 200);
+                .clamp(1, MAX_WAN_MB);
             let up_mb = (down_mb / 2).max(1);
             run_wan_speedtest(
-                down_mb * 1024 * 1024,
-                up_mb * 1024 * 1024,
+                down_mb * 1_000_000,
+                up_mb * 1_000_000,
                 &mut on_progress,
             )
         }

@@ -42,7 +42,8 @@ pub struct ShellState {
     pub mode: Mode,
     pub edit_path: Vec<String>,
     pub config_path: Option<PathBuf>,
-    pub pending_confirm: Option<(Instant, usize)>,
+    pub pending_confirm: Arc<Mutex<Option<(Instant, usize, u64)>>>,
+    pub confirm_seq: u64,
     pub services: Option<Arc<ServiceManager>>,
     pub dry_run: bool,
 }
@@ -77,7 +78,8 @@ impl ShellState {
             mode: Mode::Operational,
             edit_path: Vec::new(),
             config_path,
-            pending_confirm: None,
+            pending_confirm: Arc::new(Mutex::new(None)),
+            confirm_seq: 0,
             services,
             dry_run: false,
         }
@@ -101,23 +103,32 @@ impl ShellState {
 
     /// Check and enforce an expired `commit-confirm` timer.
     pub fn check_confirm_timeout(&mut self) -> Option<String> {
-        if let Some((deadline, rollback_rev)) = self.pending_confirm
-            && Instant::now() >= deadline
-        {
-            self.pending_confirm = None;
-            let guard = self.store.lock().expect("config store lock");
-            let mut store = guard;
-            let _ = store.rollback(rollback_rev);
-            let _ = apply_dataplane(store.running());
-            return Some(format!(
-                "commit-confirm timer expired; automatically rolled back to revision {rollback_rev}"
-            ));
-        }
-        None
+        let rev = {
+            let mut guard = self.pending_confirm.lock().expect("confirm lock");
+            if let Some((deadline, rollback_rev, _)) = *guard
+                && Instant::now() >= deadline
+            {
+                *guard = None;
+                Some(rollback_rev)
+            } else {
+                None
+            }
+        }?;
+        apply_confirm_rollback(
+            &self.store,
+            rev,
+            self.services.as_ref(),
+            self.config_path.as_ref(),
+            self.dry_run,
+        );
+        Some(format!(
+            "commit-confirm timer expired; automatically rolled back to revision {rev}"
+        ))
     }
 
     /// Execute a single command line, returning `Ok(Some(output))` or `Ok(None)` to exit.
     pub fn execute(&mut self, raw_line: &str) -> Result<Option<String>, String> {
+        let timeout_notice = self.check_confirm_timeout();
         let (cmd_part, pipe_part) = split_pipe(raw_line);
         let tokens = tokenize(cmd_part)?;
         if tokens.is_empty() {
@@ -137,9 +148,12 @@ impl ShellState {
             Mode::Configuration => self.exec_configuration(&tokens)?,
         };
 
-        let Some(text) = output else {
+        let Some(mut text) = output else {
             return Ok(None);
         };
+        if let Some(notice) = timeout_notice {
+            text = format!("{notice}\n{text}");
+        }
 
         if let Some(pipe) = pipe_part {
             Ok(Some(apply_pipe(&text, pipe)?))
@@ -756,12 +770,56 @@ impl ShellState {
                     Some(s) => s.parse().map_err(|_| format!("invalid minutes `{s}`"))?,
                     None => 5,
                 };
+                if mins == 0 {
+                    return Err("commit-confirm minutes must be >= 1".into());
+                }
                 let mut guard = self.store.lock().expect("config store lock");
                 match guard.commit().map_err(|e| e.to_string())? {
                     Some(rev) => {
-                        let note = apply_dataplane(guard.running())?;
-                        let deadline = Instant::now() + Duration::from_secs(mins * 60);
-                        self.pending_confirm = Some((deadline, rev));
+                        let note = if self.dry_run {
+                            ""
+                        } else {
+                            apply_dataplane(guard.running())?
+                        };
+                        if let Some(svc) = &self.services {
+                            svc.reconcile(guard.running()).map_err(|e| e.to_string())?;
+                        }
+                        let dur = Duration::from_secs(mins * 60);
+                        let deadline = Instant::now() + dur;
+                        self.confirm_seq = self.confirm_seq.wrapping_add(1);
+                        let seq = self.confirm_seq;
+                        *self.pending_confirm.lock().expect("confirm lock") =
+                            Some((deadline, rev, seq));
+
+                        if let Some(svc) = &self.services {
+                            let pending = Arc::clone(&self.pending_confirm);
+                            let store = Arc::clone(&self.store);
+                            let svc_clone = Arc::clone(svc);
+                            let cfg_path = self.config_path.clone();
+                            let dry_run = self.dry_run;
+                            svc.runtime().spawn(async move {
+                                tokio::time::sleep(dur).await;
+                                let should_rollback = {
+                                    let mut p = pending.lock().expect("confirm lock");
+                                    if matches!(*p, Some((_, _, s)) if s == seq) {
+                                        *p = None;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if should_rollback {
+                                    apply_confirm_rollback(
+                                        &store,
+                                        rev,
+                                        Some(&svc_clone),
+                                        cfg_path.as_ref(),
+                                        dry_run,
+                                    );
+                                }
+                            });
+                        }
+
                         Ok(Some(format!(
                             "Committed revision {rev}.{note} Run `confirm` within {mins}m or it will roll back.\n"
                         )))
@@ -770,7 +828,17 @@ impl ShellState {
                 }
             }
             "confirm" => {
-                if self.pending_confirm.take().is_some() {
+                if self
+                    .pending_confirm
+                    .lock()
+                    .expect("confirm lock")
+                    .take()
+                    .is_some()
+                {
+                    if let Some(path) = &self.config_path {
+                        let guard = self.store.lock().expect("config store lock");
+                        guard.save_json_file(path).map_err(|e| e.to_string())?;
+                    }
                     Ok(Some("Commit confirmed.\n".into()))
                 } else {
                     Ok(Some("No pending commit-confirm to confirm.\n".into()))
@@ -1236,6 +1304,31 @@ fn tokenize(input: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
+fn apply_confirm_rollback(
+    store: &Arc<Mutex<ConfigStore>>,
+    rollback_rev: usize,
+    services: Option<&Arc<ServiceManager>>,
+    config_path: Option<&PathBuf>,
+    dry_run: bool,
+) {
+    let mut guard = store.lock().expect("config store lock");
+    if guard.rollback(rollback_rev).is_ok() {
+        if !dry_run {
+            let _ = apply_dataplane(guard.running());
+        }
+        if let Some(svc) = services {
+            let _ = svc.reconcile(guard.running());
+            svc.logger().warn(
+                "config",
+                format!("commit-confirm timer expired; rolled back to revision {rollback_rev}"),
+            );
+        }
+        if let Some(path) = config_path {
+            let _ = guard.save_json_file(path);
+        }
+    }
+}
+
 fn apply_dataplane(config: &Config) -> Result<&'static str, String> {
     match bramble_dataplane::reconcile_all(config) {
         Ok(()) => Ok(""),
@@ -1653,5 +1746,32 @@ mod tests {
         let commits = shell.execute("show system commit").unwrap().unwrap();
         assert!(commits.contains("Rev"));
         assert!(commits.contains("1"));
+    }
+
+    #[test]
+    fn commit_confirm_auto_rolls_back_on_expiry() {
+        let mut shell = ShellState::new_dry_run(ConfigStore::default());
+        shell.execute("configure").unwrap();
+        shell.execute("set system host-name tmp-confirm").unwrap();
+        let out = shell.execute("commit-confirm 1").unwrap().unwrap();
+        assert!(out.contains("Run `confirm` within 1m"));
+        assert_eq!(
+            shell.store.lock().unwrap().running().system.host_name,
+            "tmp-confirm"
+        );
+
+        // Simulate timer expiry
+        {
+            let mut p = shell.pending_confirm.lock().unwrap();
+            let (_, rev, seq) = p.unwrap();
+            *p = Some((Instant::now() - Duration::from_secs(1), rev, seq));
+        }
+
+        let after = shell.execute("show system host-name").unwrap().unwrap();
+        assert!(after.contains("automatically rolled back"));
+        assert_eq!(
+            shell.store.lock().unwrap().running().system.host_name,
+            "bramble"
+        );
     }
 }
