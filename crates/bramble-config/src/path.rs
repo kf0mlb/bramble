@@ -592,13 +592,6 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                 }
             }
         }
-        "edl" => {
-            if let Some(name) = path.get(1) {
-                config.firewall.edl.remove(name);
-            } else {
-                config.firewall.edl.clear();
-            }
-        }
         other => return Err(ConfigError::InvalidPath(format!("firewall {other}"))),
     }
     Ok(())
