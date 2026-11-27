@@ -402,6 +402,86 @@ pub fn render_commands(config: &Config) -> String {
         }
     }
 
+    for (cidr, net) in &config.service.dhcp_server.network {
+        if let Some(s) = &net.range_start {
+            writeln!(out, "set service dhcp-server network {cidr} range start {}", quote(s)).ok();
+        }
+        if let Some(e) = &net.range_stop {
+            writeln!(out, "set service dhcp-server network {cidr} range stop {}", quote(e)).ok();
+        }
+        if let Some(gw) = &net.default_router {
+            writeln!(
+                out,
+                "set service dhcp-server network {cidr} default-router {}",
+                quote(gw)
+            )
+            .ok();
+        }
+        if let Some(lease) = net.lease {
+            writeln!(out, "set service dhcp-server network {cidr} lease {lease}").ok();
+        }
+        if let Some(domain) = &net.domain_name {
+            writeln!(
+                out,
+                "set service dhcp-server network {cidr} domain-name {}",
+                quote(domain)
+            )
+            .ok();
+        }
+        for dns in &net.dns_server {
+            writeln!(
+                out,
+                "set service dhcp-server network {cidr} dns-server {}",
+                quote(dns)
+            )
+            .ok();
+        }
+        for ntp in &net.ntp_server {
+            writeln!(
+                out,
+                "set service dhcp-server network {cidr} ntp-server {}",
+                quote(ntp)
+            )
+            .ok();
+        }
+        for (code, val) in &net.option {
+            writeln!(
+                out,
+                "set service dhcp-server network {cidr} option {code} {}",
+                quote(val)
+            )
+            .ok();
+        }
+        for (mname, m) in &net.static_mapping {
+            if let Some(mac) = &m.mac {
+                writeln!(
+                    out,
+                    "set service dhcp-server network {cidr} static-mapping {mname} mac {}",
+                    quote(mac)
+                )
+                .ok();
+            }
+            if let Some(ip) = &m.ip {
+                writeln!(
+                    out,
+                    "set service dhcp-server network {cidr} static-mapping {mname} ip {}",
+                    quote(ip)
+                )
+                .ok();
+            }
+        }
+    }
+
+    for ip in &config.service.dns_forwarder.listen_address {
+        writeln!(out, "set service dns-forwarder listen-address {}", quote(ip)).ok();
+    }
+    for ip in &config.service.dns_forwarder.upstream {
+        writeln!(out, "set service dns-forwarder upstream {}", quote(ip)).ok();
+    }
+    if config.service.dns_forwarder.register_dhcp_leases {
+        writeln!(out, "set service dns-forwarder register-dhcp-leases true").ok();
+    }
+
     out
 }
 

@@ -51,6 +51,9 @@ impl Server for BrambleSshServer {
             channels: HashMap::new(),
             line_buffers: HashMap::new(),
             shells: HashMap::new(),
+            histories: HashMap::new(),
+            history_idx: HashMap::new(),
+            esc_state: HashMap::new(),
         }
     }
 }
@@ -62,6 +65,9 @@ struct BrambleSshHandler {
     channels: HashMap<ChannelId, Channel<Msg>>,
     line_buffers: HashMap<ChannelId, String>,
     shells: HashMap<ChannelId, Arc<Mutex<ShellState>>>,
+    histories: HashMap<ChannelId, Vec<String>>,
+    history_idx: HashMap<ChannelId, Option<usize>>,
+    esc_state: HashMap<ChannelId, u8>,
 }
 
 fn send_crlf(session: &mut Session, channel: ChannelId, text: &str) {
@@ -231,6 +237,9 @@ impl Handler for BrambleSshHandler {
         let id = channel.id();
         self.channels.insert(id, channel);
         self.line_buffers.insert(id, String::new());
+        self.histories.insert(id, Vec::new());
+        self.history_idx.insert(id, None);
+        self.esc_state.insert(id, 0);
         self.shells.insert(
             id,
             Arc::new(Mutex::new(ShellState::shared(
@@ -305,7 +314,49 @@ impl Handler for BrambleSshHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         for &byte in data {
+            // Handle ANSI escape sequences (Up/Down/Left/Right arrows: ESC [ A/B/C/D)
+            let esc = self.esc_state.get(&channel).copied().unwrap_or(0);
+            if esc == 1 {
+                self.esc_state.insert(channel, if byte == b'[' { 2 } else { 0 });
+                continue;
+            } else if esc == 2 {
+                self.esc_state.insert(channel, 0);
+                if byte == b'A' || byte == b'B' {
+                    let hist = self.histories.get(&channel).cloned().unwrap_or_default();
+                    if !hist.is_empty() {
+                        let cur_idx = self.history_idx.get(&channel).copied().flatten();
+                        let next_idx = match (byte, cur_idx) {
+                            (b'A', None) => Some(hist.len() - 1),
+                            (b'A', Some(i)) => Some(i.saturating_sub(1)),
+                            (b'B', Some(i)) if i + 1 < hist.len() => Some(i + 1),
+                            _ => None,
+                        };
+                        self.history_idx.insert(channel, next_idx);
+                        let new_line = next_idx.map(|i| hist[i].clone()).unwrap_or_default();
+                        let old_len = self
+                            .line_buffers
+                            .get(&channel)
+                            .map(String::len)
+                            .unwrap_or(0);
+                        if let Some(buf) = self.line_buffers.get_mut(&channel) {
+                            *buf = new_line.clone();
+                        }
+                        // Erase current line and redraw
+                        let clear = format!(
+                            "{}{}",
+                            "\x08 \x08".repeat(old_len),
+                            new_line
+                        );
+                        let _ = session.data(channel, CryptoVec::from(clear));
+                    }
+                }
+                continue;
+            }
+
             match byte {
+                0x1b => {
+                    self.esc_state.insert(channel, 1);
+                }
                 b'\r' | b'\n' => {
                     send_crlf(session, channel, "\n");
                     let line = self
@@ -313,10 +364,17 @@ impl Handler for BrambleSshHandler {
                         .get_mut(&channel)
                         .map(std::mem::take)
                         .unwrap_or_default();
+                    let trimmed = line.trim().to_owned();
+                    if !trimmed.is_empty()
+                        && let Some(hist) = self.histories.get_mut(&channel)
+                        && hist.last() != Some(&trimmed)
+                    {
+                        hist.push(trimmed.clone());
+                    }
+                    self.history_idx.insert(channel, None);
                     let Some(shell) = self.shells.get(&channel).cloned() else {
                         continue;
                     };
-                    let trimmed = line.trim().to_owned();
                     let res = tokio::task::spawn_blocking(move || {
                         let mut guard = shell.lock().expect("shell lock");
                         let exec_res = guard.execute(&trimmed);
