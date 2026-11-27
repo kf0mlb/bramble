@@ -180,6 +180,11 @@ cat > "$CFG_DIR/running.json" <<EOF
               "action": "accept",
               "protocol": "udp",
               "destination": { "port": ["53"] }
+            },
+            "40": {
+              "description": "Allow ICMP from LAN",
+              "action": "accept",
+              "protocol": "icmp"
             }
           }
         },
@@ -194,6 +199,23 @@ cat > "$CFG_DIR/running.json" <<EOF
         "source_address": "10.10.1.0/24",
         "translation_address": "masquerade"
       }
+    }
+  },
+  "service": {
+    "dhcp_server": {
+      "network": {
+        "10.10.1.0/24": {
+          "range_start": "10.10.1.100",
+          "range_stop": "10.10.1.199",
+          "default_router": "10.10.1.1",
+          "dns_server": ["10.10.1.1"]
+        }
+      }
+    },
+    "dns_forwarder": {
+      "listen_address": ["10.10.1.1"],
+      "upstream": ["1.1.1.1"],
+      "register_dhcp_leases": true
     }
   }
 }
