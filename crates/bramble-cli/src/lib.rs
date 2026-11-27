@@ -313,7 +313,7 @@ impl ShellState {
             (Mode::Operational, Some("speedtest")) => format_options(&[
                 PathOption {
                     name: "wan".into(),
-                    description: "WAN latency & throughput test against Cloudflare [mb]",
+                    description: "WAN latency & throughput test [total-mb] [streams]",
                 },
                 PathOption {
                     name: "server".into(),
@@ -321,7 +321,7 @@ impl ShellState {
                 },
                 PathOption {
                     name: "client".into(),
-                    description: "Run TCP throughput test to <host> [port] [seconds]",
+                    description: "Run TCP throughput test to <host> [port] [secs] [streams]",
                 },
             ]),
             (Mode::Operational, Some("monitor")) => format_options(&[
