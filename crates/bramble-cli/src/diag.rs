@@ -136,7 +136,6 @@ fn fallback_cmd(tool: &str, args: &[String]) -> Result<String, String> {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::io::Write;
     use std::net::Ipv4Addr;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::sync::atomic::Ordering;
