@@ -41,6 +41,10 @@
 
 ## Milestone 5 (0.5.0) — Operations & Upgradeability
 - [ ] In-place A/B OS image upgrades from CLI (`update system image <url|file>`) without reflashing storage or overwriting `BRAMBLE_CFG`
+- [ ] Automatic A/B boot rollback (`boot-ok` watchdog) on failed post-upgrade startup
+- [ ] NTP client & timezone configuration (`system ntp`, `system time-zone`)
+- [ ] SSH public-key authentication (`system login user <name> authentication public-keys`)
+- [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm <minutes>`)
 - [ ] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
 - [ ] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)
 - [ ] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
@@ -48,19 +52,34 @@
 - [ ] Remote config backup/restore over HTTPS / WebDAV (with optional passphrase encryption)
 
 ## Milestone 6 (0.6.0) — Security & Filtering
+- [ ] Firewall hit counters (`show firewall statistics`) & per-rule `nf_tables` logging (`log enable`)
 - [ ] DNS-level blocklists / RPZ sinkhole in built-in DNS forwarder
 - [ ] External Dynamic Lists (EDLs) for periodic IP/CIDR blocklist/allowlist updates into `nf_tables` sets
+- [ ] GeoIP / ASN-based `nf_tables` prefix sets
+- [ ] Rate-limiting, port knocking, SYN-flood, and WAN bogon/martian protection presets
+- [ ] Dynamic DNS (DDNS) client (Cloudflare, DuckDNS, generic HTTPS)
 - [ ] NetFlow / IPFIX flow export
 
 ## Milestone 7 (0.7.0) — Performance & Multi-WAN
 - [ ] `nf_tables` hardware flowtable offloading & SQM/CAKE QoS traffic shaping
+- [ ] 802.1Q VLANs / VIFs (WAN & LAN, e.g. `eth0 vif 201`), Link Aggregation (LACP / 802.3ad), and bridging (`interfaces bonding`, `interfaces bridge`)
+- [ ] PPPoE client support on WAN / VIF interfaces
+- [ ] Port forwarding (DNAT) & Hairpin NAT
+- [ ] Per-interface / per-host bandwidth accounting & traffic shaping (`tc` HTB/FQ-CoDel)
 - [ ] Dual-WAN failover & Policy-Based Routing (PBR) with link health probes
 - [ ] VRRP active/passive high availability
 
-## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Platform
+## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Telemetry
+- [ ] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
 - [ ] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
 - [ ] Dynamic routing (OSPF / BGP) and IPv6 RA / DHCPv6-PD
+- [ ] mDNS / SSDP reflector across VLANs/zones
+- [ ] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint
+
+## Milestone 9 (0.9.0) — API & Management UI
 - [ ] REST/WebSocket API for a future Web UI or WinBox-style desktop client
+
+## Milestone 10 (0.10.0) — New Hardware Platforms
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
 - [ ] RISC-V (`riscv64gc-unknown-linux-gnu` / `musl`) experimental/testing target (e.g., Orange Pi R2S with SpacemiT K1 + dual RTL8125BG 2.5GbE)
 
