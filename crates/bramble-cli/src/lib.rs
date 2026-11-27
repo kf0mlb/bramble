@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bramble_config::{
-    Config, ConfigStore, PathOption, complete_path, complete_path_options, render_json,
-    verify_password,
+    Config, ConfigStore, PathOption, complete_path_options, render_json, verify_password,
 };
 use bramble_dataplane::{DataplaneError, compile_firewall_plan};
 use bramble_services::ServiceManager;
@@ -569,6 +568,37 @@ impl Completer for BrambleHelper {
         let start = pos - current.len();
 
         let state = self.state.lock().expect("shell state lock");
+        if state.mode == Mode::Configuration
+            && matches!(parts.first().map(String::as_str), Some("set" | "delete" | "del" | "edit" | "show" | "sh"))
+        {
+            let mut prefix = state.edit_path.clone();
+            prefix.extend_from_slice(&parts[1..]);
+            let store_guard = state.store.lock().expect("config store lock");
+            let opts = complete_path_options(store_guard.candidate(), &prefix);
+            // If only a `<placeholder>` value hint exists, display both the placeholder
+            // and its description so CompletionType::List prints them without inserting `<...>`.
+            if current.is_empty()
+                && opts.len() == 1
+                && opts[0].name.starts_with('<')
+                && opts[0].name.ends_with('>')
+            {
+                return Ok((
+                    start,
+                    vec![
+                        opts[0].name.clone(),
+                        format!("-- {}", opts[0].description),
+                    ],
+                ));
+            }
+            let matches = opts
+                .into_iter()
+                .filter(|o| !(o.name.starts_with('<') && o.name.ends_with('>')))
+                .map(|o| o.name)
+                .filter(|opt| opt.starts_with(&current))
+                .collect();
+            return Ok((start, matches));
+        }
+
         let options: Vec<String> = match (state.mode, parts.first().map(String::as_str)) {
             (Mode::Operational, None) => [
                 "configure",
@@ -628,12 +658,6 @@ impl Completer for BrambleHelper {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            (Mode::Configuration, Some("set" | "delete" | "del" | "edit" | "show" | "sh")) => {
-                let mut prefix = state.edit_path.clone();
-                prefix.extend_from_slice(&parts[1..]);
-                let store_guard = state.store.lock().expect("config store lock");
-                complete_path(store_guard.candidate(), &prefix)
-            }
             _ => Vec::new(),
         };
 
@@ -976,6 +1000,12 @@ mod tests {
 
         let fw_help = shell.execute("help set firewall policy from").unwrap().unwrap();
         assert!(fw_help.contains("local"));
+
+        let dns_help = shell
+            .execute("set service dns-forwarder upstream ?")
+            .unwrap()
+            .unwrap();
+        assert!(dns_help.contains("<ip>"));
     }
 
     #[test]

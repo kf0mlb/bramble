@@ -836,8 +836,17 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("password", "Set user password (hashed with Argon2)"),
             PathOption::new("ssh-key", "Add OpenSSH public key for key auth"),
         ],
+        ["system", "host-name"] => vec![PathOption::new("<hostname>", "Router hostname")],
+        ["system", "domain-name"] => vec![PathOption::new("<domain>", "Local DNS domain name")],
+        ["system", "time-zone"] => {
+            vec![PathOption::new("<tz>", "IANA time zone (e.g. America/Chicago)")]
+        }
         ["system", "ntp"] => vec![PathOption::new("server", "NTP server hostname or IP")],
+        ["system", "ntp", "server"] => {
+            vec![PathOption::new("<host|ip>", "NTP server hostname or IPv4/IPv6")]
+        }
         ["system", "ssh"] => vec![PathOption::new("port", "SSH listening port (default 22)")],
+        ["system", "ssh", "port"] => vec![PathOption::new("<port>", "TCP port (1-65535)")],
         ["interfaces"] => vec![
             PathOption::new("ethernet", "Physical ethernet interface"),
             PathOption::new("wireguard", "WireGuard VPN tunnel interface"),
@@ -855,6 +864,15 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
             PathOption::new("vif", "802.1Q VLAN sub-interface (1-4094)"),
         ],
+        ["interfaces", "ethernet", _, "address"] => {
+            vec![PathOption::new("<cidr|dhcp>", "IPv4/IPv6 CIDR (e.g. 10.10.1.1/24) or `dhcp`")]
+        }
+        ["interfaces", "ethernet", _, "hw-id" | "mac"] => {
+            vec![PathOption::new("<mac>", "MAC address (aa:bb:cc:dd:ee:ff)")]
+        }
+        ["interfaces", "ethernet", _, "description"] => {
+            vec![PathOption::new("<text>", "Quoted description string")]
+        }
         ["interfaces", "ethernet", ifname, "vif"] => config
             .interfaces
             .ethernet
@@ -1093,6 +1111,18 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("start", "First IP in dynamic pool"),
             PathOption::new("stop", "Last IP in dynamic pool"),
         ],
+        ["service", "dhcp-server", "network", _, "range", "start" | "stop"] => {
+            vec![PathOption::new("<ip>", "IPv4 address within subnet")]
+        }
+        ["service", "dhcp-server", "network", _, "default-router" | "dns-server" | "ntp-server"] => {
+            vec![PathOption::new("<ip>", "IPv4 address")]
+        }
+        ["service", "dhcp-server", "network", _, "lease"] => {
+            vec![PathOption::new("<seconds>", "Lease duration in seconds (default 3600)")]
+        }
+        ["service", "dhcp-server", "network", _, "domain-name"] => {
+            vec![PathOption::new("<domain>", "DNS domain name (Option 15)")]
+        }
         ["service", "dhcp-server", "network", cidr, "static-mapping"] => config
             .service
             .dhcp_server
@@ -1114,6 +1144,12 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("upstream", "Upstream DNS resolver IP"),
             PathOption::new("register-dhcp-leases", "true | false"),
         ],
+        ["service", "dns-forwarder", "listen-address"] => {
+            vec![PathOption::new("<ip>", "Local IPv4 address to listen on")]
+        }
+        ["service", "dns-forwarder", "upstream"] => {
+            vec![PathOption::new("<ip>", "Upstream DNS resolver IPv4 (e.g. 1.1.1.1)")]
+        }
         ["service", "dns-forwarder", "register-dhcp-leases"] => vec![
             PathOption::new("true", "Register DHCP hostnames in DNS"),
             PathOption::new("false", "Do not register DHCP hostnames"),
