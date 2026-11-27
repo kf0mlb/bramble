@@ -388,13 +388,96 @@ pub fn handle_dhcp_packet(
     }
 }
 
-/// Run the DHCPv4 server loop on `0.0.0.0:67`.
+/// Run the DHCPv4 server loop, binding each pool to its matching LAN interface on Linux.
 pub async fn run_dhcp_server(pools: Vec<SubnetPool>, leases: LeaseTable) -> Result<(), ServiceError> {
     if pools.is_empty() {
         return Ok(());
     }
-    let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 67)).await?;
-    sock.set_broadcast(true)?;
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut handles = Vec::new();
+        for pool in pools {
+            let l = leases.clone();
+            handles.push(tokio::spawn(async move {
+                if let Err(err) = run_pool_server_linux(pool, l).await {
+                    eprintln!("dhcp-server pool error: {err}");
+                }
+            }));
+        }
+        for h in handles {
+            let _ = h.await;
+        }
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 67)).await?;
+        sock.set_broadcast(true)?;
+        serve_dhcp_socket(sock, pools, leases).await
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn run_pool_server_linux(pool: SubnetPool, leases: LeaseTable) -> Result<(), ServiceError> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+
+    let ifname = find_pool_interface(&pool).await;
+    let sock2 = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    sock2.set_reuse_address(true)?;
+    sock2.set_broadcast(true)?;
+    sock2.set_nonblocking(true)?;
+
+    if let Some(ref name) = ifname
+        && let Ok(c_name) = CString::new(name.as_str())
+    {
+        unsafe {
+            libc::setsockopt(
+                sock2.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_BINDTODEVICE,
+                c_name.as_ptr() as *const libc::c_void,
+                (name.len() + 1) as libc::socklen_t,
+            );
+        }
+    }
+
+    let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 67);
+    sock2.bind(&socket2::SockAddr::from(addr))?;
+    let std_sock: std::net::UdpSocket = sock2.into();
+    let sock = UdpSocket::from_std(std_sock)?;
+    serve_dhcp_socket(sock, vec![pool], leases).await
+}
+
+#[cfg(target_os = "linux")]
+async fn find_pool_interface(pool: &SubnetPool) -> Option<String> {
+    let ifaces = bramble_dataplane::linux::interfaces::query_interfaces_async()
+        .await
+        .ok()?;
+    for iface in ifaces {
+        for cidr in &iface.addresses {
+            if let Some((ip_s, _)) = cidr.split_once('/')
+                && let Ok(ip) = ip_s.parse::<Ipv4Addr>()
+                && pool.contains(ip)
+            {
+                return Some(iface.name);
+            }
+        }
+    }
+    None
+}
+
+async fn serve_dhcp_socket(
+    sock: UdpSocket,
+    pools: Vec<SubnetPool>,
+    leases: LeaseTable,
+) -> Result<(), ServiceError> {
     let mut buf = [0u8; 1500];
 
     loop {

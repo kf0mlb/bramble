@@ -168,6 +168,18 @@ cat > "$CFG_DIR/running.json" <<EOF
               "action": "accept",
               "protocol": "tcp",
               "destination": { "port": ["22"] }
+            },
+            "20": {
+              "description": "Allow DHCP from LAN",
+              "action": "accept",
+              "protocol": "udp",
+              "destination": { "port": ["67"] }
+            },
+            "30": {
+              "description": "Allow DNS from LAN",
+              "action": "accept",
+              "protocol": "udp",
+              "destination": { "port": ["53"] }
             }
           }
         },
