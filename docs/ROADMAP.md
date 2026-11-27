@@ -39,24 +39,32 @@
 - [x] First hardware boot, persistent config, `reboot`, and WAN DHCP on ZimaBoard
 - [x] End-to-end LAN → WAN routing, NAT, DHCP server, and DNS soak test on ZimaBoard
 
-## Future / Post-MVP
-- [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
-- [ ] RISC-V (`riscv64gc-unknown-linux-gnu` / `musl`) experimental/testing target (e.g., Orange Pi R2S with SpacemiT K1 + dual RTL8125BG 2.5GbE)
-- [ ] `nf_tables` hardware flowtable offloading & SQM/CAKE QoS traffic shaping
-- [ ] External Dynamic Lists (EDLs) for periodic IP/CIDR blocklist/allowlist updates into `nf_tables` sets
-- [ ] DNS-level blocklists / RPZ sinkhole in built-in DNS forwarder
-- [ ] Dual-WAN failover & Policy-Based Routing (PBR) with link health probes
-- [ ] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
+## Milestone 5 (0.5.0) — Operations & Upgradeability
+- [ ] In-place A/B OS image upgrades from CLI (`update system image <url|file>`) without reflashing storage or overwriting `BRAMBLE_CFG`
 - [ ] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
-- [ ] Remote config backup/restore over HTTPS / WebDAV (with optional passphrase encryption)
-- [x] Operational diagnostics (`ping`, `traceroute`, `show firewall`, `show conntrack`, `reboot`/`poweroff`)
+- [ ] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)
 - [ ] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
 - [ ] Built-in speed / throughput test tool for CLI & SSH benchmarking
-- [ ] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)
+- [ ] Remote config backup/restore over HTTPS / WebDAV (with optional passphrase encryption)
+
+## Milestone 6 (0.6.0) — Security & Filtering
+- [ ] DNS-level blocklists / RPZ sinkhole in built-in DNS forwarder
+- [ ] External Dynamic Lists (EDLs) for periodic IP/CIDR blocklist/allowlist updates into `nf_tables` sets
 - [ ] NetFlow / IPFIX flow export
+
+## Milestone 7 (0.7.0) — Performance & Multi-WAN
+- [ ] `nf_tables` hardware flowtable offloading & SQM/CAKE QoS traffic shaping
+- [ ] Dual-WAN failover & Policy-Based Routing (PBR) with link health probes
 - [ ] VRRP active/passive high availability
+
+## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Platform
+- [ ] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
+- [ ] Dynamic routing (OSPF / BGP) and IPv6 RA / DHCPv6-PD
+- [ ] REST/WebSocket API for a future Web UI or WinBox-style desktop client
+- [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
+- [ ] RISC-V (`riscv64gc-unknown-linux-gnu` / `musl`) experimental/testing target (e.g., Orange Pi R2S with SpacemiT K1 + dual RTL8125BG 2.5GbE)
+
+## Completed Post-MVP Additions
+- [x] Operational diagnostics (`ping`, `traceroute`, `show firewall`, `show conntrack`, `reboot`/`poweroff`)
 - [x] SSH server embedded in `brambled` (`russh`) for remote CLI access
 - [x] Local user accounts & authentication (`system login user`) to protect console and SSH access
-- [ ] In-place A/B OS image upgrades from CLI (`update system image <url|file>`) without reflashing storage or overwriting `BRAMBLE_CFG`
-- [ ] REST/WebSocket API for a future Web UI or WinBox-style desktop client
-- [ ] Dynamic routing (OSPF / BGP) and IPv6 RA / DHCPv6-PD
