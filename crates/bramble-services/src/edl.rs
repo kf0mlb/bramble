@@ -296,6 +296,29 @@ pub fn parse_ripe_announced_prefixes(json_str: &str) -> Result<Vec<String>, Stri
     Ok(cidrs)
 }
 
+fn parse_ripe_country_resources(json_str: &str) -> Result<Vec<String>, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(json_str).map_err(|e| format!("invalid RIPE Stat JSON: {e}"))?;
+    let mut cidrs = Vec::new();
+    if let Some(arr) = val
+        .get("data")
+        .and_then(|d| d.get("resources"))
+        .and_then(|r| r.get("ipv4"))
+        .and_then(|p| p.as_array())
+    {
+        for item in arr {
+            if let Some(prefix) = item.as_str()
+                && let Some((ip_str, plen_str)) = prefix.split_once('/')
+                && ip_str.parse::<Ipv4Addr>().is_ok()
+                && plen_str.parse::<u8>().is_ok_and(|p| p <= 32)
+            {
+                cidrs.push(prefix.to_owned());
+            }
+        }
+    }
+    Ok(cidrs)
+}
+
 /// Periodically download and push both EDLs and GeoIP/ASN sets into `nf_tables`.
 pub async fn run_edl_and_geoip_refresher(
     edls: BTreeMap<String, EdlConfig>,
@@ -401,13 +424,23 @@ fn fetch_geoip_prefixes(cfg: &GeoIpConfig) -> Result<(Vec<Ipv4Addr>, Vec<String>
 
     for cc in &cfg.country {
         let lower = cc.to_ascii_lowercase();
-        let url = format!(
-            "https://raw.githubusercontent.com/herrbischoff/country-ip-blocks/master/ipv4/{lower}.cidr"
+        let ipverse_url = format!(
+            "https://raw.githubusercontent.com/ipverse/country-ip-blocks/master/country/{lower}/ipv4-aggregated.txt"
         );
-        let body = fetch_edl_url(&url)?;
-        let (ips, nets) = parse_edl_text(&body);
-        host_ips.extend(ips);
-        cidrs.extend(nets);
+        match fetch_edl_url(&ipverse_url) {
+            Ok(body) => {
+                let (ips, nets) = parse_edl_text(&body);
+                host_ips.extend(ips);
+                cidrs.extend(nets);
+            }
+            Err(_) => {
+                let ripe_url = format!(
+                    "https://stat.ripe.net/data/country-resource-list/data.json?resource={lower}&v4_format=prefix"
+                );
+                let body = fetch_edl_url(&ripe_url)?;
+                cidrs.extend(parse_ripe_country_resources(&body)?);
+            }
+        }
     }
 
     for asn in &cfg.asn {
