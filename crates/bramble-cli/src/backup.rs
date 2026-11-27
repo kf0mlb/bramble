@@ -12,6 +12,50 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum BackupAuth {
+    #[default]
+    None,
+    Basic {
+        username: String,
+        password: String,
+    },
+    Bearer(String),
+}
+
+impl BackupAuth {
+    pub fn header_value(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Basic { username, password } => {
+                Some(format!("Basic {}", B64.encode(format!("{username}:{password}"))))
+            }
+            Self::Bearer(tok) => Some(format!("Bearer {tok}")),
+        }
+    }
+}
+
+/// Extract `scheme://user:pass@host/...` into `(clean_url, BackupAuth::Basic)` if present.
+pub fn split_url_credentials(url: &str) -> (String, BackupAuth) {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return (url.to_owned(), BackupAuth::None);
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some((userinfo, host_port)) = authority.rsplit_once('@') else {
+        return (url.to_owned(), BackupAuth::None);
+    };
+    let (username, password) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+    let clean = format!("{scheme}://{host_port}{}", &rest[authority_end..]);
+    (
+        clean,
+        BackupAuth::Basic {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        },
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct EncryptedBackupEnvelope {
     bramble_backup_v1: bool,
@@ -83,18 +127,28 @@ pub fn decode_backup_payload(raw: &str, passphrase: Option<&str>) -> Result<Stri
 }
 
 /// Upload a backup payload to `http(s)://` (PUT for WebDAV/HTTPS) or local file path.
-pub fn write_backup_target(target: &str, payload: &str) -> Result<(), String> {
+pub fn write_backup_target(target: &str, payload: &str, auth: &BackupAuth) -> Result<(), String> {
     if target.starts_with("http://") || target.starts_with("https://") {
+        let (clean_url, url_auth) = split_url_credentials(target);
+        let eff_auth = if matches!(auth, BackupAuth::None) {
+            &url_auth
+        } else {
+            auth
+        };
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(5))
             .timeout_write(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(20))
             .build();
-        let resp = agent
-            .put(target)
-            .set("Content-Type", "application/json")
+        let mut req = agent
+            .put(&clean_url)
+            .set("Content-Type", "application/json");
+        if let Some(hdr) = eff_auth.header_value() {
+            req = req.set("Authorization", &hdr);
+        }
+        let resp = req
             .send_string(payload)
-            .map_err(|e| format!("backup upload to `{target}` failed: {e}"))?;
+            .map_err(|e| format!("backup upload to `{clean_url}` failed: {e}"))?;
         let _ = resp.into_string();
         return Ok(());
     }
@@ -104,21 +158,30 @@ pub fn write_backup_target(target: &str, payload: &str) -> Result<(), String> {
 }
 
 /// Download a backup payload from `http(s)://` or read from local file path.
-pub fn read_backup_source(source: &str) -> Result<String, String> {
+pub fn read_backup_source(source: &str, auth: &BackupAuth) -> Result<String, String> {
     if source.starts_with("http://") || source.starts_with("https://") {
+        let (clean_url, url_auth) = split_url_credentials(source);
+        let eff_auth = if matches!(auth, BackupAuth::None) {
+            &url_auth
+        } else {
+            auth
+        };
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(5))
             .timeout_read(Duration::from_secs(20))
             .build();
-        let resp = agent
-            .get(source)
+        let mut req = agent.get(&clean_url);
+        if let Some(hdr) = eff_auth.header_value() {
+            req = req.set("Authorization", &hdr);
+        }
+        let resp = req
             .call()
-            .map_err(|e| format!("backup download from `{source}` failed: {e}"))?;
+            .map_err(|e| format!("backup download from `{clean_url}` failed: {e}"))?;
         let mut buf = String::new();
         resp.into_reader()
             .take(16 * 1024 * 1024)
             .read_to_string(&mut buf)
-            .map_err(|e| format!("backup read from `{source}` failed: {e}"))?;
+            .map_err(|e| format!("backup read from `{clean_url}` failed: {e}"))?;
         return Ok(buf);
     }
     let path = source.strip_prefix("file://").unwrap_or(source);
@@ -142,5 +205,18 @@ mod tests {
         // Correct passphrase restores exact JSON
         let decrypted = decode_backup_payload(&encrypted, Some("hunter2")).unwrap();
         assert_eq!(decrypted, sample);
+    }
+
+    #[test]
+    fn extracts_url_credentials_and_formats_auth_headers() {
+        let (clean, auth) = split_url_credentials("https://alice:s3cr3t@dav.example.com/bramble.json");
+        assert_eq!(clean, "https://dav.example.com/bramble.json");
+        assert_eq!(
+            auth.header_value().as_deref(),
+            Some("Basic YWxpY2U6czNjcjN0")
+        );
+
+        let bearer = BackupAuth::Bearer("tok123".into());
+        assert_eq!(bearer.header_value().as_deref(), Some("Bearer tok123"));
     }
 }

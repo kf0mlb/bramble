@@ -69,12 +69,12 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
   - [ ] `speedtest server 5201` on ZimaBoard + `speedtest client 10.10.1.1 5201 5` (or from another host) to verify LAN TCP throughput
 
 ## 9. Remote Config Backup & Restore (`backup config` / `restore config`)
-- **Unit Tests:** `[x]` `encrypts_and_decrypts_config_backup_roundtrip`, `show_date_and_show_ntp_reflect_config` (`backup config` / `restore config`)
+- **Unit Tests:** `[x]` `encrypts_and_decrypts_config_backup_roundtrip`, `extracts_url_credentials_and_formats_auth_headers`, `show_date_and_show_ntp_reflect_config` (`backup config` / `restore config`)
 - **Hardware / Live Commands:**
   - [ ] `backup config /tmp/test-bak.json passphrase mysecret`
   - [ ] `restore config /tmp/test-bak.json passphrase wrongsecret` (verify decryption error)
   - [ ] `restore config /tmp/test-bak.json passphrase mysecret` (verify clean restore)
-  - [ ] `backup config https://<webdav-or-http-endpoint>/bramble.json passphrase mysecret` + `restore config ...`
+  - [ ] `backup config https://<webdav-or-http-endpoint>/bramble.json passphrase mysecret username <user> password <pass>` + `restore config ...` (or `https://user:pass@...` / `token <bearer>`)
 
 ## 10. Config Commit History (`show system commit`)
 - **Unit Tests:** `[x]` `show_date_and_show_ntp_reflect_config` (`show system commit`)

@@ -371,24 +371,23 @@ impl ShellState {
 
     fn exec_backup_operational(&self, args: &[String]) -> Result<String, String> {
         if args.first().map(String::as_str) != Some("config") || args.len() < 2 {
-            return Err("usage: backup config <url|file> [passphrase <secret>]".into());
+            return Err(
+                "usage: backup config <url|file> [passphrase <secret>] [username <user> password <pass> | token <bearer>]"
+                    .into(),
+            );
         }
         let target = &args[1];
-        let passphrase = match (args.get(2).map(String::as_str), args.get(3)) {
-            (None, None) => None,
-            (Some("passphrase"), Some(p)) if args.len() == 4 => Some(p.as_str()),
-            _ => return Err("usage: backup config <url|file> [passphrase <secret>]".into()),
-        };
+        let (passphrase, auth) = parse_backup_opts(&args[2..])?;
 
         let json = {
             let guard = self.store.lock().expect("config store lock");
             render_json(guard.running()).map_err(|e| e.to_string())?
         };
-        let payload = match passphrase {
+        let payload = match passphrase.as_deref() {
             Some(p) => backup::encrypt_config_json(&json, p)?,
             None => json,
         };
-        backup::write_backup_target(target, &payload)?;
+        backup::write_backup_target(target, &payload, &auth)?;
         if let Some(svc) = &self.services {
             svc.logger().info(
                 "backup",
@@ -414,17 +413,16 @@ impl ShellState {
 
     fn exec_restore_operational(&self, args: &[String]) -> Result<String, String> {
         if args.first().map(String::as_str) != Some("config") || args.len() < 2 {
-            return Err("usage: restore config <url|file> [passphrase <secret>]".into());
+            return Err(
+                "usage: restore config <url|file> [passphrase <secret>] [username <user> password <pass> | token <bearer>]"
+                    .into(),
+            );
         }
         let source = &args[1];
-        let passphrase = match (args.get(2).map(String::as_str), args.get(3)) {
-            (None, None) => None,
-            (Some("passphrase"), Some(p)) if args.len() == 4 => Some(p.as_str()),
-            _ => return Err("usage: restore config <url|file> [passphrase <secret>]".into()),
-        };
+        let (passphrase, auth) = parse_backup_opts(&args[2..])?;
 
-        let raw = backup::read_backup_source(source)?;
-        let json = backup::decode_backup_payload(&raw, passphrase)?;
+        let raw = backup::read_backup_source(source, &auth)?;
+        let json = backup::decode_backup_payload(&raw, passphrase.as_deref())?;
 
         let mut guard = self.store.lock().expect("config store lock");
         guard.load_json_str(&json).map_err(|e| e.to_string())?;
@@ -1284,6 +1282,64 @@ fn show_log(svc: Option<&ServiceManager>, tz_name: Option<&str>, limit: Option<u
         .ok();
     }
     out
+}
+
+fn parse_backup_opts(args: &[String]) -> Result<(Option<String>, backup::BackupAuth), String> {
+    let mut passphrase = None;
+    let mut username = None;
+    let mut password = None;
+    let mut token = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "passphrase" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("expected value after `passphrase`".into());
+                };
+                passphrase = Some(val.clone());
+                i += 2;
+            }
+            "username" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("expected value after `username`".into());
+                };
+                username = Some(val.clone());
+                i += 2;
+            }
+            "password" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("expected value after `password`".into());
+                };
+                password = Some(val.clone());
+                i += 2;
+            }
+            "token" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("expected value after `token`".into());
+                };
+                token = Some(val.clone());
+                i += 2;
+            }
+            other => {
+                return Err(format!(
+                    "unknown backup/restore option `{other}` (expected passphrase, username, password, or token)"
+                ));
+            }
+        }
+    }
+    let auth = if let Some(tok) = token {
+        backup::BackupAuth::Bearer(tok)
+    } else if let Some(u) = username {
+        backup::BackupAuth::Basic {
+            username: u,
+            password: password.unwrap_or_default(),
+        }
+    } else if password.is_some() {
+        return Err("`password` requires `username`".into());
+    } else {
+        backup::BackupAuth::None
+    };
+    Ok((passphrase, auth))
 }
 
 fn show_netwatch(svc: Option<&ServiceManager>) -> String {
