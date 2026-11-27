@@ -68,9 +68,16 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
   - [ ] `speedtest` (or `speedtest wan 10`) from SSH/console (verify latency, download Mbps, upload Mbps)
   - [ ] `speedtest server 5201` on ZimaBoard + `speedtest client 10.10.1.1 5201 5` (or from another host) to verify LAN TCP throughput
 
-## 9. Upcoming Milestone 5 Features (Pending Implementation)
-- [ ] Remote config backup/restore over HTTPS / WebDAV
-- [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm`) — verify/extend existing support
+## 9. Remote Config Backup & Restore (`backup config` / `restore config`)
+- **Unit Tests:** `[x]` `encrypts_and_decrypts_config_backup_roundtrip`, `show_date_and_show_ntp_reflect_config` (`backup config` / `restore config`)
+- **Hardware / Live Commands:**
+  - [ ] `backup config /tmp/test-bak.json passphrase mysecret`
+  - [ ] `restore config /tmp/test-bak.json passphrase wrongsecret` (verify decryption error)
+  - [ ] `restore config /tmp/test-bak.json passphrase mysecret` (verify clean restore)
+  - [ ] `backup config https://<webdav-or-http-endpoint>/bramble.json passphrase mysecret` + `restore config ...`
+
+## 10. Upcoming Milestone 5 Features (Pending Implementation)
+- [ ] Config commit history (`show system commit`)
 
 ## 5. Past Milestones (0–4) Regression & Unverified Commands
 Already verified on ZimaBoard in `0.4.0`:

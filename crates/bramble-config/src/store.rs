@@ -65,6 +65,14 @@ impl ConfigStore {
         Ok(())
     }
 
+    /// Validate a JSON config string and load it into `candidate` (without committing).
+    pub fn load_json_str(&mut self, raw: &str) -> Result<(), ConfigError> {
+        let cfg: Config = serde_json::from_str(raw)?;
+        cfg.validate()?;
+        self.candidate = cfg;
+        Ok(())
+    }
+
     /// Load a JSON config or flat `set`-command script into the `candidate`
     /// configuration (without committing).
     pub fn load_file(&mut self, path: &Path) -> Result<(), ConfigError> {

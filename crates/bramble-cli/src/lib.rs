@@ -1,5 +1,6 @@
 //! Interactive VyOS-style CLI and command parser for Bramble.
 
+pub mod backup;
 pub mod diag;
 pub mod speedtest;
 pub mod ssh;
@@ -254,6 +255,8 @@ impl ShellState {
             "speedtest" => speedtest::run_speedtest(&tokens[1..]).map(Some),
             "monitor" => self.exec_monitor_operational(&tokens[1..]).map(Some),
             "update" => self.exec_update_operational(&tokens[1..]).map(Some),
+            "backup" => self.exec_backup_operational(&tokens[1..]).map(Some),
+            "restore" => self.exec_restore_operational(&tokens[1..]).map(Some),
             "reboot" => exec_power(true).map(Some),
             "poweroff" => exec_power(false).map(Some),
             "help" => Ok(Some(operational_help().into())),
@@ -344,6 +347,81 @@ impl ShellState {
             outcome.version.as_deref().unwrap_or("unknown"),
             outcome.target_slot.label()
         ))
+    }
+
+    fn exec_backup_operational(&self, args: &[String]) -> Result<String, String> {
+        if args.first().map(String::as_str) != Some("config") || args.len() < 2 {
+            return Err("usage: backup config <url|file> [passphrase <secret>]".into());
+        }
+        let target = &args[1];
+        let passphrase = match (args.get(2).map(String::as_str), args.get(3)) {
+            (None, None) => None,
+            (Some("passphrase"), Some(p)) if args.len() == 4 => Some(p.as_str()),
+            _ => return Err("usage: backup config <url|file> [passphrase <secret>]".into()),
+        };
+
+        let json = {
+            let guard = self.store.lock().expect("config store lock");
+            render_json(guard.running()).map_err(|e| e.to_string())?
+        };
+        let payload = match passphrase {
+            Some(p) => backup::encrypt_config_json(&json, p)?,
+            None => json,
+        };
+        backup::write_backup_target(target, &payload)?;
+        if let Some(svc) = &self.services {
+            svc.logger().info(
+                "backup",
+                format!(
+                    "backed up running config to {target} ({})",
+                    if passphrase.is_some() {
+                        "encrypted"
+                    } else {
+                        "plaintext"
+                    }
+                ),
+            );
+        }
+        Ok(format!(
+            "Configuration backed up to {target} ({}).\n",
+            if passphrase.is_some() {
+                "encrypted"
+            } else {
+                "plaintext"
+            }
+        ))
+    }
+
+    fn exec_restore_operational(&self, args: &[String]) -> Result<String, String> {
+        if args.first().map(String::as_str) != Some("config") || args.len() < 2 {
+            return Err("usage: restore config <url|file> [passphrase <secret>]".into());
+        }
+        let source = &args[1];
+        let passphrase = match (args.get(2).map(String::as_str), args.get(3)) {
+            (None, None) => None,
+            (Some("passphrase"), Some(p)) if args.len() == 4 => Some(p.as_str()),
+            _ => return Err("usage: restore config <url|file> [passphrase <secret>]".into()),
+        };
+
+        let raw = backup::read_backup_source(source)?;
+        let json = backup::decode_backup_payload(&raw, passphrase)?;
+
+        let mut guard = self.store.lock().expect("config store lock");
+        guard.load_json_str(&json).map_err(|e| e.to_string())?;
+        let rev = guard.commit().map_err(|e| e.to_string())?;
+        let note = apply_dataplane(guard.running())?;
+        if let Some(svc) = &self.services {
+            svc.reconcile(guard.running()).map_err(|e| e.to_string())?;
+            svc.logger()
+                .notice("backup", format!("restored config from {source}"));
+        }
+        if let Some(path) = &self.config_path {
+            guard.save_json_file(path).map_err(|e| e.to_string())?;
+        }
+        Ok(match rev {
+            Some(r) => format!("Restored configuration from {source} (revision {r}){note}.\n"),
+            None => format!("Restored configuration from {source} (no changes){note}.\n"),
+        })
     }
 
     fn exec_show_operational(&self, args: &[String]) -> Result<String, String> {
@@ -738,6 +816,8 @@ impl Completer for BrambleHelper {
                 "show",
                 "monitor",
                 "update",
+                "backup",
+                "restore",
                 "speedtest",
                 "ping",
                 "traceroute",
@@ -756,6 +836,9 @@ impl Completer for BrambleHelper {
                 vec!["system".into(), "traffic".into()]
             }
             (Mode::Operational, Some("update")) if parts.len() == 1 => vec!["system".into()],
+            (Mode::Operational, Some("backup" | "restore")) if parts.len() == 1 => {
+                vec!["config".into()]
+            }
             (Mode::Operational, Some("update")) if parts.len() == 2 && parts[1] == "system" => {
                 vec!["image".into()]
             }
@@ -1215,7 +1298,7 @@ fn show_netwatch(svc: Option<&ServiceManager>) -> String {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -1360,5 +1443,15 @@ mod tests {
         let nw = shell.execute("show netwatch").unwrap().unwrap();
         assert!(nw.contains("Netwatch"));
         assert!(shell.execute("update system image").is_err());
+
+        let backup_path = std::env::temp_dir().join("bramble_test_backup.json");
+        let bcmd = format!("backup config {} passphrase secretpw", backup_path.display());
+        let bout = shell.execute(&bcmd).unwrap().unwrap();
+        assert!(bout.contains("encrypted"));
+
+        let rcmd = format!("restore config {} passphrase secretpw", backup_path.display());
+        let rout = shell.execute(&rcmd).unwrap().unwrap();
+        assert!(rout.contains("Restored configuration"));
+        let _ = std::fs::remove_file(&backup_path);
     }
 }
