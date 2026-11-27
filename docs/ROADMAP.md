@@ -51,6 +51,7 @@
 - [ ] Remote config backup/restore over HTTPS / WebDAV (with optional passphrase encryption)
 - [x] Operational diagnostics (`ping`, `traceroute`, `show firewall`, `show conntrack`, `reboot`/`poweroff`)
 - [ ] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
+- [ ] Built-in speed / throughput test tool for CLI & SSH benchmarking
 - [ ] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)
 - [ ] NetFlow / IPFIX flow export
 - [ ] VRRP active/passive high availability
