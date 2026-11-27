@@ -83,11 +83,30 @@ impl Config {
                     "firewall policy references unknown source zone `{from_zone}`"
                 )));
             }
-            for to_zone in targets.keys() {
+            for (to_zone, policy) in targets {
                 if !self.zone_exists(to_zone) {
                     return Err(ConfigError::Validation(format!(
                         "firewall policy references unknown destination zone `{to_zone}`"
                     )));
+                }
+                for (rnum, rule) in &policy.rules {
+                    for (side, ep) in [("source", &rule.source), ("destination", &rule.destination)]
+                    {
+                        if let Some(edl_name) = &ep.edl
+                            && !self.firewall.edl.contains_key(edl_name)
+                        {
+                            return Err(ConfigError::Validation(format!(
+                                "firewall policy {from_zone}->{to_zone} rule {rnum} {side} references unknown edl `{edl_name}`"
+                            )));
+                        }
+                        if let Some(geo_name) = &ep.geoip
+                            && !self.firewall.geoip.contains_key(geo_name)
+                        {
+                            return Err(ConfigError::Validation(format!(
+                                "firewall policy {from_zone}->{to_zone} rule {rnum} {side} references unknown geoip `{geo_name}`"
+                            )));
+                        }
+                    }
                 }
             }
         }
@@ -304,8 +323,6 @@ pub struct FirewallConfig {
 pub struct GeoIpConfig {
     pub country: Vec<String>,
     pub asn: Vec<String>,
-    pub action: FirewallAction,
-    pub direction: EdlDirection,
     pub refresh_hours: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -316,29 +333,8 @@ impl Default for GeoIpConfig {
         Self {
             country: Vec::new(),
             asn: Vec::new(),
-            action: FirewallAction::Drop,
-            direction: EdlDirection::Inbound,
             refresh_hours: 168,
             description: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EdlDirection {
-    #[default]
-    Inbound,
-    Outbound,
-    Both,
-}
-
-impl EdlDirection {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Inbound => "inbound",
-            Self::Outbound => "outbound",
-            Self::Both => "both",
         }
     }
 }
@@ -348,8 +344,6 @@ impl EdlDirection {
 pub struct EdlConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    pub action: FirewallAction,
-    pub direction: EdlDirection,
     pub refresh_hours: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -359,8 +353,6 @@ impl Default for EdlConfig {
     fn default() -> Self {
         Self {
             url: None,
-            action: FirewallAction::Drop,
-            direction: EdlDirection::Inbound,
             refresh_hours: 24,
             description: None,
         }
@@ -430,6 +422,10 @@ pub struct RuleEndpoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     pub port: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edl: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geoip: Option<String>,
 }
 
 /// Source and destination NAT configuration.

@@ -23,16 +23,18 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
   - [ ] From LAN client: `nslookup ads.example.com 10.10.1.1` (verify `0.0.0.0` sinkhole response & `Blocked queries` increment)
   - [ ] Optional: `set service dns-forwarder blocklist https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` + `commit`
 
-## 3. External Dynamic Lists (EDLs) into `nf_tables` Sets
+## 3. External Dynamic Lists (EDLs) as Policy Objects
 - **Unit Tests:** `[x]` `firewall_edl_config_and_render`, `edl_parses_spamhaus_and_host_lists`
 - **Hardware / Live Commands:**
-  - [ ] `set firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt` + `set firewall edl spamhaus action drop` + `commit`
+  - [ ] `set firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt`
+  - [ ] `set firewall policy from wan to local rule 10 action drop` + `set firewall policy from wan to local rule 10 source edl spamhaus` + `commit`
   - [ ] `show firewall edl` (verify loaded CIDR/IP counts and refresh timestamp)
 
-## 4. GeoIP / ASN-Based `nf_tables` Prefix Sets
+## 4. GeoIP / ASN-Based Policy Objects
 - **Unit Tests:** `[x]` `firewall_geoip_config_and_render`, `geoip_parses_ripe_asn_json`
 - **Hardware / Live Commands:**
-  - [ ] `set firewall geoip block_kp country KP` + `set firewall geoip block_kp action drop` + `commit`
+  - [ ] `set firewall geoip block_kp country KP`
+  - [ ] `set firewall policy from wan to local rule 20 action drop` + `set firewall policy from wan to local rule 20 source geoip block_kp` + `commit`
   - [ ] `show firewall geoip` (verify loaded prefix count and refresh timestamp)
 
 ## 5. Rate-Limiting, SYN-Flood & WAN Bogon/Martian Protection Presets

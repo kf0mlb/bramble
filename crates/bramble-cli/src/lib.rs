@@ -1669,9 +1669,7 @@ fn show_firewall_edl(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> Str
     if list.is_empty() {
         return "No firewall EDLs configured.\n".into();
     }
-    let mut out = String::from(
-        "Name             Action   Direction  IPs     CIDRs   Last Refresh\n",
-    );
+    let mut out = String::from("Name             IPs     CIDRs   Last Refresh\n");
     for e in list {
         let refresh = e
             .last_refresh_unix
@@ -1679,13 +1677,8 @@ fn show_firewall_edl(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> Str
             .unwrap_or_else(|| "-".into());
         writeln!(
             out,
-            "{:<16} {:<8} {:<10} {:<7} {:<7} {}",
-            e.name,
-            e.action,
-            e.direction.as_str(),
-            e.ip_count,
-            e.cidr_count,
-            refresh
+            "{:<16} {:<7} {:<7} {}",
+            e.name, e.ip_count, e.cidr_count, refresh
         )
         .ok();
         if let Some(err) = &e.last_error {
@@ -1703,9 +1696,8 @@ fn show_firewall_geoip(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> S
     if list.is_empty() {
         return "No firewall GeoIP/ASN sets configured.\n".into();
     }
-    let mut out = String::from(
-        "Name             Action   Direction  Prefixes  Targets             Last Refresh\n",
-    );
+    let mut out =
+        String::from("Name             Prefixes  Targets             Last Refresh\n");
     for e in list {
         let refresh = e
             .last_refresh_unix
@@ -1715,10 +1707,8 @@ fn show_firewall_geoip(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> S
         targets.extend(e.asns.iter().cloned());
         writeln!(
             out,
-            "{:<16} {:<8} {:<10} {:<9} {:<19} {}",
+            "{:<16} {:<9} {:<19} {}",
             e.name,
-            e.action,
-            e.direction.as_str(),
             e.cidr_count,
             targets.join(","),
             refresh

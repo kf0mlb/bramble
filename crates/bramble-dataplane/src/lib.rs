@@ -44,12 +44,10 @@ pub struct RouteStatus {
     pub interface: Option<String>,
 }
 
-/// Compiled EDL payload pushed to `nf_tables` (`edl_filter` chain + named sets).
+/// Compiled EDL/GeoIP payload pushed to `nf_tables` object chains (`obj_<name>_s`/`_d`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EdlDataplaneEntry {
     pub name: String,
-    pub action: bramble_config::FirewallAction,
-    pub direction: bramble_config::EdlDirection,
     pub host_ips: Vec<std::net::Ipv4Addr>,
     pub cidrs: Vec<String>,
 }

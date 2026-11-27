@@ -528,6 +528,12 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             "port" => {
                                 push_unique(&mut rule.source.port, need(path, 9, "port")?)
                             }
+                            "edl" => {
+                                rule.source.edl = Some(need(path, 9, "edl name")?.to_owned())
+                            }
+                            "geoip" => {
+                                rule.source.geoip = Some(need(path, 9, "geoip name")?.to_owned())
+                            }
                             other => {
                                 return Err(ConfigError::InvalidPath(format!("source {other}")));
                             }
@@ -539,6 +545,13 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             }
                             "port" => {
                                 push_unique(&mut rule.destination.port, need(path, 9, "port")?)
+                            }
+                            "edl" => {
+                                rule.destination.edl = Some(need(path, 9, "edl name")?.to_owned())
+                            }
+                            "geoip" => {
+                                rule.destination.geoip =
+                                    Some(need(path, 9, "geoip name")?.to_owned())
                             }
                             other => {
                                 return Err(ConfigError::InvalidPath(format!(
@@ -567,22 +580,6 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             });
                         }
                         entry.url = Some(url.to_owned());
-                    }
-                    "action" => entry.action = parse_action(need(path, 3, "action")?)?,
-                    "direction" => {
-                        let raw = need(path, 3, "inbound|outbound|both")?;
-                        entry.direction = match raw {
-                            "inbound" => crate::schema::EdlDirection::Inbound,
-                            "outbound" => crate::schema::EdlDirection::Outbound,
-                            "both" => crate::schema::EdlDirection::Both,
-                            _ => {
-                                return Err(ConfigError::InvalidValue {
-                                    field: "firewall edl direction".into(),
-                                    value: raw.into(),
-                                    reason: "expected inbound, outbound, or both".into(),
-                                });
-                            }
-                        };
                     }
                     "refresh" => {
                         let raw = need(path, 3, "hours")?;
@@ -637,22 +634,6 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             });
                         }
                         push_unique(&mut entry.asn, &format!("AS{digits}"));
-                    }
-                    "action" => entry.action = parse_action(need(path, 3, "action")?)?,
-                    "direction" => {
-                        let raw = need(path, 3, "inbound|outbound|both")?;
-                        entry.direction = match raw {
-                            "inbound" => crate::schema::EdlDirection::Inbound,
-                            "outbound" => crate::schema::EdlDirection::Outbound,
-                            "both" => crate::schema::EdlDirection::Both,
-                            _ => {
-                                return Err(ConfigError::InvalidValue {
-                                    field: "firewall geoip direction".into(),
-                                    value: raw.into(),
-                                    reason: "expected inbound, outbound, or both".into(),
-                                });
-                            }
-                        };
                     }
                     "refresh" => {
                         let raw = need(path, 3, "hours")?;
@@ -1373,20 +1354,8 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["firewall", "geoip", _] => vec![
             PathOption::new("country", "2-letter ISO country code (e.g. CN, RU)"),
             PathOption::new("asn", "Autonomous System Number (e.g. AS4134)"),
-            PathOption::new("action", "drop | accept | reject"),
-            PathOption::new("direction", "inbound | outbound | both"),
             PathOption::new("refresh", "Refresh interval in hours (default 168)"),
-            PathOption::new("description", "GeoIP rule description"),
-        ],
-        ["firewall", "geoip", _, "action"] => vec![
-            PathOption::new("drop", "Silently drop matching traffic"),
-            PathOption::new("accept", "Allow matching traffic"),
-            PathOption::new("reject", "Reject matching traffic"),
-        ],
-        ["firewall", "geoip", _, "direction"] => vec![
-            PathOption::new("inbound", "Match source IP (saddr)"),
-            PathOption::new("outbound", "Match destination IP (daddr)"),
-            PathOption::new("both", "Match either source or destination IP"),
+            PathOption::new("description", "GeoIP object description"),
         ],
         ["firewall", "edl"] => config
             .firewall
@@ -1396,20 +1365,8 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             .collect(),
         ["firewall", "edl", _] => vec![
             PathOption::new("url", "HTTP(S) URL of IP/CIDR list"),
-            PathOption::new("action", "drop | accept | reject"),
-            PathOption::new("direction", "inbound | outbound | both"),
             PathOption::new("refresh", "Refresh interval in hours (default 24)"),
-            PathOption::new("description", "EDL description"),
-        ],
-        ["firewall", "edl", _, "action"] => vec![
-            PathOption::new("drop", "Silently drop matching traffic"),
-            PathOption::new("accept", "Allow matching traffic"),
-            PathOption::new("reject", "Reject matching traffic"),
-        ],
-        ["firewall", "edl", _, "direction"] => vec![
-            PathOption::new("inbound", "Match source IP (saddr)"),
-            PathOption::new("outbound", "Match destination IP (daddr)"),
-            PathOption::new("both", "Match either source or destination IP"),
+            PathOption::new("description", "EDL object description"),
         ],
         ["firewall", "zone"] => config
             .firewall
@@ -1507,6 +1464,28 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("drop", "Silently drop matching traffic"),
             PathOption::new("reject", "Reject matching traffic"),
         ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "source" | "destination"] => vec![
+            PathOption::new("address", "IP or CIDR address"),
+            PathOption::new("port", "TCP/UDP port number"),
+            PathOption::new("edl", "Configured External Dynamic List object"),
+            PathOption::new("geoip", "Configured GeoIP/ASN object"),
+        ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "source" | "destination", "edl"] => {
+            config
+                .firewall
+                .edl
+                .keys()
+                .map(|k| PathOption::new(k, "Configured EDL object"))
+                .collect()
+        }
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "source" | "destination", "geoip"] => {
+            config
+                .firewall
+                .geoip
+                .keys()
+                .map(|k| PathOption::new(k, "Configured GeoIP/ASN object"))
+                .collect()
+        }
         ["firewall", "policy", "from", _, "to", _, "rule", _, "protocol"] => vec![
             PathOption::new("tcp", "TCP protocol"),
             PathOption::new("udp", "UDP protocol"),
@@ -1516,10 +1495,6 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["firewall", "policy", "from", _, "to", _, "rule", _, "log"] => vec![
             PathOption::new("enable", "Enable packet logging"),
             PathOption::new("disable", "Disable packet logging"),
-        ],
-        ["firewall", "policy", "from", _, "to", _, "rule", _, "source" | "destination"] => vec![
-            PathOption::new("address", "IP/CIDR or address-group"),
-            PathOption::new("port", "Port number, range, or port-group"),
         ],
         ["nat"] => vec![
             PathOption::new("source", "Source NAT (masquerade / SNAT)"),

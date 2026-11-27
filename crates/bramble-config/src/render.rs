@@ -162,13 +162,43 @@ pub fn render_curly(config: &Config) -> String {
                     if let Some(proto) = &rule.protocol {
                         writeln!(out, "            protocol {}", quote(proto)).ok();
                     }
-                    if rule.destination.address.is_some() || !rule.destination.port.is_empty() {
+                    if rule.source.address.is_some()
+                        || !rule.source.port.is_empty()
+                        || rule.source.edl.is_some()
+                        || rule.source.geoip.is_some()
+                    {
+                        writeln!(out, "            source {{").ok();
+                        if let Some(addr) = &rule.source.address {
+                            writeln!(out, "                address {}", quote(addr)).ok();
+                        }
+                        for p in &rule.source.port {
+                            writeln!(out, "                port {}", quote(p)).ok();
+                        }
+                        if let Some(edl) = &rule.source.edl {
+                            writeln!(out, "                edl {}", quote(edl)).ok();
+                        }
+                        if let Some(geo) = &rule.source.geoip {
+                            writeln!(out, "                geoip {}", quote(geo)).ok();
+                        }
+                        writeln!(out, "            }}").ok();
+                    }
+                    if rule.destination.address.is_some()
+                        || !rule.destination.port.is_empty()
+                        || rule.destination.edl.is_some()
+                        || rule.destination.geoip.is_some()
+                    {
                         writeln!(out, "            destination {{").ok();
                         if let Some(addr) = &rule.destination.address {
                             writeln!(out, "                address {}", quote(addr)).ok();
                         }
                         for p in &rule.destination.port {
                             writeln!(out, "                port {}", quote(p)).ok();
+                        }
+                        if let Some(edl) = &rule.destination.edl {
+                            writeln!(out, "                edl {}", quote(edl)).ok();
+                        }
+                        if let Some(geo) = &rule.destination.geoip {
+                            writeln!(out, "                geoip {}", quote(geo)).ok();
                         }
                         writeln!(out, "            }}").ok();
                     }
@@ -188,8 +218,6 @@ pub fn render_curly(config: &Config) -> String {
             if let Some(u) = &edl.url {
                 writeln!(out, "        url {}", quote(u)).ok();
             }
-            writeln!(out, "        action {}", edl.action).ok();
-            writeln!(out, "        direction {}", edl.direction.as_str()).ok();
             writeln!(out, "        refresh {}", edl.refresh_hours).ok();
             if let Some(desc) = &edl.description {
                 writeln!(out, "        description {}", quote(desc)).ok();
@@ -204,8 +232,6 @@ pub fn render_curly(config: &Config) -> String {
             for asn in &geo.asn {
                 writeln!(out, "        asn {}", quote(asn)).ok();
             }
-            writeln!(out, "        action {}", geo.action).ok();
-            writeln!(out, "        direction {}", geo.direction.as_str()).ok();
             writeln!(out, "        refresh {}", geo.refresh_hours).ok();
             if let Some(desc) = &geo.description {
                 writeln!(out, "        description {}", quote(desc)).ok();
@@ -468,11 +494,67 @@ pub fn render_commands(config: &Config) -> String {
                     )
                     .ok();
                 }
+                if let Some(addr) = &rule.source.address {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} source address {}",
+                        quote(addr)
+                    )
+                    .ok();
+                }
+                for p in &rule.source.port {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} source port {}",
+                        quote(p)
+                    )
+                    .ok();
+                }
+                if let Some(edl) = &rule.source.edl {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} source edl {}",
+                        quote(edl)
+                    )
+                    .ok();
+                }
+                if let Some(geo) = &rule.source.geoip {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} source geoip {}",
+                        quote(geo)
+                    )
+                    .ok();
+                }
+                if let Some(addr) = &rule.destination.address {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} destination address {}",
+                        quote(addr)
+                    )
+                    .ok();
+                }
                 for p in &rule.destination.port {
                     writeln!(
                         out,
                         "set firewall policy from {from_z} to {to_z} rule {rnum} destination port {}",
                         quote(p)
+                    )
+                    .ok();
+                }
+                if let Some(edl) = &rule.destination.edl {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} destination edl {}",
+                        quote(edl)
+                    )
+                    .ok();
+                }
+                if let Some(geo) = &rule.destination.geoip {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} destination geoip {}",
+                        quote(geo)
                     )
                     .ok();
                 }
@@ -504,13 +586,6 @@ pub fn render_commands(config: &Config) -> String {
         if let Some(u) = &edl.url {
             writeln!(out, "set firewall edl {name} url {}", quote(u)).ok();
         }
-        writeln!(out, "set firewall edl {name} action {}", edl.action).ok();
-        writeln!(
-            out,
-            "set firewall edl {name} direction {}",
-            edl.direction.as_str()
-        )
-        .ok();
         writeln!(out, "set firewall edl {name} refresh {}", edl.refresh_hours).ok();
         if let Some(desc) = &edl.description {
             writeln!(out, "set firewall edl {name} description {}", quote(desc)).ok();
@@ -523,13 +598,6 @@ pub fn render_commands(config: &Config) -> String {
         for asn in &geo.asn {
             writeln!(out, "set firewall geoip {name} asn {}", quote(asn)).ok();
         }
-        writeln!(out, "set firewall geoip {name} action {}", geo.action).ok();
-        writeln!(
-            out,
-            "set firewall geoip {name} direction {}",
-            geo.direction.as_str()
-        )
-        .ok();
         writeln!(out, "set firewall geoip {name} refresh {}", geo.refresh_hours).ok();
         if let Some(desc) = &geo.description {
             writeln!(out, "set firewall geoip {name} description {}", quote(desc)).ok();

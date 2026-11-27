@@ -96,6 +96,15 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     batch.add(&table, MsgType::Del);
     batch.add(&table, MsgType::Add);
 
+    // Create object chains (`obj_<name>_s` / `_d`) before zone-pair chains so rules can jump to them.
+    for obj_name in &plan.object_names {
+        for suffix in ["s", "d"] {
+            let cname = cstr(&format!("obj_{obj_name}_{suffix}"))?;
+            let chain = Chain::new(&cname, &table);
+            batch.add(&chain, MsgType::Add);
+        }
+    }
+
     // Create all zone-pair chains first so base chains can jump to them.
     let mut chain_objs: Vec<(Chain<'_>, &ZoneChain)> = Vec::with_capacity(plan.zone_chains.len());
     for zc in &plan.zone_chains {
@@ -108,21 +117,14 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     // Populate each zone-pair chain with its rules + default action.
     for (chain, zc) in &chain_objs {
         for (id, rule_cfg) in &zc.rules {
-            let mut rule = Rule::new(chain);
             let prefix = format!("bramble:{}-{}:{id} ", zc.from_zone, zc.to_zone);
-            build_rule_exprs(&mut rule, rule_cfg, &prefix)?;
-            batch.add(&rule, MsgType::Add);
+            add_policy_rule(&mut batch, chain, rule_cfg, &prefix)?;
         }
         let mut default_rule = Rule::new(chain);
         default_rule.add_expr(&Counter);
         default_rule.add_expr(&action_to_verdict(zc.default_action));
         batch.add(&default_rule, MsgType::Add);
     }
-
-    // Dedicated EDL filter chain (populated/refreshed asynchronously by `apply_edl_sets`).
-    let edl_name = cstr("edl_filter")?;
-    let edl_chain = Chain::new(&edl_name, &table);
-    batch.add(&edl_chain, MsgType::Add);
 
     // Base chains: input, forward, output.
     let input_name = cstr("input")?;
@@ -138,13 +140,6 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     }
     if plan.wan_bogon_protection {
         add_wan_bogon_protection(&mut batch, &input_chain, plan)?;
-    }
-    {
-        let mut edl_jump = Rule::new(&input_chain);
-        edl_jump.add_expr(&Verdict::Jump {
-            chain: cstr("edl_filter")?,
-        });
-        batch.add(&edl_jump, MsgType::Add);
     }
     for (ifname, zone) in &plan.iface_to_zone {
         let target = cstr(&format!("zone_{zone}_to_local"))?;
@@ -167,13 +162,6 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     }
     if plan.wan_bogon_protection {
         add_wan_bogon_protection(&mut batch, &forward_chain, plan)?;
-    }
-    {
-        let mut edl_jump = Rule::new(&forward_chain);
-        edl_jump.add_expr(&Verdict::Jump {
-            chain: cstr("edl_filter")?,
-        });
-        batch.add(&edl_jump, MsgType::Add);
     }
     for (iif, from_z) in &plan.iface_to_zone {
         for (oif, to_z) in &plan.iface_to_zone {
@@ -490,11 +478,29 @@ impl Expression for NftLimit {
     }
 }
 
-fn build_rule_exprs(
-    rule: &mut Rule<'_>,
-    cfg: &FirewallRule,
-    log_prefix: &str,
-) -> Result<(), DataplaneError> {
+struct NftMetaSetMark;
+
+impl Expression for NftMetaSetMark {
+    fn to_expr(&self, _rule: &Rule) -> std::ptr::NonNull<nftnl_sys::nftnl_expr> {
+        unsafe {
+            let expr = nftnl_sys::nftnl_expr_alloc(c"meta".as_ptr());
+            assert!(!expr.is_null(), "failed to allocate nftnl meta expr");
+            nftnl_sys::nftnl_expr_set_u32(
+                expr,
+                nftnl_sys::NFTNL_EXPR_META_KEY as u16,
+                3, // NFT_META_MARK
+            );
+            nftnl_sys::nftnl_expr_set_u32(
+                expr,
+                nftnl_sys::NFTNL_EXPR_META_SREG as u16,
+                1, // NFT_REG_1
+            );
+            std::ptr::NonNull::new_unchecked(expr)
+        }
+    }
+}
+
+fn add_static_match_exprs(rule: &mut Rule<'_>, cfg: &FirewallRule) -> Result<(), DataplaneError> {
     if let Some(proto) = &cfg.protocol
         && proto != "all"
     {
@@ -515,21 +521,91 @@ fn build_rule_exprs(
         rule.add_expr(&nft_expr!(payload tcp dport));
         rule.add_expr(&Cmp::new(CmpOp::Eq, &port.to_be_bytes()[..]));
     }
+    Ok(())
+}
+
+fn add_policy_rule<'a>(
+    batch: &mut Batch,
+    chain: &'a Chain<'a>,
+    cfg: &FirewallRule,
+    log_prefix: &str,
+) -> Result<(), DataplaneError> {
+    let mut obj_chains = Vec::new();
+    if let Some(edl) = &cfg.source.edl {
+        obj_chains.push(format!("obj_edl_{edl}_s"));
+    }
+    if let Some(geo) = &cfg.source.geoip {
+        obj_chains.push(format!("obj_geo_{geo}_s"));
+    }
+    if let Some(edl) = &cfg.destination.edl {
+        obj_chains.push(format!("obj_edl_{edl}_d"));
+    }
+    if let Some(geo) = &cfg.destination.geoip {
+        obj_chains.push(format!("obj_geo_{geo}_d"));
+    }
+
+    if obj_chains.is_empty() {
+        let mut rule = Rule::new(chain);
+        add_static_match_exprs(&mut rule, cfg)?;
+        if let Some(pps) = cfg.rate_limit_per_sec {
+            rule.add_expr(&NftLimit {
+                rate: u64::from(pps),
+                unit: 1,
+                burst: pps.saturating_mul(2).max(5),
+                invert: false,
+            });
+        }
+        rule.add_expr(&Counter);
+        if cfg.log {
+            rule.add_expr(&NftLog {
+                prefix: cstr(log_prefix)?,
+            });
+        }
+        rule.add_expr(&action_to_verdict(cfg.action));
+        batch.add(&rule, MsgType::Add);
+        return Ok(());
+    }
+
+    let mut first = Rule::new(chain);
+    add_static_match_exprs(&mut first, cfg)?;
+    first.add_expr(&Immediate::new(&0u32.to_ne_bytes()[..], Register::Reg1));
+    first.add_expr(&NftMetaSetMark);
+    first.add_expr(&Verdict::Jump {
+        chain: cstr(&obj_chains[0])?,
+    });
+    batch.add(&first, MsgType::Add);
+
+    for next_chain in &obj_chains[1..] {
+        let mut step = Rule::new(chain);
+        step.add_expr(&nft_expr!(meta mark));
+        step.add_expr(&Cmp::new(CmpOp::Eq, &1u32.to_ne_bytes()[..]));
+        step.add_expr(&Immediate::new(&0u32.to_ne_bytes()[..], Register::Reg1));
+        step.add_expr(&NftMetaSetMark);
+        step.add_expr(&Verdict::Jump {
+            chain: cstr(next_chain)?,
+        });
+        batch.add(&step, MsgType::Add);
+    }
+
+    let mut final_rule = Rule::new(chain);
+    final_rule.add_expr(&nft_expr!(meta mark));
+    final_rule.add_expr(&Cmp::new(CmpOp::Eq, &1u32.to_ne_bytes()[..]));
     if let Some(pps) = cfg.rate_limit_per_sec {
-        rule.add_expr(&NftLimit {
+        final_rule.add_expr(&NftLimit {
             rate: u64::from(pps),
             unit: 1,
             burst: pps.saturating_mul(2).max(5),
             invert: false,
         });
     }
-    rule.add_expr(&Counter);
+    final_rule.add_expr(&Counter);
     if cfg.log {
-        rule.add_expr(&NftLog {
+        final_rule.add_expr(&NftLog {
             prefix: cstr(log_prefix)?,
         });
     }
-    rule.add_expr(&action_to_verdict(cfg.action));
+    final_rule.add_expr(&action_to_verdict(cfg.action));
+    batch.add(&final_rule, MsgType::Add);
     Ok(())
 }
 
@@ -605,19 +681,26 @@ fn has_nlmsg_done(mut buf: &[u8]) -> bool {
     false
 }
 
-/// Atomically replace `edl_filter` rules and `edl_<name>` `nf_tables` sets.
+/// Atomically replace `obj_<name>_s`/`_d` chains and `set_<name>` `nf_tables` sets.
 pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), DataplaneError> {
-    use bramble_config::EdlDirection;
     use std::net::Ipv4Addr;
 
     let table_name = cstr(TABLE_NAME)?;
     let table = Table::new(&table_name, ProtoFamily::Inet);
-    let edl_name = cstr("edl_filter")?;
-    let edl_chain = Chain::new(&edl_name, &table);
 
-    // 1. Flush existing rules in `edl_filter` so referenced sets can be replaced cleanly.
+    let mut chain_names: Vec<CString> = Vec::with_capacity(entries.len() * 2);
+    for entry in entries {
+        chain_names.push(cstr(&format!("obj_{}_s", entry.name))?);
+        chain_names.push(cstr(&format!("obj_{}_d", entry.name))?);
+    }
+
+    // 1. Ensure object chains exist and flush their existing rules so referenced sets can be replaced cleanly.
     let mut flush_batch = Batch::new();
-    flush_batch.add(&Rule::new(&edl_chain), MsgType::Del);
+    for cname in &chain_names {
+        let chain = Chain::new(cname, &table);
+        flush_batch.add(&chain, MsgType::Add);
+        flush_batch.add(&Rule::new(&chain), MsgType::Del);
+    }
     let _ = send_batch(flush_batch.finalize());
 
     let mut set_storage: Vec<Set<'_, Ipv4Addr>> = Vec::new();
@@ -625,7 +708,7 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
 
     for (idx, entry) in entries.iter().enumerate() {
         if !entry.host_ips.is_empty() {
-            let sname = cstr(&format!("edl_{}", entry.name))?;
+            let sname = cstr(&format!("set_{}", entry.name))?;
             set_names.push(sname);
             let sname_ref = set_names.last().unwrap();
             let mut set = Set::new_named(sname_ref, (idx + 1) as u32, &table, ProtoFamily::Inet);
@@ -643,15 +726,12 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
         let _ = send_batch(del_set.finalize());
     }
 
-    // 3. Create new sets, populate elements, and add `edl_filter` rules atomically.
+    // 3. Create new sets, populate elements, and add `obj_<name>_s`/`_d` mark+return rules atomically.
     let mut batch = Batch::new();
     let mut set_idx = 0usize;
-    for entry in entries {
-        let dirs: &[bool] = match entry.direction {
-            EdlDirection::Inbound => &[true],
-            EdlDirection::Outbound => &[false],
-            EdlDirection::Both => &[true, false],
-        };
+    for (i, entry) in entries.iter().enumerate() {
+        let src_chain = Chain::new(&chain_names[i * 2], &table);
+        let dst_chain = Chain::new(&chain_names[i * 2 + 1], &table);
 
         if !entry.host_ips.is_empty() {
             let set = &set_storage[set_idx];
@@ -660,8 +740,8 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
             for elem in set.elems_iter() {
                 batch.add(&elem, MsgType::Add);
             }
-            for &is_src in dirs {
-                let mut rule = Rule::new(&edl_chain);
+            for (chain, is_src) in [(&src_chain, true), (&dst_chain, false)] {
+                let mut rule = Rule::new(chain);
                 rule.add_expr(&nft_expr!(meta nfproto));
                 rule.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV4 as u8][..]));
                 if is_src {
@@ -670,18 +750,20 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
                     rule.add_expr(&nft_expr!(payload ipv4 daddr));
                 }
                 rule.add_expr(&Lookup::new(set));
-                rule.add_expr(&Counter);
-                rule.add_expr(&action_to_verdict(entry.action));
+                rule.add_expr(&Immediate::new(&1u32.to_ne_bytes()[..], Register::Reg1));
+                rule.add_expr(&NftMetaSetMark);
+                rule.add_expr(&Verdict::Return);
                 batch.add(&rule, MsgType::Add);
             }
         }
 
         for cidr in &entry.cidrs {
-            for &is_src in dirs {
-                let mut rule = Rule::new(&edl_chain);
+            for (chain, is_src) in [(&src_chain, true), (&dst_chain, false)] {
+                let mut rule = Rule::new(chain);
                 add_cidr_match(&mut rule, cidr, is_src)?;
-                rule.add_expr(&Counter);
-                rule.add_expr(&action_to_verdict(entry.action));
+                rule.add_expr(&Immediate::new(&1u32.to_ne_bytes()[..], Register::Reg1));
+                rule.add_expr(&NftMetaSetMark);
+                rule.add_expr(&Verdict::Return);
                 batch.add(&rule, MsgType::Add);
             }
         }

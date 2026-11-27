@@ -8,7 +8,7 @@ pub mod store;
 pub use path::{PathOption, complete_path, complete_path_options};
 pub use render::{render_commands, render_curly, render_diff, render_json};
 pub use schema::{
-    Config, ConfigError, EdlConfig, EdlDirection, FirewallAction, GeoIpConfig,
+    Config, ConfigError, EdlConfig, FirewallAction, GeoIpConfig,
     NetwatchHostConfig, NetwatchMode, SyslogHostConfig, SyslogLevel, SystemConfig,
     hash_password, verify_password,
 };
@@ -248,34 +248,62 @@ mod tests {
     fn firewall_edl_config_and_render() {
         let mut store = ConfigStore::default();
         store
+            .set(&tok("firewall zone wan interface eth0"))
+            .unwrap();
+        store
             .set(&tok("firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt"))
             .unwrap();
-        store.set(&tok("firewall edl spamhaus action drop")).unwrap();
-        store
-            .set(&tok("firewall edl spamhaus direction inbound"))
-            .unwrap();
         store.set(&tok("firewall edl spamhaus refresh 12")).unwrap();
+        store
+            .set(&tok("firewall policy from wan to local rule 10 action drop"))
+            .unwrap();
+        store
+            .set(&tok(
+                "firewall policy from wan to local rule 10 source edl spamhaus",
+            ))
+            .unwrap();
         store.commit().unwrap();
 
         let cmds = render_commands(store.running());
         assert!(cmds.contains("set firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt"));
-        assert!(cmds.contains("set firewall edl spamhaus action drop"));
-        assert!(cmds.contains("set firewall edl spamhaus direction inbound"));
         assert!(cmds.contains("set firewall edl spamhaus refresh 12"));
+        assert!(
+            cmds.contains("set firewall policy from wan to local rule 10 source edl spamhaus")
+        );
+
+        // Unknown EDL reference must fail validation
+        store
+            .set(&tok(
+                "firewall policy from wan to local rule 20 source edl missing_edl",
+            ))
+            .unwrap();
+        assert!(store.commit().is_err());
     }
 
     #[test]
     fn firewall_geoip_config_and_render() {
         let mut store = ConfigStore::default();
+        store
+            .set(&tok("firewall zone wan interface eth0"))
+            .unwrap();
         store.set(&tok("firewall geoip block_ru country ru")).unwrap();
         store.set(&tok("firewall geoip block_ru asn 4134")).unwrap();
-        store.set(&tok("firewall geoip block_ru action drop")).unwrap();
+        store
+            .set(&tok("firewall policy from wan to local rule 10 action drop"))
+            .unwrap();
+        store
+            .set(&tok(
+                "firewall policy from wan to local rule 10 source geoip block_ru",
+            ))
+            .unwrap();
         store.commit().unwrap();
 
         let cmds = render_commands(store.running());
         assert!(cmds.contains("set firewall geoip block_ru country RU"));
         assert!(cmds.contains("set firewall geoip block_ru asn AS4134"));
-        assert!(cmds.contains("set firewall geoip block_ru action drop"));
+        assert!(
+            cmds.contains("set firewall policy from wan to local rule 10 source geoip block_ru")
+        );
     }
 
     #[test]

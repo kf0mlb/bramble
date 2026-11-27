@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bramble_config::{EdlConfig, EdlDirection, FirewallAction, GeoIpConfig};
+use bramble_config::{EdlConfig, GeoIpConfig};
 use bramble_dataplane::{EdlDataplaneEntry, apply_edl_sets};
 use tokio::time::sleep;
 
@@ -16,8 +16,6 @@ use crate::syslog::LogRingBuffer;
 pub struct EdlEntryStatus {
     pub name: String,
     pub url: Option<String>,
-    pub action: FirewallAction,
-    pub direction: EdlDirection,
     pub ip_count: usize,
     pub cidr_count: usize,
     pub last_refresh_unix: Option<u64>,
@@ -42,14 +40,10 @@ impl EdlStatus {
                 .entry(name.clone())
                 .and_modify(|s| {
                     s.url = cfg.url.clone();
-                    s.action = cfg.action;
-                    s.direction = cfg.direction;
                 })
                 .or_insert_with(|| EdlEntryStatus {
                     name: name.clone(),
                     url: cfg.url.clone(),
-                    action: cfg.action,
-                    direction: cfg.direction,
                     ip_count: 0,
                     cidr_count: 0,
                     last_refresh_unix: None,
@@ -160,9 +154,7 @@ pub async fn run_edl_refresher(
                         format!("loaded EDL `{name}` ({ip_count} IPs, {cidr_count} CIDRs)"),
                     );
                     compiled.push(EdlDataplaneEntry {
-                        name: name.clone(),
-                        action: cfg.action,
-                        direction: cfg.direction,
+                        name: format!("edl_{name}"),
                         host_ips,
                         cidrs,
                     });
@@ -217,8 +209,6 @@ pub struct GeoIpEntryStatus {
     pub name: String,
     pub countries: Vec<String>,
     pub asns: Vec<String>,
-    pub action: FirewallAction,
-    pub direction: EdlDirection,
     pub cidr_count: usize,
     pub last_refresh_unix: Option<u64>,
     pub last_error: Option<String>,
@@ -243,15 +233,11 @@ impl GeoIpStatus {
                 .and_modify(|s| {
                     s.countries = cfg.country.clone();
                     s.asns = cfg.asn.clone();
-                    s.action = cfg.action;
-                    s.direction = cfg.direction;
                 })
                 .or_insert_with(|| GeoIpEntryStatus {
                     name: name.clone(),
                     countries: cfg.country.clone(),
                     asns: cfg.asn.clone(),
-                    action: cfg.action,
-                    direction: cfg.direction,
                     cidr_count: 0,
                     last_refresh_unix: None,
                     last_error: None,
@@ -353,9 +339,7 @@ pub async fn run_edl_and_geoip_refresher(
                         format!("loaded EDL `{name}` ({ip_count} IPs, {cidr_count} CIDRs)"),
                     );
                     compiled.push(EdlDataplaneEntry {
-                        name: name.clone(),
-                        action: cfg.action,
-                        direction: cfg.direction,
+                        name: format!("edl_{name}"),
                         host_ips,
                         cidrs,
                     });
@@ -381,8 +365,6 @@ pub async fn run_edl_and_geoip_refresher(
                     );
                     compiled.push(EdlDataplaneEntry {
                         name: format!("geo_{name}"),
-                        action: cfg.action,
-                        direction: cfg.direction,
                         host_ips,
                         cidrs,
                     });

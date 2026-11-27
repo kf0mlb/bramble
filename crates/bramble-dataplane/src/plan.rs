@@ -24,6 +24,8 @@ pub struct FirewallPlan {
     pub syn_flood_protection: bool,
     /// Drop bogon/martian source IPs arriving on WAN zone interfaces.
     pub wan_bogon_protection: bool,
+    /// Configured EDL and GeoIP object names (so empty `obj_<name>_s`/`_d` chains exist at reconcile time).
+    pub object_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +104,14 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         .map(|(id, r)| (*id, r.clone()))
         .collect();
 
+    let mut object_names: Vec<String> = config
+        .firewall
+        .edl
+        .keys()
+        .map(|k| format!("edl_{k}"))
+        .collect();
+    object_names.extend(config.firewall.geoip.keys().map(|k| format!("geo_{k}")));
+
     FirewallPlan {
         iface_to_zone,
         zone_chains,
@@ -109,5 +119,6 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         dnat_rules,
         syn_flood_protection: config.firewall.syn_flood_protection,
         wan_bogon_protection: config.firewall.wan_bogon_protection,
+        object_names,
     }
 }
