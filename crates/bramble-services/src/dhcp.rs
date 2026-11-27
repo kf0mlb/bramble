@@ -446,6 +446,12 @@ async fn run_pool_server_linux(pool: SubnetPool, leases: LeaseTable) -> Result<(
                 (name.len() + 1) as libc::socklen_t,
             );
         }
+        eprintln!("dhcp-server: bound pool {} to {}", pool.network, name);
+    } else {
+        eprintln!(
+            "dhcp-server: warning: no interface matched pool {}; binding 0.0.0.0:67",
+            pool.network
+        );
     }
 
     let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 67);

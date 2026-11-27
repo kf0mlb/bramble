@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bramble_config::{ConfigStore, verify_password};
+use bramble_config::{ConfigStore, complete_path_options, verify_password};
 use bramble_services::ServiceManager;
 use rand_core::OsRng;
 use russh::keys::ssh_key::LineEnding;
@@ -13,7 +13,7 @@ use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{Auth, Handler, Msg, Server, Session};
 use russh::{Channel, ChannelId, CryptoVec};
 
-use crate::ShellState;
+use crate::{Mode, ShellState};
 
 /// Load an existing Ed25519 host key from `dir/ssh_host_ed25519_key`, or generate one.
 pub fn load_or_generate_host_key(dir: &Path) -> Result<PrivateKey, String> {
@@ -61,12 +61,111 @@ struct BrambleSshHandler {
     services: Option<Arc<ServiceManager>>,
     channels: HashMap<ChannelId, Channel<Msg>>,
     line_buffers: HashMap<ChannelId, String>,
-    shells: HashMap<ChannelId, ShellState>,
+    shells: HashMap<ChannelId, Arc<Mutex<ShellState>>>,
 }
 
 fn send_crlf(session: &mut Session, channel: ChannelId, text: &str) {
     let normalized = text.replace('\n', "\r\n");
     let _ = session.data(channel, CryptoVec::from(normalized));
+}
+
+fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) {
+    let ends_with_space = buf.ends_with(char::is_whitespace);
+    let mut parts: Vec<String> = buf.split_whitespace().map(str::to_owned).collect();
+    let current = if ends_with_space {
+        String::new()
+    } else {
+        parts.pop().unwrap_or_default()
+    };
+
+    let options: Vec<String> = match (shell.mode, parts.first().map(String::as_str)) {
+        (Mode::Operational, None) => [
+            "configure",
+            "show",
+            "ping",
+            "traceroute",
+            "reboot",
+            "poweroff",
+            "help",
+            "exit",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => [
+            "version",
+            "interfaces",
+            "routes",
+            "firewall",
+            "conntrack",
+            "dhcp",
+            "ip",
+            "configuration",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => match parts[1].as_str() {
+            "dhcp" => vec!["leases".into()],
+            "ip" => vec!["address".into(), "route".into()],
+            "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],
+            _ => Vec::new(),
+        },
+        (Mode::Configuration, None) => [
+            "set",
+            "delete",
+            "edit",
+            "up",
+            "top",
+            "show",
+            "compare",
+            "commit",
+            "commit-confirm",
+            "confirm",
+            "discard",
+            "rollback",
+            "save",
+            "load",
+            "do",
+            "help",
+            "exit",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        (Mode::Configuration, Some("set" | "delete" | "del" | "edit" | "show" | "sh")) => {
+            let mut prefix = shell.edit_path.clone();
+            prefix.extend_from_slice(&parts[1..]);
+            let guard = shell.store.lock().expect("config store lock");
+            let opts = complete_path_options(guard.candidate(), &prefix);
+            if current.is_empty()
+                && opts.len() == 1
+                && opts[0].name.starts_with('<')
+                && opts[0].name.ends_with('>')
+            {
+                return (
+                    None,
+                    vec![format!("{}  -- {}", opts[0].name, opts[0].description)],
+                );
+            }
+            opts.into_iter()
+                .filter(|o| !(o.name.starts_with('<') && o.name.ends_with('>')))
+                .map(|o| o.name)
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+
+    let matches: Vec<String> = options
+        .into_iter()
+        .filter(|o| o.starts_with(&current))
+        .collect();
+    if matches.len() == 1 {
+        let suffix = matches[0][current.len()..].to_owned();
+        (Some(format!("{suffix} ")), matches)
+    } else {
+        (None, matches)
+    }
 }
 
 #[async_trait::async_trait]
@@ -134,11 +233,11 @@ impl Handler for BrambleSshHandler {
         self.line_buffers.insert(id, String::new());
         self.shells.insert(
             id,
-            ShellState::shared(
+            Arc::new(Mutex::new(ShellState::shared(
                 Arc::clone(&self.store),
                 self.config_path.clone(),
                 self.services.clone(),
-            ),
+            ))),
         );
         Ok(true)
     }
@@ -167,7 +266,7 @@ impl Handler for BrambleSshHandler {
         let prompt = self
             .shells
             .get(&channel)
-            .map(ShellState::prompt)
+            .map(|s| s.lock().expect("shell lock").prompt())
             .unwrap_or_else(|| "bramble> ".into());
         send_crlf(session, channel, &format!("Bramble OS\n{prompt}"));
         Ok(())
@@ -180,12 +279,17 @@ impl Handler for BrambleSshHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let _ = session.channel_success(channel);
-        let cmd = String::from_utf8_lossy(data);
-        if let Some(shell) = self.shells.get_mut(&channel) {
-            match shell.execute(cmd.trim()) {
-                Ok(Some(out)) => send_crlf(session, channel, &out),
-                Ok(None) => {}
-                Err(err) => send_crlf(session, channel, &format!("error: {err}\n")),
+        let cmd = String::from_utf8_lossy(data).trim().to_owned();
+        if let Some(shell) = self.shells.get(&channel).cloned() {
+            let res = tokio::task::spawn_blocking(move || {
+                shell.lock().expect("shell lock").execute(&cmd)
+            })
+            .await;
+            match res {
+                Ok(Ok(Some(out))) => send_crlf(session, channel, &out),
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => send_crlf(session, channel, &format!("error: {err}\n")),
+                Err(err) => send_crlf(session, channel, &format!("internal error: {err}\n")),
             }
         }
         let _ = session.exit_status_request(channel, 0);
@@ -209,30 +313,67 @@ impl Handler for BrambleSshHandler {
                         .get_mut(&channel)
                         .map(std::mem::take)
                         .unwrap_or_default();
-                    let Some(shell) = self.shells.get_mut(&channel) else {
+                    let Some(shell) = self.shells.get(&channel).cloned() else {
                         continue;
                     };
-                    match shell.execute(line.trim()) {
-                        Ok(Some(out)) => {
+                    let trimmed = line.trim().to_owned();
+                    let res = tokio::task::spawn_blocking(move || {
+                        let mut guard = shell.lock().expect("shell lock");
+                        let exec_res = guard.execute(&trimmed);
+                        let next_prompt = guard.prompt();
+                        (exec_res, next_prompt)
+                    })
+                    .await;
+
+                    match res {
+                        Ok((Ok(Some(out)), p)) => {
                             if !out.is_empty() {
                                 send_crlf(session, channel, &out);
                                 if !out.ends_with('\n') {
                                     send_crlf(session, channel, "\n");
                                 }
                             }
-                            let p = shell.prompt();
                             send_crlf(session, channel, &p);
                         }
-                        Ok(None) => {
+                        Ok((Ok(None), _)) => {
                             let _ = session.eof(channel);
                             let _ = session.close(channel);
                             return Ok(());
                         }
-                        Err(err) => {
+                        Ok((Err(err), p)) => {
                             send_crlf(session, channel, &format!("error: {err}\n"));
-                            let p = shell.prompt();
                             send_crlf(session, channel, &p);
                         }
+                        Err(err) => {
+                            send_crlf(session, channel, &format!("internal error: {err}\n"));
+                        }
+                    }
+                }
+                b'\t' => {
+                    let Some(shell) = self.shells.get(&channel).cloned() else {
+                        continue;
+                    };
+                    let buf_copy = self
+                        .line_buffers
+                        .get(&channel)
+                        .cloned()
+                        .unwrap_or_default();
+                    let (insert, matches, prompt) = {
+                        let guard = shell.lock().expect("shell lock");
+                        let (ins, m) = ssh_complete(&guard, &buf_copy);
+                        (ins, m, guard.prompt())
+                    };
+                    if let Some(suffix) = insert {
+                        if let Some(buf) = self.line_buffers.get_mut(&channel) {
+                            buf.push_str(&suffix);
+                        }
+                        let _ = session.data(channel, CryptoVec::from(suffix));
+                    } else if !matches.is_empty() {
+                        send_crlf(session, channel, "\n");
+                        for m in &matches {
+                            send_crlf(session, channel, &format!("  {m}\n"));
+                        }
+                        send_crlf(session, channel, &format!("{prompt}{buf_copy}"));
                     }
                 }
                 0x7f | 0x08 => {
@@ -249,7 +390,7 @@ impl Handler for BrambleSshHandler {
                     let p = self
                         .shells
                         .get(&channel)
-                        .map(ShellState::prompt)
+                        .map(|s| s.lock().expect("shell lock").prompt())
                         .unwrap_or_else(|| "bramble> ".into());
                     send_crlf(session, channel, &format!("^C\n{p}"));
                 }
