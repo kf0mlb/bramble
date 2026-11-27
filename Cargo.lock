@@ -220,6 +220,7 @@ dependencies = [
  "mnl",
  "netlink-packet-route",
  "nftnl",
+ "nftnl-sys",
  "rtnetlink",
  "thiserror 2.0.21",
  "tokio",

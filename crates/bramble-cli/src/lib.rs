@@ -599,6 +599,32 @@ impl ShellState {
             }
             Some("firewall") | Some("fw") => {
                 let guard = self.store.lock().expect("config store lock");
+                if matches!(
+                    args.get(1).map(String::as_str),
+                    Some("statistics" | "stats")
+                ) {
+                    let stats = bramble_dataplane::query_firewall_statistics(guard.running())
+                        .map_err(|e| e.to_string())?;
+                    let mut out = String::from(
+                        "From         To           Rule     Action   Packets      Bytes        Log  Description\n",
+                    );
+                    for s in stats {
+                        writeln!(
+                            out,
+                            "{:<12} {:<12} {:<8} {:<8} {:<12} {:<12} {:<4} {}",
+                            s.from_zone,
+                            s.to_zone,
+                            s.rule_label,
+                            s.action,
+                            s.packets,
+                            s.bytes,
+                            if s.log { "on" } else { "-" },
+                            s.description.as_deref().unwrap_or("-")
+                        )
+                        .ok();
+                    }
+                    return Ok(out);
+                }
                 let plan = compile_firewall_plan(guard.running());
                 let mut out = String::from("From             To               Default  Rules\n");
                 for zc in plan.zone_chains {
@@ -1072,6 +1098,7 @@ impl Completer for BrambleHelper {
             (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 2 => {
                 match eff_parts[1].as_str() {
                     "system" => vec!["status".into(), "image".into(), "commit".into()],
+                    "firewall" | "fw" => vec!["statistics".into()],
                     "dhcp" => vec!["leases".into()],
                     "ip" => vec!["address".into(), "route".into()],
                     "configuration" | "config" | "conf" => {

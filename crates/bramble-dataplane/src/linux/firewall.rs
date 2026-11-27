@@ -7,7 +7,8 @@ use bramble_config::FirewallAction;
 use bramble_config::schema::FirewallRule;
 use ipnetwork::IpNetwork;
 use nftnl::expr::{
-    Bitwise, Cmp, CmpOp, Immediate, Masquerade, Nat, NatType, Register, States, Verdict,
+    Bitwise, Cmp, CmpOp, Counter, Expression, Immediate, Masquerade, Nat, NatType, Register,
+    States, Verdict,
 };
 use nftnl::{
     Batch, Chain, ChainType, FinalizedBatch, Hook, MsgType, Policy, ProtoFamily, Rule, Table,
@@ -105,12 +106,14 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
 
     // Populate each zone-pair chain with its rules + default action.
     for (chain, zc) in &chain_objs {
-        for (_id, rule_cfg) in &zc.rules {
+        for (id, rule_cfg) in &zc.rules {
             let mut rule = Rule::new(chain);
-            build_rule_exprs(&mut rule, rule_cfg)?;
+            let prefix = format!("bramble:{}-{}:{id} ", zc.from_zone, zc.to_zone);
+            build_rule_exprs(&mut rule, rule_cfg, &prefix)?;
             batch.add(&rule, MsgType::Add);
         }
         let mut default_rule = Rule::new(chain);
+        default_rule.add_expr(&Counter);
         default_rule.add_expr(&action_to_verdict(zc.default_action));
         batch.add(&default_rule, MsgType::Add);
     }
@@ -333,7 +336,30 @@ fn add_conntrack_rules<'a>(batch: &mut Batch, chain: &'a Chain<'a>) -> Result<()
     Ok(())
 }
 
-fn build_rule_exprs(rule: &mut Rule<'_>, cfg: &FirewallRule) -> Result<(), DataplaneError> {
+struct NftLog {
+    prefix: CString,
+}
+
+impl Expression for NftLog {
+    fn to_expr(&self, _rule: &Rule) -> std::ptr::NonNull<nftnl_sys::nftnl_expr> {
+        unsafe {
+            let expr = nftnl_sys::nftnl_expr_alloc(c"log".as_ptr());
+            assert!(!expr.is_null(), "failed to allocate nftnl log expr");
+            nftnl_sys::nftnl_expr_set_str(
+                expr,
+                nftnl_sys::NFTNL_EXPR_LOG_PREFIX as u16,
+                self.prefix.as_ptr(),
+            );
+            std::ptr::NonNull::new_unchecked(expr)
+        }
+    }
+}
+
+fn build_rule_exprs(
+    rule: &mut Rule<'_>,
+    cfg: &FirewallRule,
+    log_prefix: &str,
+) -> Result<(), DataplaneError> {
     if let Some(proto) = &cfg.protocol
         && proto != "all"
     {
@@ -354,8 +380,86 @@ fn build_rule_exprs(rule: &mut Rule<'_>, cfg: &FirewallRule) -> Result<(), Datap
         rule.add_expr(&nft_expr!(payload tcp dport));
         rule.add_expr(&Cmp::new(CmpOp::Eq, &port.to_be_bytes()[..]));
     }
+    rule.add_expr(&Counter);
+    if cfg.log {
+        rule.add_expr(&NftLog {
+            prefix: cstr(log_prefix)?,
+        });
+    }
     rule.add_expr(&action_to_verdict(cfg.action));
     Ok(())
+}
+
+/// Dump all rule counters from the kernel `inet bramble` table via `NFT_MSG_GETRULE`.
+pub fn query_rule_counters() -> Result<Vec<crate::stats::RawChainCounter>, DataplaneError> {
+    let sock = mnl::Socket::new(mnl::Bus::Netfilter)
+        .map_err(|e| DataplaneError::Nftables(format!("open netfilter socket: {e}")))?;
+
+    // Build nlmsghdr (16B) + nfgenmsg (4B) + NFTA_RULE_TABLE ("bramble\0")
+    const NFNL_SUBSYS_NFTABLES: u16 = 10;
+    const NFT_MSG_GETRULE: u16 = 7;
+    const NFTA_RULE_TABLE: u16 = 1;
+    let table_bytes = b"bramble\0";
+    let nla_len = (4 + table_bytes.len()) as u16;
+    let padded_nla = (nla_len as usize + 3) & !3;
+    let total_len = (16 + 4 + padded_nla) as u32;
+
+    let mut msg = Vec::with_capacity(total_len as usize);
+    // nlmsghdr
+    msg.extend_from_slice(&total_len.to_ne_bytes());
+    msg.extend_from_slice(&((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_GETRULE).to_ne_bytes());
+    let flags = (libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16;
+    msg.extend_from_slice(&flags.to_ne_bytes());
+    msg.extend_from_slice(&1u32.to_ne_bytes()); // seq
+    msg.extend_from_slice(&0u32.to_ne_bytes()); // pid
+    // nfgenmsg (NFPROTO_INET = 1)
+    msg.push(1);
+    msg.push(0);
+    msg.extend_from_slice(&0u16.to_ne_bytes());
+    // NFTA_RULE_TABLE
+    msg.extend_from_slice(&nla_len.to_ne_bytes());
+    msg.extend_from_slice(&NFTA_RULE_TABLE.to_ne_bytes());
+    msg.extend_from_slice(table_bytes);
+    while msg.len() < total_len as usize {
+        msg.push(0);
+    }
+
+    sock.send_bytes(&msg)
+        .map_err(|e| DataplaneError::Nftables(format!("send GETRULE dump: {e}")))?;
+
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; 65536];
+    while let Ok(len) = sock.recv(&mut buf) {
+        if len == 0 {
+            break;
+        }
+        let chunk = crate::stats::parse_nlmsg_rule_counters(&buf[..len]);
+        let done = has_nlmsg_done(&buf[..len]);
+        out.extend(chunk);
+        if done {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn has_nlmsg_done(mut buf: &[u8]) -> bool {
+    while buf.len() >= 16 {
+        let len = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+        let kind = u16::from_ne_bytes([buf[4], buf[5]]);
+        if kind == 3 || kind == 2 {
+            return true;
+        }
+        if len < 16 || len > buf.len() {
+            break;
+        }
+        let step = (len + 3) & !3;
+        if step >= buf.len() {
+            break;
+        }
+        buf = &buf[step..];
+    }
+    false
 }
 
 fn add_cidr_match(rule: &mut Rule<'_>, cidr: &str, is_src: bool) -> Result<(), DataplaneError> {

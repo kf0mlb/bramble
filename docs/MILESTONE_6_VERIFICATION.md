@@ -1,0 +1,24 @@
+# Milestone 6 (`0.6.0`) Verification Checklist
+
+Tracks automated test coverage, live ZimaBoard verification for Milestone 6 features, and unconfirmed commands carried forward from Milestone 5.
+
+## Carried Forward from Milestone 5 (Unconfirmed Commands)
+- [ ] `rollback <rev>` -> `show system commit`
+- [ ] `restore config https://files.kf0mlb.xyz/home/drowland/config.json username <user> password <pass>`
+- [ ] `speedtest server 5201` + `speedtest client 10.10.1.1 5201 5`
+- [ ] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
+- [ ] Local DHCP hostname DNS lookup (`nslookup <lease-hostname> 10.10.1.1`)
+- [ ] Deletion/cleanup paths (`delete system time-zone`, `delete system syslog host ...`, `delete ... ssh-key`)
+
+## 1. Firewall Hit Counters (`show firewall statistics`) & Per-Rule Logging (`log enable`)
+- [ ] `set firewall policy from lan to local rule 40 log enable` + `commit`
+- [ ] `show firewall statistics` (verify packet/byte counters increment on matching traffic)
+- [ ] `show log` / syslog (verify kernel/nf_tables log events if `kmsg` or rule counters appear)
+
+## 2. Upcoming Milestone 6 Features
+- [ ] DNS-level blocklists / RPZ sinkhole
+- [ ] External Dynamic Lists (EDLs) into `nf_tables` sets
+- [ ] GeoIP / ASN-based `nf_tables` prefix sets
+- [ ] Rate-limiting, port knocking, SYN-flood, and WAN bogon/martian protection presets
+- [ ] Dynamic DNS (DDNS) client
+- [ ] NetFlow / IPFIX flow export

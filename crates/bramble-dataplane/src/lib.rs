@@ -6,11 +6,13 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod plan;
+pub mod stats;
 
 use bramble_config::Config;
 use thiserror::Error;
 
 pub use plan::{FirewallPlan, ZoneChain, compile_firewall_plan};
+pub use stats::{FirewallRuleStats, correlate_firewall_stats};
 
 /// Errors returned by dataplane reconciliation.
 #[derive(Debug, Error)]
@@ -114,6 +116,19 @@ pub fn query_routes() -> Result<Vec<RouteStatus>, DataplaneError> {
     #[cfg(not(target_os = "linux"))]
     {
         Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
+/// Query live `nf_tables` hit counters for every configured firewall rule and default action.
+pub fn query_firewall_statistics(config: &Config) -> Result<Vec<FirewallRuleStats>, DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        let raw = linux::firewall::query_rule_counters()?;
+        Ok(correlate_firewall_stats(config, &raw))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(correlate_firewall_stats(config, &[]))
     }
 }
 
