@@ -145,6 +145,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "ntp",
             "log",
             "netwatch",
+            "dns",
             "system",
             "interfaces",
             "routes",
@@ -161,6 +162,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             match eff_parts[1].as_str() {
                 "system" => vec!["status".into(), "image".into(), "commit".into()],
                 "firewall" | "fw" => vec!["statistics".into()],
+                "dns" => vec!["blocklist".into()],
                 "dhcp" => vec!["leases".into()],
                 "ip" => vec!["address".into(), "route".into()],
                 "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],

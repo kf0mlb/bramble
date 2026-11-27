@@ -1,15 +1,232 @@
 //! Built-in DNS forwarder with automatic DHCP lease hostname resolution.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::HashSet;
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bramble_config::Config;
 use tokio::net::UdpSocket;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::ServiceError;
 use crate::lease::LeaseTable;
+use crate::syslog::LogRingBuffer;
+
+/// Live DNS RPZ / blocklist sinkhole state shared between the forwarder and CLI.
+#[derive(Debug, Clone, Default)]
+pub struct DnsBlocklist {
+    domains: Arc<RwLock<HashSet<String>>>,
+    blocked_queries: Arc<AtomicU64>,
+    meta: Arc<Mutex<DnsBlocklistMeta>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DnsBlocklistMeta {
+    pub domain_count: usize,
+    pub urls: Vec<String>,
+    pub last_refresh_unix: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DnsBlocklistSnapshot {
+    pub domain_count: usize,
+    pub blocked_queries: u64,
+    pub urls: Vec<String>,
+    pub last_refresh_unix: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+impl DnsBlocklist {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_domains(&self, set: HashSet<String>, urls: Vec<String>, refreshed: bool) {
+        let count = set.len();
+        *self.domains.write().expect("dns blocklist write lock") = set;
+        let mut meta = self.meta.lock().expect("dns blocklist meta lock");
+        meta.domain_count = count;
+        meta.urls = urls;
+        if refreshed {
+            meta.last_refresh_unix = Some(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+            );
+            meta.last_error = None;
+        }
+    }
+
+    pub fn record_error(&self, err: String) {
+        self.meta.lock().expect("dns blocklist meta lock").last_error = Some(err);
+    }
+
+    pub fn is_blocked(&self, qname: &str) -> bool {
+        let norm = qname.trim().trim_end_matches('.').to_ascii_lowercase();
+        if norm.is_empty() {
+            return false;
+        }
+        let guard = self.domains.read().expect("dns blocklist read lock");
+        if guard.is_empty() {
+            return false;
+        }
+        let mut cur = norm.as_str();
+        loop {
+            if guard.contains(cur) {
+                return true;
+            }
+            let Some((_, rest)) = cur.split_once('.') else {
+                return false;
+            };
+            cur = rest;
+        }
+    }
+
+    pub fn inc_blocked(&self) {
+        self.blocked_queries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> DnsBlocklistSnapshot {
+        let meta = self.meta.lock().expect("dns blocklist meta lock");
+        DnsBlocklistSnapshot {
+            domain_count: meta.domain_count,
+            blocked_queries: self.blocked_queries.load(Ordering::Relaxed),
+            urls: meta.urls.clone(),
+            last_refresh_unix: meta.last_refresh_unix,
+            last_error: meta.last_error.clone(),
+        }
+    }
+}
+
+/// Parse hosts-file, plain-domain, Adblock (`||domain^`), or RPZ (`domain CNAME .`) lines.
+pub fn parse_blocklist_text(text: &str) -> HashSet<String> {
+    let mut set = HashSet::new();
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() || line.starts_with('!') || line.starts_with('[') || line.starts_with(';') {
+            continue;
+        }
+        let candidate = if let Some(inner) = line.strip_prefix("||") {
+            inner.split(['^', '/', '$']).next().unwrap_or("")
+        } else {
+            let mut parts = line.split_whitespace();
+            let first = parts.next().unwrap_or("");
+            match first {
+                "0.0.0.0" | "127.0.0.1" | "::" | "::1" => parts.next().unwrap_or(""),
+                _ => first.strip_prefix("*.").unwrap_or(first),
+            }
+        };
+        let dom = candidate.trim().trim_end_matches('.').to_ascii_lowercase();
+        if !dom.is_empty()
+            && dom != "localhost"
+            && dom != "localhost.localdomain"
+            && dom.contains('.')
+            && !dom.contains('*')
+        {
+            set.insert(dom);
+        }
+    }
+    set
+}
+
+/// Build a sinkhole DNS response (`0.0.0.0` for A, `::` for AAAA, NXDOMAIN otherwise).
+pub fn build_sinkhole_response(query: &[u8], qtype: u16, q_end: usize) -> Vec<u8> {
+    match qtype {
+        1 => build_a_response(query, q_end, Ipv4Addr::UNSPECIFIED),
+        28 => {
+            let mut resp = Vec::with_capacity(q_end + 28);
+            resp.extend_from_slice(&query[..q_end]);
+            resp[2] = (query[2] & 0x01) | 0x84;
+            resp[3] = 0x80;
+            resp[6..8].copy_from_slice(&1u16.to_be_bytes());
+            resp.extend_from_slice(&[0xC0, 0x0C]);
+            resp.extend_from_slice(&28u16.to_be_bytes());
+            resp.extend_from_slice(&1u16.to_be_bytes());
+            resp.extend_from_slice(&60u32.to_be_bytes());
+            resp.extend_from_slice(&16u16.to_be_bytes());
+            resp.extend_from_slice(&Ipv6Addr::UNSPECIFIED.octets());
+            resp
+        }
+        _ => {
+            let mut resp = query[..q_end].to_vec();
+            resp[2] = (query[2] & 0x01) | 0x84;
+            resp[3] = 0x83; // NXDOMAIN
+            resp
+        }
+    }
+}
+
+/// Periodically download and refresh configured DNS blocklists.
+pub async fn run_blocklist_refresher(
+    static_domains: Vec<String>,
+    urls: Vec<String>,
+    refresh_hours: u64,
+    blocklist: DnsBlocklist,
+    logger: LogRingBuffer,
+) {
+    let base: HashSet<String> = static_domains
+        .iter()
+        .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    blocklist.set_domains(base.clone(), urls.clone(), urls.is_empty());
+    if urls.is_empty() {
+        return;
+    }
+
+    let retry_secs = [5u64, 15, 30, 60];
+    let mut failures = 0usize;
+    loop {
+        let urls_clone = urls.clone();
+        let res = tokio::task::spawn_blocking(move || fetch_all_blocklists(&urls_clone)).await;
+        match res {
+            Ok(Ok(mut merged)) => {
+                merged.extend(base.iter().cloned());
+                let total = merged.len();
+                blocklist.set_domains(merged, urls.clone(), true);
+                logger.info("dns", format!("loaded {total} blocked domains"));
+                failures = 0;
+                sleep(Duration::from_secs(refresh_hours.max(1) * 3600)).await;
+            }
+            Ok(Err(err)) => {
+                blocklist.record_error(err.clone());
+                logger.warn("dns", format!("blocklist refresh failed: {err}"));
+                let delay = retry_secs[failures.min(retry_secs.len() - 1)];
+                failures += 1;
+                sleep(Duration::from_secs(delay)).await;
+            }
+            Err(_) => {
+                sleep(Duration::from_secs(30)).await;
+            }
+        }
+    }
+}
+
+fn fetch_all_blocklists(urls: &[String]) -> Result<HashSet<String>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(20))
+        .build();
+    let mut merged = HashSet::new();
+    for url in urls {
+        let resp = agent
+            .get(url)
+            .call()
+            .map_err(|e| format!("fetch `{url}`: {e}"))?;
+        let mut text = String::new();
+        resp.into_reader()
+            .take(32 * 1024 * 1024)
+            .read_to_string(&mut text)
+            .map_err(|e| format!("read `{url}`: {e}"))?;
+        merged.extend(parse_blocklist_text(&text));
+    }
+    Ok(merged)
+}
 
 /// Extract the queried QNAME (e.g. `nas.home.arpa`) and QTYPE from a raw DNS packet.
 pub fn parse_dns_question(pkt: &[u8]) -> Option<(String, u16, usize)> {
@@ -128,7 +345,11 @@ pub async fn forward_query_ordered(
 }
 
 /// Run the DNS forwarder on the configured listen addresses.
-pub async fn run_dns_forwarder(config: &Config, leases: LeaseTable) -> Result<(), ServiceError> {
+pub async fn run_dns_forwarder(
+    config: &Config,
+    leases: LeaseTable,
+    blocklist: DnsBlocklist,
+) -> Result<(), ServiceError> {
     let dns = &config.service.dns_forwarder;
     if dns.listen_address.is_empty() || dns.upstream.is_empty() {
         return Ok(());
@@ -164,6 +385,7 @@ pub async fn run_dns_forwarder(config: &Config, leases: LeaseTable) -> Result<()
         let upstreams = Arc::clone(&upstreams);
         let leases = leases.clone();
         let domain = domain.clone();
+        let blocklist = blocklist.clone();
         listeners.spawn(async move {
             let mut buf = [0u8; 1500];
             loop {
@@ -171,6 +393,14 @@ pub async fn run_dns_forwarder(config: &Config, leases: LeaseTable) -> Result<()
                     break;
                 };
                 let query = buf[..len].to_vec();
+                if let Some((qname, qtype, q_end)) = parse_dns_question(&query)
+                    && blocklist.is_blocked(&qname)
+                {
+                    blocklist.inc_blocked();
+                    let resp = build_sinkhole_response(&query, qtype, q_end);
+                    let _ = sock.send_to(&resp, client).await;
+                    continue;
+                }
                 if register_leases
                     && let Some(local_resp) = resolve_local(&query, domain.as_deref(), &leases)
                 {

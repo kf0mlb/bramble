@@ -856,6 +856,37 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                     }
                 };
             }
+            "block-domain" => {
+                let dom = need(path, 2, "domain")?.to_ascii_lowercase();
+                push_unique(&mut config.service.dns_forwarder.block_domains, &dom);
+            }
+            "blocklist" => {
+                let url = need(path, 2, "blocklist URL")?;
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    return Err(ConfigError::InvalidValue {
+                        field: "dns-forwarder blocklist".into(),
+                        value: url.into(),
+                        reason: "expected http:// or https:// URL".into(),
+                    });
+                }
+                push_unique(&mut config.service.dns_forwarder.blocklist_urls, url);
+            }
+            "blocklist-refresh" => {
+                let raw = need(path, 2, "hours")?;
+                let hrs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                    field: "blocklist-refresh".into(),
+                    value: raw.into(),
+                    reason: "expected positive integer hours".into(),
+                })?;
+                if hrs == 0 {
+                    return Err(ConfigError::InvalidValue {
+                        field: "blocklist-refresh".into(),
+                        value: raw.into(),
+                        reason: "must be >= 1".into(),
+                    });
+                }
+                config.service.dns_forwarder.blocklist_refresh_hours = hrs;
+            }
             other => return Err(ConfigError::InvalidPath(format!("dns-forwarder {other}"))),
         },
         "netwatch" => {
@@ -953,6 +984,26 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 } else {
                     config.service.dns_forwarder.upstream.clear();
                 }
+            }
+            "block-domain" => {
+                if let Some(dom) = path.get(2) {
+                    remove_item(
+                        &mut config.service.dns_forwarder.block_domains,
+                        &dom.to_ascii_lowercase(),
+                    );
+                } else {
+                    config.service.dns_forwarder.block_domains.clear();
+                }
+            }
+            "blocklist" => {
+                if let Some(url) = path.get(2) {
+                    remove_item(&mut config.service.dns_forwarder.blocklist_urls, url);
+                } else {
+                    config.service.dns_forwarder.blocklist_urls.clear();
+                }
+            }
+            "blocklist-refresh" => {
+                config.service.dns_forwarder.blocklist_refresh_hours = 24;
             }
             other => return Err(ConfigError::InvalidPath(format!("dns-forwarder {other}"))),
         },
@@ -1361,6 +1412,9 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
                 "register-dhcp-leases",
                 "Auto-register active DHCP client hostnames in local DNS (true | false)",
             ),
+            PathOption::new("block-domain", "Manually sinkhole a domain (RPZ/0.0.0.0)"),
+            PathOption::new("blocklist", "Remote hosts/Adblock/RPZ blocklist URL"),
+            PathOption::new("blocklist-refresh", "Refresh interval in hours (default 24)"),
         ],
         ["service", "dns-forwarder", "listen-address"] => {
             vec![PathOption::new("<ip>", "Local IPv4 address to listen on")]

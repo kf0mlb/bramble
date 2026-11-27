@@ -359,4 +359,33 @@ mod tests {
         assert_eq!(list[0].up_count, 2);
         assert_eq!(list[0].down_count, 1);
     }
+
+    #[test]
+    fn dns_blocklist_parses_hosts_adblock_rpz_and_sinkholes() {
+        let raw = "\
+# comment
+0.0.0.0 ads.example.com
+127.0.0.1 tracker.net
+||telemetry.vendor.io^
+*.bad.org
+";
+        let set = dns::parse_blocklist_text(raw);
+        let bl = dns::DnsBlocklist::new();
+        bl.set_domains(set, vec![], true);
+
+        assert!(bl.is_blocked("ads.example.com"));
+        assert!(bl.is_blocked("sub.ads.example.com."));
+        assert!(bl.is_blocked("telemetry.vendor.io"));
+        assert!(bl.is_blocked("bad.org"));
+        assert!(!bl.is_blocked("good.example.org"));
+
+        let query = vec![
+            0xAB, 0xCD, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x03, b'a', b'd', b's', 0x00, 0x00, 0x01, 0x00, 0x01,
+        ];
+        let (_, qtype, q_end) = dns::parse_dns_question(&query).unwrap();
+        let resp = dns::build_sinkhole_response(&query, qtype, q_end);
+        // Last 4 bytes are 0.0.0.0
+        assert_eq!(&resp[resp.len() - 4..], &[0, 0, 0, 0]);
+    }
 }

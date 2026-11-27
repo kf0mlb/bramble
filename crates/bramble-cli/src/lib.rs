@@ -578,6 +578,12 @@ impl ShellState {
                 Ok(sysmon::show_system_status(&hostname))
             }
             Some("netwatch") => Ok(show_netwatch(self.services.as_deref())),
+            Some("dns") if matches!(args.get(1).map(String::as_str), Some("blocklist")) => {
+                let guard = self.store.lock().expect("config store lock");
+                let tz = guard.running().system.time_zone.clone();
+                drop(guard);
+                Ok(show_dns_blocklist(self.services.as_deref(), tz.as_deref()))
+            }
             Some("configuration") | Some("config") | Some("conf") => {
                 let guard = self.store.lock().expect("config store lock");
                 match args.get(1).map(String::as_str) {
@@ -1083,6 +1089,7 @@ impl Completer for BrambleHelper {
                 "ntp",
                 "log",
                 "netwatch",
+                "dns",
                 "system",
                 "interfaces",
                 "routes",
@@ -1099,6 +1106,7 @@ impl Completer for BrambleHelper {
                 match eff_parts[1].as_str() {
                     "system" => vec!["status".into(), "image".into(), "commit".into()],
                     "firewall" | "fw" => vec!["statistics".into()],
+                    "dns" => vec!["blocklist".into()],
                     "dhcp" => vec!["leases".into()],
                     "ip" => vec!["address".into(), "route".into()],
                     "configuration" | "config" | "conf" => {
@@ -1612,6 +1620,28 @@ fn show_netwatch(svc: Option<&ServiceManager>) -> String {
             e.description.as_deref().unwrap_or("-")
         )
         .ok();
+    }
+    out
+}
+
+fn show_dns_blocklist(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> String {
+    let Some(svc) = svc else {
+        return "DNS blocklist service manager not active.\n".into();
+    };
+    let snap = svc.dns_blocklist().snapshot();
+    let mut out = String::new();
+    writeln!(out, "Blocked domains: {}", snap.domain_count).ok();
+    writeln!(out, "Blocked queries: {}", snap.blocked_queries).ok();
+    if snap.urls.is_empty() {
+        writeln!(out, "Blocklist URLs:  (none)").ok();
+    } else {
+        writeln!(out, "Blocklist URLs:  {}", snap.urls.join(", ")).ok();
+    }
+    if let Some(ts) = snap.last_refresh_unix {
+        writeln!(out, "Last refresh:    {}", format_timestamp(ts, tz_name)).ok();
+    }
+    if let Some(err) = &snap.last_error {
+        writeln!(out, "Last error:      {err}").ok();
     }
     out
 }

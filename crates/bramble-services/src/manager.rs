@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 use crate::ServiceError;
 use crate::dhcp::{compile_pools, run_dhcp_server};
 use crate::dhcp_client::run_dhcp_client;
-use crate::dns::run_dns_forwarder;
+use crate::dns::{DnsBlocklist, run_blocklist_refresher, run_dns_forwarder};
 use crate::lease::LeaseTable;
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
@@ -22,6 +22,7 @@ pub struct ServiceManager {
     leases: LeaseTable,
     ntp_status: NtpStatus,
     netwatch_status: NetwatchStatus,
+    dns_blocklist: DnsBlocklist,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -37,6 +38,7 @@ impl ServiceManager {
             leases: LeaseTable::new(),
             ntp_status: NtpStatus::new(),
             netwatch_status: NetwatchStatus::new(),
+            dns_blocklist: DnsBlocklist::new(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -52,6 +54,10 @@ impl ServiceManager {
 
     pub fn netwatch_status(&self) -> &NetwatchStatus {
         &self.netwatch_status
+    }
+
+    pub fn dns_blocklist(&self) -> &DnsBlocklist {
+        &self.dns_blocklist
     }
 
     pub fn logger(&self) -> &LogRingBuffer {
@@ -135,8 +141,18 @@ impl ServiceManager {
             }));
         }
 
-        // 4. Built-in DNS forwarder & /etc/resolv.conf
+        // 4. Built-in DNS forwarder, blocklist refresher & /etc/resolv.conf
         let dns = &config.service.dns_forwarder;
+        {
+            let static_doms = dns.block_domains.clone();
+            let urls = dns.blocklist_urls.clone();
+            let refresh_hrs = dns.blocklist_refresh_hours;
+            let bl = self.dns_blocklist.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_blocklist_refresher(static_doms, urls, refresh_hrs, bl, logger).await;
+            }));
+        }
         if !dns.upstream.is_empty() {
             let v4_upstreams: Vec<std::net::Ipv4Addr> = dns
                 .upstream
@@ -150,8 +166,9 @@ impl ServiceManager {
         if !dns.listen_address.is_empty() && !dns.upstream.is_empty() {
             let cfg = config.clone();
             let leases = self.leases.clone();
+            let bl = self.dns_blocklist.clone();
             tasks.push(self.runtime.spawn(async move {
-                if let Err(err) = run_dns_forwarder(&cfg, leases).await {
+                if let Err(err) = run_dns_forwarder(&cfg, leases, bl).await {
                     eprintln!("dns-forwarder error: {err}");
                 }
             }));

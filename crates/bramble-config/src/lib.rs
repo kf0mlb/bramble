@@ -218,4 +218,28 @@ mod tests {
         assert!(cmds.contains("set service netwatch host 1.1.1.1 interval 15"));
         assert!(cmds.contains("set service netwatch host 1.1.1.1 description \"Cloudflare HTTPS\""));
     }
+
+    #[test]
+    fn dns_blocklist_config_and_render() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("service dns-forwarder block-domain ads.example.com"))
+            .unwrap();
+        store
+            .set(&tok(
+                "service dns-forwarder blocklist https://example.com/hosts.txt",
+            ))
+            .unwrap();
+        store
+            .set(&tok("service dns-forwarder blocklist-refresh 12"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service dns-forwarder block-domain ads.example.com"));
+        assert!(
+            cmds.contains("set service dns-forwarder blocklist https://example.com/hosts.txt")
+        );
+        assert!(cmds.contains("set service dns-forwarder blocklist-refresh 12"));
+    }
 }

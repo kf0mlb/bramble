@@ -15,8 +15,15 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
 - [ ] `show firewall statistics` (verify packet/byte counters increment on matching traffic)
 - [ ] `show log` / syslog (verify kernel/nf_tables log events if `kmsg` or rule counters appear)
 
-## 2. Upcoming Milestone 6 Features
-- [ ] DNS-level blocklists / RPZ sinkhole
+## 2. DNS-Level Blocklists / RPZ Sinkhole
+- **Unit Tests:** `[x]` `dns_blocklist_config_and_render`, `dns_blocklist_parses_hosts_adblock_rpz_and_sinkholes`
+- **Hardware / Live Commands:**
+  - [ ] `set service dns-forwarder block-domain ads.example.com` + `commit`
+  - [ ] `show dns blocklist` (verify domain count)
+  - [ ] From LAN client: `nslookup ads.example.com 10.10.1.1` (verify `0.0.0.0` sinkhole response & `Blocked queries` increment)
+  - [ ] Optional: `set service dns-forwarder blocklist https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` + `commit`
+
+## 3. Upcoming Milestone 6 Features
 - [ ] External Dynamic Lists (EDLs) into `nf_tables` sets
 - [ ] GeoIP / ASN-based `nf_tables` prefix sets
 - [ ] Rate-limiting, port knocking, SYN-flood, and WAN bogon/martian protection presets

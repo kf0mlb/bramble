@@ -452,12 +452,28 @@ pub struct DhcpStaticMapping {
     pub ip: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DnsForwarderConfig {
     pub listen_address: Vec<String>,
     pub upstream: Vec<String>,
     pub register_dhcp_leases: bool,
+    pub block_domains: Vec<String>,
+    pub blocklist_urls: Vec<String>,
+    pub blocklist_refresh_hours: u64,
+}
+
+impl Default for DnsForwarderConfig {
+    fn default() -> Self {
+        Self {
+            listen_address: Vec::new(),
+            upstream: Vec::new(),
+            register_dhcp_leases: false,
+            block_domains: Vec::new(),
+            blocklist_urls: Vec::new(),
+            blocklist_refresh_hours: 24,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

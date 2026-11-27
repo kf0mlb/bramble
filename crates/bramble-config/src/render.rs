@@ -289,6 +289,20 @@ pub fn render_curly(config: &Config) -> String {
             if config.service.dns_forwarder.register_dhcp_leases {
                 writeln!(out, "        register-dhcp-leases true").ok();
             }
+            for dom in &config.service.dns_forwarder.block_domains {
+                writeln!(out, "        block-domain {}", quote(dom)).ok();
+            }
+            for url in &config.service.dns_forwarder.blocklist_urls {
+                writeln!(out, "        blocklist {}", quote(url)).ok();
+            }
+            if config.service.dns_forwarder.blocklist_refresh_hours != 24 {
+                writeln!(
+                    out,
+                    "        blocklist-refresh {}",
+                    config.service.dns_forwarder.blocklist_refresh_hours
+                )
+                .ok();
+            }
             writeln!(out, "    }}").ok();
         }
         if !config.service.netwatch.host.is_empty() {
@@ -520,6 +534,20 @@ pub fn render_commands(config: &Config) -> String {
     }
     if config.service.dns_forwarder.register_dhcp_leases {
         writeln!(out, "set service dns-forwarder register-dhcp-leases true").ok();
+    }
+    for dom in &config.service.dns_forwarder.block_domains {
+        writeln!(out, "set service dns-forwarder block-domain {}", quote(dom)).ok();
+    }
+    for url in &config.service.dns_forwarder.blocklist_urls {
+        writeln!(out, "set service dns-forwarder blocklist {}", quote(url)).ok();
+    }
+    if config.service.dns_forwarder.blocklist_refresh_hours != 24 {
+        writeln!(
+            out,
+            "set service dns-forwarder blocklist-refresh {}",
+            config.service.dns_forwarder.blocklist_refresh_hours
+        )
+        .ok();
     }
     for (target, host) in &config.service.netwatch.host {
         writeln!(
