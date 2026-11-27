@@ -138,6 +138,34 @@ fn set_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
             }
             config.system.ssh.port = parse_port_u16("ssh port", need(path, 2, "ssh port")?)?;
         }
+        "syslog" => {
+            if need(path, 1, "syslog option")? != "host" {
+                return Err(ConfigError::InvalidPath(path[1].clone()));
+            }
+            let target = need(path, 2, "syslog host")?.to_owned();
+            let entry = config.system.syslog.host.entry(target).or_default();
+            if let Some(prop) = path.get(3) {
+                match prop.as_str() {
+                    "port" => {
+                        entry.port = parse_port_u16("syslog port", need(path, 4, "syslog port")?)?;
+                    }
+                    "level" => {
+                        let raw = need(path, 4, "syslog level")?;
+                        entry.level = crate::schema::SyslogLevel::parse_str(raw).ok_or_else(|| {
+                            ConfigError::InvalidValue {
+                                field: "syslog level".into(),
+                                value: raw.into(),
+                                reason: "expected emerg|alert|crit|err|warning|notice|info|debug"
+                                    .into(),
+                            }
+                        })?;
+                    }
+                    other => {
+                        return Err(ConfigError::InvalidPath(format!("syslog host {other}")));
+                    }
+                }
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("system {other}"))),
     }
     Ok(())
@@ -177,6 +205,29 @@ fn delete_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError
                     remove_item(&mut config.system.ntp.servers, srv);
                 } else {
                     config.system.ntp.servers.clear();
+                }
+            }
+        }
+        "syslog" => {
+            if path.len() == 1 {
+                config.system.syslog.host.clear();
+            } else if path[1] == "host" {
+                if let Some(target) = path.get(2) {
+                    if path.len() == 3 {
+                        config.system.syslog.host.remove(target);
+                    } else if let Some(host) = config.system.syslog.host.get_mut(target) {
+                        match path[3].as_str() {
+                            "port" => host.port = 514,
+                            "level" => host.level = crate::schema::SyslogLevel::Info,
+                            other => {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "syslog host {other}"
+                                )));
+                            }
+                        }
+                    }
+                } else {
+                    config.system.syslog.host.clear();
                 }
             }
         }
@@ -840,6 +891,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("login", "Local user accounts and SSH keys"),
             PathOption::new("ntp", "Network Time Protocol client settings"),
             PathOption::new("ssh", "SSH management service settings"),
+            PathOption::new("syslog", "Remote syslog (RFC 5424) forwarding"),
         ],
         ["system", "login"] => vec![PathOption::new("user", "Local user account")],
         ["system", "login", "user"] => config
@@ -865,6 +917,31 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         }
         ["system", "ssh"] => vec![PathOption::new("port", "SSH listening port (default 22)")],
         ["system", "ssh", "port"] => vec![PathOption::new("<port>", "TCP port (1-65535)")],
+        ["system", "syslog"] => vec![PathOption::new("host", "Remote syslog server IP or hostname")],
+        ["system", "syslog", "host"] => config
+            .system
+            .syslog
+            .host
+            .keys()
+            .map(|h| PathOption::new(h, "Configured syslog host"))
+            .collect(),
+        ["system", "syslog", "host", _] => vec![
+            PathOption::new("port", "UDP port (default 514)"),
+            PathOption::new("level", "Minimum severity (emerg..debug, default info)"),
+        ],
+        ["system", "syslog", "host", _, "port"] => {
+            vec![PathOption::new("<port>", "UDP port (1-65535)")]
+        }
+        ["system", "syslog", "host", _, "level"] => vec![
+            PathOption::new("emerg", "Emergency (0)"),
+            PathOption::new("alert", "Alert (1)"),
+            PathOption::new("crit", "Critical (2)"),
+            PathOption::new("err", "Error (3)"),
+            PathOption::new("warning", "Warning (4)"),
+            PathOption::new("notice", "Notice (5)"),
+            PathOption::new("info", "Informational (6)"),
+            PathOption::new("debug", "Debug (7)"),
+        ],
         ["interfaces"] => vec![
             PathOption::new("ethernet", "Physical ethernet interface"),
             PathOption::new("wireguard", "WireGuard VPN tunnel interface"),

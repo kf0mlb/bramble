@@ -46,7 +46,7 @@
 - [x] Ordered multi-upstream DNS forwarder failover (try `service dns-forwarder upstream` entries in priority order)
 - [ ] SSH public-key authentication (`system login user <name> authentication public-keys`)
 - [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm <minutes>`)
-- [ ] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
+- [x] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
 - [ ] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)
 - [ ] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
 - [ ] Built-in speed / throughput test tool for CLI & SSH benchmarking

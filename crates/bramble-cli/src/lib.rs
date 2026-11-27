@@ -312,6 +312,19 @@ impl ShellState {
                 let snap = self.services.as_ref().map(|s| s.ntp_status().snapshot());
                 Ok(show_ntp(&servers, tz.as_deref(), snap))
             }
+            Some("log") => {
+                let limit = match args.get(1) {
+                    Some(raw) => Some(
+                        raw.parse::<usize>()
+                            .map_err(|_| format!("invalid log line count `{raw}`"))?,
+                    ),
+                    None => Some(100),
+                };
+                let guard = self.store.lock().expect("config store lock");
+                let tz = guard.running().system.time_zone.clone();
+                drop(guard);
+                Ok(show_log(self.services.as_deref(), tz.as_deref(), limit))
+            }
             Some("dhcp") if matches!(args.get(1).map(String::as_str), Some("leases")) => {
                 let Some(svc) = &self.services else {
                     return Ok("DHCP service manager not active.\n".into());
@@ -334,7 +347,7 @@ impl ShellState {
                 Ok(out)
             }
             _ => Err(
-                "usage: show <version | date | ntp | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
+                "usage: show <version | date | ntp | log [n] | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
                     .into(),
             ),
         }
@@ -632,6 +645,7 @@ impl Completer for BrambleHelper {
                 "version",
                 "date",
                 "ntp",
+                "log",
                 "interfaces",
                 "routes",
                 "firewall",
@@ -1022,8 +1036,31 @@ fn show_ntp(servers: &[String], tz_name: Option<&str>, snap: Option<NtpSnapshot>
     out
 }
 
+fn show_log(svc: Option<&ServiceManager>, tz_name: Option<&str>, limit: Option<usize>) -> String {
+    let Some(svc) = svc else {
+        return "Log service manager not active.\n".into();
+    };
+    let entries = svc.logger().recent(limit);
+    if entries.is_empty() {
+        return "Log buffer is empty.\n".into();
+    }
+    let mut out = String::new();
+    for entry in entries {
+        writeln!(
+            out,
+            "{} [{}] {}: {}",
+            format_timestamp(entry.timestamp_unix, tz_name),
+            entry.level.as_str(),
+            entry.app_name,
+            entry.message
+        )
+        .ok();
+    }
+    out
+}
+
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {

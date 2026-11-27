@@ -49,6 +49,16 @@ pub fn render_curly(config: &Config) -> String {
     writeln!(out, "    ssh {{").ok();
     writeln!(out, "        port {}", config.system.ssh.port).ok();
     writeln!(out, "    }}").ok();
+    if !config.system.syslog.host.is_empty() {
+        writeln!(out, "    syslog {{").ok();
+        for (target, host) in &config.system.syslog.host {
+            writeln!(out, "        host {target} {{").ok();
+            writeln!(out, "            port {}", host.port).ok();
+            writeln!(out, "            level {}", host.level.as_str()).ok();
+            writeln!(out, "        }}").ok();
+        }
+        writeln!(out, "    }}").ok();
+    }
     writeln!(out, "}}").ok();
 
     // interfaces
@@ -313,6 +323,15 @@ pub fn render_commands(config: &Config) -> String {
         writeln!(out, "set system ntp server {}", quote(s)).ok();
     }
     writeln!(out, "set system ssh port {}", config.system.ssh.port).ok();
+    for (target, host) in &config.system.syslog.host {
+        writeln!(out, "set system syslog host {target} port {}", host.port).ok();
+        writeln!(
+            out,
+            "set system syslog host {target} level {}",
+            host.level.as_str()
+        )
+        .ok();
+    }
 
     for (name, eth) in &config.interfaces.ethernet {
         if let Some(desc) = &eth.description {

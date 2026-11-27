@@ -7,6 +7,7 @@ use tokio::net::UdpSocket;
 use tokio::time::{sleep, timeout};
 
 use crate::ServiceError;
+use crate::syslog::LogRingBuffer;
 
 /// Seconds between NTP epoch (1900-01-01) and Unix epoch (1970-01-01).
 const NTP_UNIX_OFFSET: u64 = 2_208_988_800;
@@ -98,7 +99,11 @@ pub async fn query_ntp(server: &str) -> Result<u64, ServiceError> {
 }
 
 /// Periodically sync system time from configured NTP servers.
-pub async fn run_ntp_sync(servers: Vec<String>, status: NtpStatus) {
+pub async fn run_ntp_sync(
+    servers: Vec<String>,
+    status: NtpStatus,
+    logger: Option<LogRingBuffer>,
+) {
     if servers.is_empty() {
         return;
     }
@@ -120,6 +125,12 @@ pub async fn run_ntp_sync(servers: Vec<String>, status: NtpStatus) {
                         set_system_clock(unix_secs);
                     }
                     status.record_success(srv, unix_secs, offset_secs);
+                    if let Some(log) = &logger {
+                        log.info(
+                            "ntp",
+                            format!("synchronized to {srv} (offset {offset_secs:+}s)"),
+                        );
+                    }
                     synced = true;
                     break;
                 }
@@ -133,7 +144,10 @@ pub async fn run_ntp_sync(servers: Vec<String>, status: NtpStatus) {
             sleep(Duration::from_secs(3600)).await;
         } else {
             if let Some(err) = last_err {
-                status.record_error(err);
+                status.record_error(err.clone());
+                if let Some(log) = &logger {
+                    log.warn("ntp", format!("sync failed: {err}"));
+                }
             }
             let delay = RETRY_DELAYS_SECS
                 [consecutive_failures.min(RETRY_DELAYS_SECS.len() - 1)];

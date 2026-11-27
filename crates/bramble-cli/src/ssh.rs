@@ -102,6 +102,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "version",
             "date",
             "ntp",
+            "log",
             "interfaces",
             "routes",
             "firewall",

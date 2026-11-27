@@ -112,6 +112,7 @@ pub struct SystemConfig {
     pub login: LoginConfig,
     pub ntp: NtpConfig,
     pub ssh: SshConfig,
+    pub syslog: SyslogConfig,
 }
 
 impl Default for SystemConfig {
@@ -123,6 +124,7 @@ impl Default for SystemConfig {
             login: LoginConfig::default(),
             ntp: NtpConfig::default(),
             ssh: SshConfig::default(),
+            syslog: SyslogConfig::default(),
         }
     }
 }
@@ -156,6 +158,72 @@ pub struct SshConfig {
 impl Default for SshConfig {
     fn default() -> Self {
         Self { port: 22 }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyslogConfig {
+    pub host: BTreeMap<String, SyslogHostConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyslogHostConfig {
+    pub port: u16,
+    pub level: SyslogLevel,
+}
+
+impl Default for SyslogHostConfig {
+    fn default() -> Self {
+        Self {
+            port: 514,
+            level: SyslogLevel::Info,
+        }
+    }
+}
+
+/// RFC 5424 syslog severity levels (0 = Emergency .. 7 = Debug).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SyslogLevel {
+    Emergency = 0,
+    Alert = 1,
+    Critical = 2,
+    Error = 3,
+    Warning = 4,
+    Notice = 5,
+    #[default]
+    Info = 6,
+    Debug = 7,
+}
+
+impl SyslogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Emergency => "emerg",
+            Self::Alert => "alert",
+            Self::Critical => "crit",
+            Self::Error => "err",
+            Self::Warning => "warning",
+            Self::Notice => "notice",
+            Self::Info => "info",
+            Self::Debug => "debug",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "emerg" | "emergency" => Some(Self::Emergency),
+            "alert" => Some(Self::Alert),
+            "crit" | "critical" => Some(Self::Critical),
+            "err" | "error" => Some(Self::Error),
+            "warn" | "warning" => Some(Self::Warning),
+            "notice" => Some(Self::Notice),
+            "info" => Some(Self::Info),
+            "debug" => Some(Self::Debug),
+            _ => None,
+        }
     }
 }
 

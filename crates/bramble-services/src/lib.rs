@@ -6,6 +6,7 @@ pub mod dns;
 pub mod lease;
 pub mod manager;
 pub mod ntp;
+pub mod syslog;
 pub mod wireguard;
 
 use bramble_config::Config;
@@ -13,6 +14,7 @@ use thiserror::Error;
 
 pub use lease::{DhcpLease, LeaseTable};
 pub use manager::ServiceManager;
+pub use syslog::{LogEntry, LogRingBuffer};
 
 /// Errors returned by built-in network services.
 #[derive(Debug, Error)]
@@ -258,5 +260,23 @@ mod tests {
         .expect("secondary should answer");
         assert_eq!(&resp[0..2], &[0x12, 0x34]);
         assert_eq!(resp[3] & 0x0F, 0);
+    }
+
+    #[test]
+    fn syslog_ring_buffer_evicts_oldest_and_formats_rfc5424() {
+        let buf = LogRingBuffer::new(2);
+        buf.info("ntp", "first");
+        buf.warn("dhcp", "second");
+        buf.error("dns", "third");
+
+        let recent = buf.recent(None);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].message, "second");
+        assert_eq!(recent[1].message, "third");
+
+        let formatted = syslog::format_rfc5424(&recent[1], "zimabramble");
+        // local0 (16) * 8 + err (3) = 131
+        assert!(formatted.starts_with("<131>1 "));
+        assert!(formatted.contains(" zimabramble dns - - - third"));
     }
 }

@@ -12,13 +12,15 @@ use crate::dhcp_client::run_dhcp_client;
 use crate::dns::run_dns_forwarder;
 use crate::lease::LeaseTable;
 use crate::ntp::{NtpStatus, run_ntp_sync};
+use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
 use crate::wireguard::{reconcile_wireguard, validate_wireguard};
 
-/// Owns the background `tokio` runtime, live [`LeaseTable`], [`NtpStatus`], and active service tasks.
+/// Owns the background `tokio` runtime, live [`LeaseTable`], [`NtpStatus`], [`LogRingBuffer`], and active service tasks.
 pub struct ServiceManager {
     runtime: Runtime,
     leases: LeaseTable,
     ntp_status: NtpStatus,
+    logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -32,6 +34,7 @@ impl ServiceManager {
             runtime,
             leases: LeaseTable::new(),
             ntp_status: NtpStatus::new(),
+            logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -42,6 +45,10 @@ impl ServiceManager {
 
     pub fn ntp_status(&self) -> &NtpStatus {
         &self.ntp_status
+    }
+
+    pub fn logger(&self) -> &LogRingBuffer {
+        &self.logger
     }
 
     pub fn runtime(&self) -> &Runtime {
@@ -56,6 +63,24 @@ impl ServiceManager {
         for handle in tasks.drain(..) {
             handle.abort();
         }
+
+        // 0. Remote syslog forwarder (spawned first so subsequent service events can be forwarded)
+        if !config.system.syslog.host.is_empty() {
+            let rx = self.logger.subscribe();
+            let hostname = config.system.host_name.clone();
+            let hosts: Vec<_> = config
+                .system
+                .syslog
+                .host
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            tasks.push(self.runtime.spawn(async move {
+                run_syslog_forwarder(rx, hostname, hosts).await;
+            }));
+        }
+
+        self.logger.info("brambled", "reconciling network services");
 
         // 1. WireGuard netlink reconciliation
         if !config.interfaces.wireguard.is_empty() {
@@ -120,8 +145,9 @@ impl ServiceManager {
         if !config.system.ntp.servers.is_empty() {
             let servers = config.system.ntp.servers.clone();
             let status = self.ntp_status.clone();
+            let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
-                run_ntp_sync(servers, status).await;
+                run_ntp_sync(servers, status, Some(logger)).await;
             }));
         }
 
