@@ -76,8 +76,11 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
   - [ ] `restore config /tmp/test-bak.json passphrase mysecret` (verify clean restore)
   - [ ] `backup config https://<webdav-or-http-endpoint>/bramble.json passphrase mysecret` + `restore config ...`
 
-## 10. Upcoming Milestone 5 Features (Pending Implementation)
-- [ ] Config commit history (`show system commit`)
+## 10. Config Commit History (`show system commit`)
+- **Unit Tests:** `[x]` `show_date_and_show_ntp_reflect_config` (`show system commit`)
+- **Hardware / Live Commands:**
+  - [ ] Make a change + `commit` -> `show system commit` (verify revision ID & timestamp)
+  - [ ] `rollback <rev>` -> `show system commit` (verify rollback revision recorded)
 
 ## 5. Past Milestones (0–4) Regression & Unverified Commands
 Already verified on ZimaBoard in `0.4.0`:

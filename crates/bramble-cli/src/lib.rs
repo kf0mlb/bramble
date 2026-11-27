@@ -296,6 +296,26 @@ impl ShellState {
         out
     }
 
+    fn show_system_commit(&self) -> String {
+        let guard = self.store.lock().expect("config store lock");
+        let history = guard.history();
+        if history.is_empty() {
+            return "No commits recorded in this session yet.\n".into();
+        }
+        let tz = guard.running().system.time_zone.as_deref();
+        let mut out = String::from("Rev   Committed At\n");
+        for rev in history.iter().rev() {
+            writeln!(
+                out,
+                "{:<5} {}",
+                rev.id,
+                format_timestamp(rev.timestamp_unix, tz)
+            )
+            .ok();
+        }
+        out
+    }
+
     fn exec_monitor_operational(&self, args: &[String]) -> Result<String, String> {
         match args.first().map(String::as_str) {
             Some("system") if args.len() == 1 => {
@@ -434,6 +454,9 @@ impl ShellState {
             Some("system") if matches!(args.get(1).map(String::as_str), Some("image")) => {
                 Ok(self.show_system_image())
             }
+            Some("system") if matches!(args.get(1).map(String::as_str), Some("commit" | "commits")) => {
+                Ok(self.show_system_commit())
+            }
             Some("system") if matches!(args.get(1).map(String::as_str), Some("status")) => {
                 let hostname = self
                     .store
@@ -530,7 +553,7 @@ impl ShellState {
                 Ok(out)
             }
             _ => Err(
-                "usage: show <version | date | ntp | log [n] | netwatch | system <status|image> | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
+                "usage: show <version | date | ntp | log [n] | netwatch | system <status|image|commit> | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
                     .into(),
             ),
         }
@@ -862,7 +885,7 @@ impl Completer for BrambleHelper {
             .collect(),
             (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => {
                 match parts[1].as_str() {
-                    "system" => vec!["status".into(), "image".into()],
+                    "system" => vec!["status".into(), "image".into(), "commit".into()],
                     "dhcp" => vec!["leases".into()],
                     "ip" => vec!["address".into(), "route".into()],
                     "configuration" | "config" | "conf" => {
@@ -1298,7 +1321,7 @@ fn show_netwatch(svc: Option<&ServiceManager>) -> String {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -1453,5 +1476,9 @@ mod tests {
         let rout = shell.execute(&rcmd).unwrap().unwrap();
         assert!(rout.contains("Restored configuration"));
         let _ = std::fs::remove_file(&backup_path);
+
+        let commits = shell.execute("show system commit").unwrap().unwrap();
+        assert!(commits.contains("Rev"));
+        assert!(commits.contains("1"));
     }
 }

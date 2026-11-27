@@ -137,7 +137,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .map(str::to_owned)
         .collect(),
         (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => match parts[1].as_str() {
-            "system" => vec!["status".into(), "image".into()],
+            "system" => vec!["status".into(), "image".into(), "commit".into()],
             "dhcp" => vec!["leases".into()],
             "ip" => vec!["address".into(), "route".into()],
             "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],

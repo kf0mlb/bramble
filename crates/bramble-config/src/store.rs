@@ -1,6 +1,7 @@
 //! Transactional configuration store with candidate/running state and rollback history.
 
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::path::{apply_delete, apply_set};
 use crate::render::{
@@ -14,7 +15,15 @@ const MAX_HISTORY: usize = 50;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revision {
     pub id: usize,
+    pub timestamp_unix: u64,
     pub config: Config,
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Manages `running` vs. `candidate` configurations and commit/rollback history.
@@ -154,6 +163,7 @@ impl ConfigStore {
         self.next_rev += 1;
         self.history.push(Revision {
             id: rev_id,
+            timestamp_unix: now_unix_secs(),
             config: self.running.clone(),
         });
         if self.history.len() > MAX_HISTORY {
@@ -174,6 +184,7 @@ impl ConfigStore {
             .clone();
         self.history.push(Revision {
             id: self.next_rev,
+            timestamp_unix: now_unix_secs(),
             config: self.running.clone(),
         });
         self.next_rev += 1;
