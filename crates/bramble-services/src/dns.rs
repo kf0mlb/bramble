@@ -159,12 +159,12 @@ pub async fn run_dns_forwarder(config: &Config, leases: LeaseTable) -> Result<()
         sockets.push(Arc::new(UdpSocket::bind(SocketAddr::new(listen_ip, 53)).await?));
     }
 
-    let mut listeners = Vec::with_capacity(sockets.len());
+    let mut listeners = tokio::task::JoinSet::new();
     for sock in sockets {
         let upstreams = Arc::clone(&upstreams);
         let leases = leases.clone();
         let domain = domain.clone();
-        listeners.push(tokio::spawn(async move {
+        listeners.spawn(async move {
             let mut buf = [0u8; 1500];
             loop {
                 let Ok((len, client)) = sock.recv_from(&mut buf).await else {
@@ -188,11 +188,9 @@ pub async fn run_dns_forwarder(config: &Config, leases: LeaseTable) -> Result<()
                     }
                 });
             }
-        }));
+        });
     }
 
-    for handle in listeners {
-        let _ = handle.await;
-    }
+    while listeners.join_next().await.is_some() {}
     Ok(())
 }

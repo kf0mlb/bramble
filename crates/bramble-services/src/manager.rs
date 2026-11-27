@@ -66,10 +66,22 @@ impl ServiceManager {
     pub fn reconcile(&self, config: &Config) -> Result<(), ServiceError> {
         validate_wireguard(config)?;
 
-        let mut tasks = self.tasks.lock().expect("service tasks lock");
-        for handle in tasks.drain(..) {
-            handle.abort();
+        let old_tasks: Vec<JoinHandle<()>> = {
+            let mut tasks = self.tasks.lock().expect("service tasks lock");
+            for handle in tasks.iter() {
+                handle.abort();
+            }
+            tasks.drain(..).collect()
+        };
+        if !old_tasks.is_empty() {
+            self.runtime.block_on(async {
+                for handle in old_tasks {
+                    let _ = handle.await;
+                }
+            });
         }
+
+        let mut tasks = self.tasks.lock().expect("service tasks lock");
 
         // 0. Remote syslog forwarder (spawned first so subsequent service events can be forwarded)
         if !config.system.syslog.host.is_empty() {
