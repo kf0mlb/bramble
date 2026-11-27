@@ -259,12 +259,14 @@ mod linux {
     }
 
     pub fn native_ping(host: &str, count: u32) -> Result<String, String> {
+        use std::fmt::Write as _;
         init_ctrlc_flag();
         let dst = resolve_ipv4(host)?;
         let fd = open_icmp_socket(1000)?;
         let id = (std::process::id() & 0xffff) as u16;
 
-        println!("PING {host} ({dst}): 56 data bytes (Ctrl-C to stop)");
+        let mut out = String::new();
+        writeln!(out, "PING {host} ({dst}): 56 data bytes").ok();
         let mut sent = 0u32;
         let mut received = 0u32;
 
@@ -285,12 +287,13 @@ mod linux {
                 }) => {
                     received += 1;
                     let ms = start.elapsed().as_secs_f64() * 1000.0;
-                    println!("64 bytes from {from}: icmp_seq={rseq} ttl={ttl} time={ms:.2} ms");
+                    writeln!(out, "64 bytes from {from}: icmp_seq={rseq} ttl={ttl} time={ms:.2} ms").ok();
                 }
                 _ if INTERRUPTED.load(Ordering::SeqCst) => break,
-                _ => println!("Request timeout for icmp_seq {seq}"),
+                _ => {
+                    writeln!(out, "Request timeout for icmp_seq {seq}").ok();
+                }
             }
-            let _ = std::io::stdout().flush();
 
             if seq < count && !INTERRUPTED.load(Ordering::SeqCst) {
                 let remaining = Duration::from_secs(1).saturating_sub(start.elapsed());
@@ -309,18 +312,24 @@ mod linux {
         } else {
             ((sent - received) as f64 / sent as f64) * 100.0
         };
-        println!("--- {host} ping statistics ---");
-        println!("{sent} packets transmitted, {received} received, {loss:.0}% packet loss");
-        Ok(String::new())
+        writeln!(out, "--- {host} ping statistics ---").ok();
+        writeln!(
+            out,
+            "{sent} packets transmitted, {received} received, {loss:.0}% packet loss"
+        )
+        .ok();
+        Ok(out)
     }
 
     pub fn native_traceroute(host: &str) -> Result<String, String> {
+        use std::fmt::Write as _;
         init_ctrlc_flag();
         let dst = resolve_ipv4(host)?;
         let fd = open_icmp_socket(1000)?;
         let id = ((std::process::id() ^ 0x55AA) & 0xffff) as u16;
 
-        println!("traceroute to {host} ({dst}), 30 hops max (Ctrl-C to stop)");
+        let mut out = String::new();
+        writeln!(out, "traceroute to {host} ({dst}), 30 hops max").ok();
         for ttl in 1..=30u32 {
             if INTERRUPTED.load(Ordering::SeqCst) {
                 break;
@@ -347,19 +356,20 @@ mod linux {
             match recv_icmp(&fd, id, deadline) {
                 Some(IcmpReply::EchoReply { from, .. }) => {
                     let ms = start.elapsed().as_secs_f64() * 1000.0;
-                    println!("{ttl:>2}  {from}  {ms:.2} ms");
+                    writeln!(out, "{ttl:>2}  {from}  {ms:.2} ms").ok();
                     break;
                 }
                 Some(IcmpReply::TimeExceeded { from }) => {
                     let ms = start.elapsed().as_secs_f64() * 1000.0;
-                    println!("{ttl:>2}  {from}  {ms:.2} ms");
+                    writeln!(out, "{ttl:>2}  {from}  {ms:.2} ms").ok();
                 }
                 None if INTERRUPTED.load(Ordering::SeqCst) => break,
-                None => println!("{ttl:>2}  *"),
+                None => {
+                    writeln!(out, "{ttl:>2}  *").ok();
+                }
             }
-            let _ = std::io::stdout().flush();
         }
-        Ok(String::new())
+        Ok(out)
     }
 }
 

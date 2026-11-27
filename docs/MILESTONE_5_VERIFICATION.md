@@ -8,8 +8,8 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
   - [ ] `set system time-zone America/<Tab>` (verify IANA `<Tab>` completion in console & SSH)
   - [ ] `set system time-zone America/Chicago` + `commit`
   - [ ] `set system ntp server pool.ntp.org` + `commit`
-  - [ ] `show date` (verify local time matches `America/Chicago` and UTC is accurate)
-  - [ ] `show ntp` (verify `Status: synchronized`, `Active server`, `Last sync`, `Last offset`)
+  - [x] `show date` (verified UTC default on ZimaBoard)
+  - [x] `show ntp` (verified `Status: synchronized`, `Active server: pool.ntp.org`, `Last sync`, `Last offset`)
   - [ ] `show configuration commands` (verify `set system time-zone` and `set system ntp server` appear)
   - [ ] `delete system time-zone` + `commit` -> `show date` falls back to `UTC (default)`
 
@@ -42,7 +42,7 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 ## 5. In-Place A/B OS Image Upgrades (`update system image`) & Boot-OK Rollback
 - **Unit Tests:** `[x]` `upgrade_bundle_verifies_sha256_and_renders_grub`, `show_date_and_show_ntp_reflect_config` (`show system image`)
 - **Hardware / Live Commands:**
-  - [ ] `show system image` (verify `Active slot: Slot A (slot_a)`)
+  - [x] `show system image` (verified `Active slot: Slot A (slot_a)` on ZimaBoard)
   - [ ] Build bundle via `./image/build_image.sh` (`target/image/bramble-update-x86_64.tar.gz`) and serve over HTTP on LAN
   - [ ] `update system image http://<lan-ip>/bramble-update-x86_64.tar.gz` (verify SHA-256 + `Slot B` flash)
   - [ ] `reboot` -> `show system image` (verify `Active slot: Slot B (slot_b)` and `BRAMBLE_CFG` preserved)
@@ -51,7 +51,7 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 ## 6. System & Interface Monitoring (`show system status` & `monitor system`)
 - **Unit Tests:** `[x]` `parses_proc_stat_meminfo_and_net_dev`, `renders_status_and_tui_rates`, `show_date_and_show_ntp_reflect_config` (`show system status`)
 - **Hardware / Live Commands:**
-  - [ ] `show system status` (verify CPU%, memory, `/config` + `/` disk usage, link speed, RX/TX counters)
+  - [x] `show system status` (verified CPU%, memory, `/config` + `/` disk usage, 1000M link speed, RX/TX counters)
   - [ ] `monitor system` in console and over SSH (verify 1s live refresh, per-core CPU bars, live RX/TX Mbps rates, and clean exit on `q` / `Ctrl-C`)
 
 ## 7. Live Diagnostics (`monitor traffic` & Netwatch Link Watchdog)
@@ -90,13 +90,13 @@ Already verified on ZimaBoard in `0.4.0`:
 - [x] WAN DHCP client, LAN DHCP server, DNS forwarder, `nf_tables` zone firewall + masquerade NAT
 
 Unverified / regression commands to test before `v0.5.0`:
-- [ ] `show version`
-- [ ] `show interfaces` / `show ip address`
-- [ ] `show routes` / `show ip route`
-- [ ] `show firewall`
-- [ ] `show dhcp leases`
-- [ ] `show configuration json`
-- [ ] `traceroute <host>`
+- [x] `show version`
+- [x] `show interfaces` / `show ip address`
+- [x] `show routes` / `show ip route`
+- [x] `show firewall`
+- [x] `show dhcp leases`
+- [x] `show configuration json` (`| include host_name`)
+- [ ] `traceroute <host>` (fixing SSH stdout routing)
 - [ ] Config workflow: `edit <path>`, `up`, `top`, `compare`, `discard`, `do <cmd> | include <pat>`
 - [ ] Safety/rollback workflow: `commit-confirm 1` + `confirm`, `commit-confirm 1` (let expire & verify auto-rollback), `rollback <rev>`
 - [ ] File operations: `save <path>`, `load <path>`
