@@ -194,8 +194,16 @@ impl Handler for BrambleSshHandler {
                 .is_some_and(|hash| verify_password(hash, password))
         };
         if ok {
+            if let Some(svc) = &self.services {
+                svc.logger()
+                    .info("ssh", format!("accepted password for user `{user}`"));
+            }
             Ok(Auth::Accept)
         } else {
+            if let Some(svc) = &self.services {
+                svc.logger()
+                    .warn("ssh", format!("rejected password for user `{user}`"));
+            }
             Ok(Auth::Reject {
                 proceed_with_methods: None,
             })
@@ -215,17 +223,19 @@ impl Handler for BrambleSshHandler {
                 .login
                 .user
                 .get(user)
-                .is_some_and(|u| {
-                    u.ssh_keys.iter().any(|k| {
-                        PublicKey::from_openssh(k)
-                            .map(|parsed| &parsed == public_key)
-                            .unwrap_or(false)
-                    })
-                })
+                .is_some_and(|u| matches_authorized_key(&u.ssh_keys, public_key))
         };
         if ok {
+            if let Some(svc) = &self.services {
+                svc.logger()
+                    .info("ssh", format!("accepted publickey for user `{user}`"));
+            }
             Ok(Auth::Accept)
         } else {
+            if let Some(svc) = &self.services {
+                svc.logger()
+                    .warn("ssh", format!("rejected publickey for user `{user}`"));
+            }
             Ok(Auth::Reject {
                 proceed_with_methods: None,
             })
@@ -501,4 +511,36 @@ pub async fn run_ssh_server(
         .run_on_address(Arc::new(cfg), ("0.0.0.0", port))
         .await
         .map_err(|e| format!("ssh server error: {e}"))
+}
+
+fn matches_authorized_key(ssh_keys: &[String], presented: &PublicKey) -> bool {
+    ssh_keys.iter().any(|k| {
+        PublicKey::from_openssh(k.trim())
+            .map(|parsed| parsed.key_data() == presented.key_data())
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand_core::OsRng;
+
+    #[test]
+    fn public_key_matches_authorized_openssh_entry() {
+        let priv_key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let pub_key = priv_key.public_key().clone();
+        let openssh = format!("{} user@laptop", pub_key.to_openssh().unwrap().trim());
+
+        assert!(matches_authorized_key(&[openssh], &pub_key));
+
+        let other = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
+            .unwrap()
+            .public_key()
+            .clone();
+        assert!(!matches_authorized_key(
+            &[pub_key.to_openssh().unwrap()],
+            &other
+        ));
+    }
 }

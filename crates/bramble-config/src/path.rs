@@ -121,7 +121,27 @@ fn set_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                         Some(need(path, 4, "encrypted-password")?.to_owned());
                 }
                 "ssh-key" => {
-                    push_unique(&mut user.ssh_keys, need(path, 4, "ssh public key")?);
+                    if path.len() < 5 {
+                        return Err(ConfigError::MissingValue("ssh public key".into()));
+                    }
+                    let key = path[4..].join(" ");
+                    let mut parts = key.split_whitespace();
+                    let alg = parts.next().unwrap_or("");
+                    let b64 = parts.next().unwrap_or("");
+                    if !alg.starts_with("ssh-")
+                        && !alg.starts_with("ecdsa-sha2-")
+                        && !alg.starts_with("sk-ssh-")
+                        && !alg.starts_with("sk-ecdsa-")
+                        || b64.is_empty()
+                    {
+                        return Err(ConfigError::InvalidValue {
+                            field: "ssh-key".into(),
+                            value: key,
+                            reason: "expected OpenSSH public key (<type> <base64> [comment])"
+                                .into(),
+                        });
+                    }
+                    push_unique(&mut user.ssh_keys, &key);
                 }
                 other => return Err(ConfigError::InvalidPath(format!("login user {other}"))),
             }
@@ -184,8 +204,9 @@ fn delete_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError
                     match path[3].as_str() {
                         "password" | "encrypted-password" => user.encrypted_password = None,
                         "ssh-key" => {
-                            if let Some(k) = path.get(4) {
-                                remove_item(&mut user.ssh_keys, k);
+                            if path.len() > 4 {
+                                let key = path[4..].join(" ");
+                                remove_item(&mut user.ssh_keys, &key);
                             } else {
                                 user.ssh_keys.clear();
                             }

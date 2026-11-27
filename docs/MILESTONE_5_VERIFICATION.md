@@ -30,8 +30,16 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
   - [ ] Trigger a log event (e.g. `commit` or NTP sync) and verify RFC 5424 UDP packet arrives on `<lan-client-ip>:514`
   - [ ] `delete system syslog host <lan-client-ip>` + `commit`
 
-## 4. Upcoming Milestone 5 Features (Pending Implementation)
-- [ ] SSH public-key authentication (`system login user <name> ssh-key`)
+## 4. SSH Public-Key Authentication (`system login user <name> ssh-key`)
+- **Unit Tests:** `[x]` `system_login_user_hashes_and_verifies_password`, `public_key_matches_authorized_openssh_entry`
+- **Hardware / Live Commands:**
+  - [ ] `set system login user admin ssh-key ssh-ed25519 <base64> [comment]` (unquoted paste) + `commit`
+  - [ ] `show configuration commands` (verify full quoted `ssh-key` line)
+  - [ ] From LAN client: `ssh -i ~/.ssh/id_ed25519 admin@10.10.1.1` (connects without password prompt)
+  - [ ] `show log` (verify `accepted publickey for user admin` entry)
+  - [ ] `delete system login user admin ssh-key ssh-ed25519 <base64> [comment]` + `commit` (verify key login is rejected)
+
+## 5. Upcoming Milestone 5 Features (Pending Implementation)
 - [ ] In-place A/B OS image upgrades (`update system image <url|file>`) + automatic rollback (`boot-ok`)
 - [ ] System & interface monitoring (`show system status` / live TUI)
 - [ ] Live diagnostics (`monitor traffic`, Netwatch link watchdog)

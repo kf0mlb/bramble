@@ -44,7 +44,7 @@
 - [ ] Automatic A/B boot rollback (`boot-ok` watchdog) on failed post-upgrade startup
 - [x] NTP client & timezone configuration (`system ntp`, `system time-zone`)
 - [x] Ordered multi-upstream DNS forwarder failover (try `service dns-forwarder upstream` entries in priority order)
-- [ ] SSH public-key authentication (`system login user <name> authentication public-keys`)
+- [x] SSH public-key authentication (`system login user <name> authentication public-keys`)
 - [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm <minutes>`)
 - [x] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
 - [ ] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)

@@ -118,7 +118,9 @@ mod tests {
             .set(&tok("system login user admin password secret-pass"))
             .unwrap();
         store
-            .set(&tok("system login user admin ssh-key ssh-ed25519"))
+            .set(&tok(
+                "system login user admin ssh-key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@laptop",
+            ))
             .unwrap();
         store.commit().unwrap();
 
@@ -127,6 +129,20 @@ mod tests {
         assert_ne!(hash, "secret-pass");
         assert!(verify_password(hash, "secret-pass"));
         assert!(!verify_password(hash, "wrong-pass"));
+        assert_eq!(
+            user.ssh_keys,
+            vec![
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@laptop"
+            ]
+        );
+
+        assert!(store.set(&tok("system login user admin ssh-key not-a-key")).is_err());
+        store
+            .delete(&tok(
+                "system login user admin ssh-key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@laptop",
+            ))
+            .unwrap();
+        assert!(store.candidate().system.login.user["admin"].ssh_keys.is_empty());
     }
 
     #[test]
