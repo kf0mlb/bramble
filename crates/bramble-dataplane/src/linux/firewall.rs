@@ -8,7 +8,7 @@ use bramble_config::schema::FirewallRule;
 use ipnetwork::IpNetwork;
 use nftnl::expr::{
     Bitwise, Cmp, CmpOp, Counter, Expression, Immediate, Lookup, Masquerade, Nat, NatType,
-    Register, States, Verdict,
+    Payload, Register, States, TransportHeaderField, Verdict,
 };
 use nftnl::set::Set;
 use nftnl::{
@@ -377,7 +377,10 @@ fn add_syn_flood_protection<'a>(batch: &mut Batch, chain: &'a Chain<'a>) {
     let mut r = Rule::new(chain);
     r.add_expr(&nft_expr!(meta l4proto));
     r.add_expr(&Cmp::new(CmpOp::Eq, &[libc::IPPROTO_TCP as u8][..]));
-    r.add_expr(&nft_expr!(payload tcp flags));
+    r.add_expr(&Payload::Transport(TransportHeaderField::Raw {
+        offset_bits: 13,
+        length_bits: 1,
+    }));
     r.add_expr(&Bitwise::new(&[0x02u8][..], &[0x00u8][..]));
     r.add_expr(&Cmp::new(CmpOp::Neq, &[0x00u8][..]));
     r.add_expr(&NftLimit {
@@ -422,7 +425,7 @@ struct NftLog {
 }
 
 impl Expression for NftLog {
-    fn to_expr(&self, _rule: &Rule) -> std::ptr::NonNull<nftnl_sys::nftnl_expr> {
+    fn to_expr(&self, _rule: &Rule) -> *mut nftnl_sys::nftnl_expr {
         unsafe {
             let expr = nftnl_sys::nftnl_expr_alloc(c"log".as_ptr());
             assert!(!expr.is_null(), "failed to allocate nftnl log expr");
@@ -431,7 +434,7 @@ impl Expression for NftLog {
                 nftnl_sys::NFTNL_EXPR_LOG_PREFIX as u16,
                 self.prefix.as_ptr(),
             );
-            std::ptr::NonNull::new_unchecked(expr)
+            expr
         }
     }
 }
@@ -444,7 +447,7 @@ struct NftLimit {
 }
 
 impl Expression for NftLimit {
-    fn to_expr(&self, _rule: &Rule) -> std::ptr::NonNull<nftnl_sys::nftnl_expr> {
+    fn to_expr(&self, _rule: &Rule) -> *mut nftnl_sys::nftnl_expr {
         unsafe {
             let expr = nftnl_sys::nftnl_expr_alloc(c"limit".as_ptr());
             assert!(!expr.is_null(), "failed to allocate nftnl limit expr");
@@ -473,7 +476,7 @@ impl Expression for NftLimit {
                 nftnl_sys::NFTNL_EXPR_LIMIT_FLAGS as u16,
                 u32::from(self.invert), // NFT_LIMIT_F_INV = 1
             );
-            std::ptr::NonNull::new_unchecked(expr)
+            expr
         }
     }
 }
@@ -481,7 +484,7 @@ impl Expression for NftLimit {
 struct NftMetaSetMark;
 
 impl Expression for NftMetaSetMark {
-    fn to_expr(&self, _rule: &Rule) -> std::ptr::NonNull<nftnl_sys::nftnl_expr> {
+    fn to_expr(&self, _rule: &Rule) -> *mut nftnl_sys::nftnl_expr {
         unsafe {
             let expr = nftnl_sys::nftnl_expr_alloc(c"meta".as_ptr());
             assert!(!expr.is_null(), "failed to allocate nftnl meta expr");
@@ -495,7 +498,7 @@ impl Expression for NftMetaSetMark {
                 nftnl_sys::NFTNL_EXPR_META_SREG as u16,
                 1, // NFT_REG_1
             );
-            std::ptr::NonNull::new_unchecked(expr)
+            expr
         }
     }
 }
