@@ -8,7 +8,7 @@ pub mod store;
 pub use path::{PathOption, complete_path, complete_path_options};
 pub use render::{render_commands, render_curly, render_diff, render_json};
 pub use schema::{
-    Config, ConfigError, EdlConfig, FirewallAction, GeoIpConfig,
+    Config, ConfigError, DdnsConfig, DdnsProvider, EdlConfig, FirewallAction, GeoIpConfig,
     NetwatchHostConfig, NetwatchMode, SyslogHostConfig, SyslogLevel, SystemConfig,
     hash_password, verify_password,
 };
@@ -332,5 +332,27 @@ mod tests {
         assert!(cmds.contains("set firewall syn-flood-protection enable"));
         assert!(cmds.contains("set firewall wan-bogon-protection enable"));
         assert!(cmds.contains("set firewall policy from wan to local rule 10 limit 50"));
+    }
+
+    #[test]
+    fn service_ddns_config_and_render() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("service ddns cf provider cloudflare"))
+            .unwrap();
+        store
+            .set(&tok("service ddns cf hostname gw.example.com"))
+            .unwrap();
+        store.set(&tok("service ddns cf token secret-tok")).unwrap();
+        store.set(&tok("service ddns cf interval 120")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service ddns cf provider cloudflare"));
+        assert!(cmds.contains("set service ddns cf hostname gw.example.com"));
+        assert!(cmds.contains("set service ddns cf interval 120"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("token \"********\""));
     }
 }

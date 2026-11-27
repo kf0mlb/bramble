@@ -7,6 +7,7 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::ServiceError;
+use crate::ddns::{DdnsStatus, run_ddns_updater};
 use crate::dhcp::{compile_pools, run_dhcp_server};
 use crate::dhcp_client::run_dhcp_client;
 use crate::dns::{DnsBlocklist, run_blocklist_refresher, run_dns_forwarder};
@@ -26,6 +27,7 @@ pub struct ServiceManager {
     dns_blocklist: DnsBlocklist,
     edl_status: EdlStatus,
     geoip_status: GeoIpStatus,
+    ddns_status: DdnsStatus,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -44,6 +46,7 @@ impl ServiceManager {
             dns_blocklist: DnsBlocklist::new(),
             edl_status: EdlStatus::new(),
             geoip_status: GeoIpStatus::new(),
+            ddns_status: DdnsStatus::new(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -71,6 +74,10 @@ impl ServiceManager {
 
     pub fn geoip_status(&self) -> &GeoIpStatus {
         &self.geoip_status
+    }
+
+    pub fn ddns_status(&self) -> &DdnsStatus {
+        &self.ddns_status
     }
 
     pub fn logger(&self) -> &LogRingBuffer {
@@ -224,6 +231,17 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_edl_and_geoip_refresher(edls, edl_status, geoips, geoip_status, logger).await;
+            }));
+        }
+
+        // 8. Dynamic DNS (DDNS) updater
+        self.ddns_status.configure(&config.service.ddns);
+        if !config.service.ddns.is_empty() {
+            let entries = config.service.ddns.clone();
+            let status = self.ddns_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_ddns_updater(entries, status, logger).await;
             }));
         }
 

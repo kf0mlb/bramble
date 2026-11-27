@@ -188,6 +188,10 @@ impl ShellState {
                         description: "Show Netwatch link watchdog status",
                     },
                     PathOption {
+                        name: "ddns".into(),
+                        description: "Show Dynamic DNS client status",
+                    },
+                    PathOption {
                         name: "system".into(),
                         description: "Show system status, image, or commit history",
                     },
@@ -578,6 +582,12 @@ impl ShellState {
                 Ok(sysmon::show_system_status(&hostname))
             }
             Some("netwatch") => Ok(show_netwatch(self.services.as_deref())),
+            Some("ddns") => {
+                let guard = self.store.lock().expect("config store lock");
+                let tz = guard.running().system.time_zone.clone();
+                drop(guard);
+                Ok(show_ddns(self.services.as_deref(), tz.as_deref()))
+            }
             Some("dns") if matches!(args.get(1).map(String::as_str), Some("blocklist")) => {
                 let guard = self.store.lock().expect("config store lock");
                 let tz = guard.running().system.time_zone.clone();
@@ -1104,6 +1114,7 @@ impl Completer for BrambleHelper {
                 "ntp",
                 "log",
                 "netwatch",
+                "ddns",
                 "dns",
                 "system",
                 "interfaces",
@@ -1635,6 +1646,39 @@ fn show_netwatch(svc: Option<&ServiceManager>) -> String {
             e.description.as_deref().unwrap_or("-")
         )
         .ok();
+    }
+    out
+}
+
+fn show_ddns(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> String {
+    let Some(svc) = svc else {
+        return "DDNS service manager not active.\n".into();
+    };
+    let entries = svc.ddns_status().list();
+    if entries.is_empty() {
+        return "No DDNS profiles configured.\n".into();
+    }
+    let mut out = String::from(
+        "Profile          Provider    Hostname                 Last IP          Last Update\n",
+    );
+    for e in entries {
+        let updated = e
+            .last_update_unix
+            .map(|ts| format_timestamp(ts, tz_name))
+            .unwrap_or_else(|| "-".into());
+        writeln!(
+            out,
+            "{:<16} {:<11} {:<24} {:<16} {}",
+            e.name,
+            e.provider.as_str(),
+            e.hostname.as_deref().unwrap_or("-"),
+            e.last_ip.as_deref().unwrap_or("-"),
+            updated
+        )
+        .ok();
+        if let Some(err) = &e.last_error {
+            writeln!(out, "  error: {err}").ok();
+        }
     }
     out
 }

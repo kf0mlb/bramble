@@ -111,6 +111,32 @@ impl Config {
             }
         }
 
+        for (name, ddns) in &self.service.ddns {
+            match ddns.provider {
+                DdnsProvider::Cloudflare => {
+                    if ddns.hostname.is_none() || ddns.token.is_none() {
+                        return Err(ConfigError::Validation(format!(
+                            "service ddns `{name}` (cloudflare) requires `hostname` and `token`"
+                        )));
+                    }
+                }
+                DdnsProvider::Duckdns => {
+                    if ddns.hostname.is_none() || ddns.token.is_none() {
+                        return Err(ConfigError::Validation(format!(
+                            "service ddns `{name}` (duckdns) requires `hostname` and `token`"
+                        )));
+                    }
+                }
+                DdnsProvider::Generic => {
+                    if ddns.url.is_none() {
+                        return Err(ConfigError::Validation(format!(
+                            "service ddns `{name}` (generic) requires `url`"
+                        )));
+                    }
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -491,6 +517,57 @@ pub struct ServiceConfig {
     pub dhcp_server: DhcpServerConfig,
     pub dns_forwarder: DnsForwarderConfig,
     pub netwatch: NetwatchConfig,
+    pub ddns: BTreeMap<String, DdnsConfig>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DdnsProvider {
+    Cloudflare,
+    Duckdns,
+    #[default]
+    Generic,
+}
+
+impl DdnsProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cloudflare => "cloudflare",
+            Self::Duckdns => "duckdns",
+            Self::Generic => "generic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DdnsConfig {
+    pub provider: DdnsProvider,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    pub interval_secs: u64,
+}
+
+impl Default for DdnsConfig {
+    fn default() -> Self {
+        Self {
+            provider: DdnsProvider::Generic,
+            hostname: None,
+            token: None,
+            zone: None,
+            url: None,
+            interface: None,
+            interval_secs: 300,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

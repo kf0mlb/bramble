@@ -1126,6 +1126,61 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 }
             }
         }
+        "ddns" => {
+            let name = need(path, 1, "ddns profile name")?.to_owned();
+            let entry = config.service.ddns.entry(name).or_default();
+            if let Some(prop) = path.get(2) {
+                match prop.as_str() {
+                    "provider" => {
+                        let raw = need(path, 3, "cloudflare|duckdns|generic")?;
+                        entry.provider = match raw {
+                            "cloudflare" => crate::schema::DdnsProvider::Cloudflare,
+                            "duckdns" => crate::schema::DdnsProvider::Duckdns,
+                            "generic" => crate::schema::DdnsProvider::Generic,
+                            _ => {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "service ddns provider".into(),
+                                    value: raw.into(),
+                                    reason: "expected cloudflare, duckdns, or generic".into(),
+                                });
+                            }
+                        };
+                    }
+                    "hostname" => entry.hostname = Some(need(path, 3, "hostname")?.to_owned()),
+                    "token" => entry.token = Some(need(path, 3, "API token")?.to_owned()),
+                    "zone" => entry.zone = Some(need(path, 3, "zone ID or domain")?.to_owned()),
+                    "url" => {
+                        let url = need(path, 3, "DDNS update URL")?;
+                        if !url.starts_with("http://") && !url.starts_with("https://") {
+                            return Err(ConfigError::InvalidValue {
+                                field: "service ddns url".into(),
+                                value: url.into(),
+                                reason: "expected http:// or https:// URL".into(),
+                            });
+                        }
+                        entry.url = Some(url.to_owned());
+                    }
+                    "interface" => entry.interface = Some(need(path, 3, "interface")?.to_owned()),
+                    "interval" => {
+                        let raw = need(path, 3, "seconds")?;
+                        let secs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "service ddns interval".into(),
+                            value: raw.into(),
+                            reason: "expected positive integer seconds".into(),
+                        })?;
+                        if secs < 30 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "service ddns interval".into(),
+                                value: raw.into(),
+                                reason: "must be >= 30 seconds".into(),
+                            });
+                        }
+                        entry.interval_secs = secs;
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("ddns {other}"))),
+                }
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -1185,6 +1240,13 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 } else {
                     config.service.netwatch.host.clear();
                 }
+            }
+        }
+        "ddns" => {
+            if let Some(name) = path.get(1) {
+                config.service.ddns.remove(name);
+            } else {
+                config.service.ddns.clear();
             }
         }
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
@@ -1557,6 +1619,27 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("dhcp-server", "Built-in DHCPv4 server"),
             PathOption::new("dns-forwarder", "Built-in DNS forwarder"),
             PathOption::new("netwatch", "Link availability watchdog (ICMP/TCP)"),
+            PathOption::new("ddns", "Dynamic DNS client (Cloudflare, DuckDNS, HTTPS)"),
+        ],
+        ["service", "ddns"] => config
+            .service
+            .ddns
+            .keys()
+            .map(|k| PathOption::new(k, "Configured DDNS profile"))
+            .collect(),
+        ["service", "ddns", _] => vec![
+            PathOption::new("provider", "cloudflare | duckdns | generic"),
+            PathOption::new("hostname", "FQDN or DuckDNS subdomain"),
+            PathOption::new("token", "API token or DuckDNS token"),
+            PathOption::new("zone", "Cloudflare zone ID or domain"),
+            PathOption::new("url", "Generic HTTPS update URL ({ip}, {hostname})"),
+            PathOption::new("interface", "Optional WAN interface"),
+            PathOption::new("interval", "Check interval in seconds (default 300)"),
+        ],
+        ["service", "ddns", _, "provider"] => vec![
+            PathOption::new("cloudflare", "Cloudflare DNS API v4"),
+            PathOption::new("duckdns", "DuckDNS HTTPS update"),
+            PathOption::new("generic", "Generic HTTPS update URL"),
         ],
         ["service", "netwatch"] => vec![PathOption::new("host", "Monitored host IP or hostname")],
         ["service", "netwatch", "host"] => config

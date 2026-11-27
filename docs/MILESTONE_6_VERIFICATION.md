@@ -44,6 +44,11 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
   - [ ] `set firewall policy from lan to local rule 40 limit 50/sec` + `commit`
   - [ ] Verify with `show firewall statistics` (and note: keep `wan-bogon-protection` disabled on lab `172.27.255.x` WAN, or test temporarily on a non-RFC1918 WAN)
 
-## 6. Upcoming Milestone 6 Features
-- [ ] Dynamic DNS (DDNS) client
+## 6. Dynamic DNS (DDNS) Client
+- **Unit Tests:** `[x]` `service_ddns_config_and_render`, `formats_generic_ddns_urls`
+- **Hardware / Live Commands:**
+  - [ ] `set service ddns <name> provider <cloudflare|duckdns|generic>` + `hostname` + `token` + `commit`
+  - [ ] `show ddns` (verify detected public IP and update timestamp)
+
+## 7. Upcoming Milestone 6 Features
 - [ ] NetFlow / IPFIX flow export

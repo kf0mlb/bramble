@@ -310,6 +310,7 @@ pub fn render_curly(config: &Config) -> String {
         || !config.service.dns_forwarder.listen_address.is_empty()
         || !config.service.dns_forwarder.upstream.is_empty()
         || !config.service.netwatch.host.is_empty()
+        || !config.service.ddns.is_empty()
     {
         writeln!(out, "service {{").ok();
         if !config.service.dhcp_server.network.is_empty() {
@@ -386,6 +387,31 @@ pub fn render_curly(config: &Config) -> String {
                 if let Some(desc) = &host.description {
                     writeln!(out, "            description {}", quote(desc)).ok();
                 }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        if !config.service.ddns.is_empty() {
+            writeln!(out, "    ddns {{").ok();
+            for (name, ddns) in &config.service.ddns {
+                writeln!(out, "        {name} {{").ok();
+                writeln!(out, "            provider {}", ddns.provider.as_str()).ok();
+                if let Some(h) = &ddns.hostname {
+                    writeln!(out, "            hostname {}", quote(h)).ok();
+                }
+                if ddns.token.is_some() {
+                    writeln!(out, "            token \"********\"").ok();
+                }
+                if let Some(z) = &ddns.zone {
+                    writeln!(out, "            zone {}", quote(z)).ok();
+                }
+                if let Some(u) = &ddns.url {
+                    writeln!(out, "            url {}", quote(u)).ok();
+                }
+                if let Some(iface) = &ddns.interface {
+                    writeln!(out, "            interface {}", quote(iface)).ok();
+                }
+                writeln!(out, "            interval {}", ddns.interval_secs).ok();
                 writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();
@@ -745,6 +771,35 @@ pub fn render_commands(config: &Config) -> String {
             )
             .ok();
         }
+    }
+    for (name, ddns) in &config.service.ddns {
+        writeln!(
+            out,
+            "set service ddns {name} provider {}",
+            ddns.provider.as_str()
+        )
+        .ok();
+        if let Some(h) = &ddns.hostname {
+            writeln!(out, "set service ddns {name} hostname {}", quote(h)).ok();
+        }
+        if let Some(t) = &ddns.token {
+            writeln!(out, "set service ddns {name} token {}", quote(t)).ok();
+        }
+        if let Some(z) = &ddns.zone {
+            writeln!(out, "set service ddns {name} zone {}", quote(z)).ok();
+        }
+        if let Some(u) = &ddns.url {
+            writeln!(out, "set service ddns {name} url {}", quote(u)).ok();
+        }
+        if let Some(iface) = &ddns.interface {
+            writeln!(out, "set service ddns {name} interface {}", quote(iface)).ok();
+        }
+        writeln!(
+            out,
+            "set service ddns {name} interval {}",
+            ddns.interval_secs
+        )
+        .ok();
     }
 
     out
