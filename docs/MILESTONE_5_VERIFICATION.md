@@ -38,3 +38,24 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 - [ ] Built-in speed / throughput test tool
 - [ ] Remote config backup/restore over HTTPS / WebDAV
 - [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm`) — verify/extend existing support
+
+## 5. Past Milestones (0–4) Regression & Unverified Commands
+Already verified on ZimaBoard in `0.4.0`:
+- [x] UEFI GPT boot, `BRAMBLE_CFG` persistence across `reboot`, `hw-id` MAC pinning
+- [x] `show configuration`, `show configuration commands`, `show conntrack`, `ping`
+- [x] SSH login (`system login user`), `<Tab>` completion, Up/Down history
+- [x] WAN DHCP client, LAN DHCP server, DNS forwarder, `nf_tables` zone firewall + masquerade NAT
+
+Unverified / regression commands to test before `v0.5.0`:
+- [ ] `show version`
+- [ ] `show interfaces` / `show ip address`
+- [ ] `show routes` / `show ip route`
+- [ ] `show firewall`
+- [ ] `show dhcp leases`
+- [ ] `show configuration json`
+- [ ] `traceroute <host>`
+- [ ] Config workflow: `edit <path>`, `up`, `top`, `compare`, `discard`, `do <cmd> | include <pat>`
+- [ ] Safety/rollback workflow: `commit-confirm 1` + `confirm`, `commit-confirm 1` (let expire & verify auto-rollback), `rollback <rev>`
+- [ ] File operations: `save <path>`, `load <path>`
+- [ ] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
+- [ ] `poweroff` (clean halt)
