@@ -102,4 +102,4 @@ Unverified / regression commands to test before `v0.5.0`:
 - [x] Safety/rollback workflow: `commit-confirm 1` + `confirm`, `commit-confirm 1` (let expire & verified auto-rollback from `name-test#` back to `bramble#`)
 - [x] File operations: `save /tmp/saved.json`, `load /tmp/saved.json`
 - [ ] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
-- [ ] `poweroff` (clean halt)
+- [x] `poweroff` (clean halt, verified on ZimaBoard)
