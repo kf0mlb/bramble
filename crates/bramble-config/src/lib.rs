@@ -139,4 +139,30 @@ mod tests {
         assert!(cmds.contains("set system time-zone America/Chicago"));
         assert!(cmds.contains("set system ntp server pool.ntp.org"));
     }
+
+    #[test]
+    fn dns_forwarder_upstream_supports_comma_and_space_lists_in_order() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("service dns-forwarder upstream 1.1.1.1,8.8.8.8"))
+            .unwrap();
+        store
+            .set(&tok("service dns-forwarder upstream 9.9.9.9 1.1.1.1"))
+            .unwrap();
+        assert_eq!(
+            store.candidate().service.dns_forwarder.upstream,
+            vec!["1.1.1.1", "8.8.8.8", "9.9.9.9"]
+        );
+
+        // Invalid second IP must not partially mutate state.
+        assert!(
+            store
+                .set(&tok("service dns-forwarder upstream 4.2.2.1,not-an-ip"))
+                .is_err()
+        );
+        assert_eq!(
+            store.candidate().service.dns_forwarder.upstream,
+            vec!["1.1.1.1", "8.8.8.8", "9.9.9.9"]
+        );
+    }
 }

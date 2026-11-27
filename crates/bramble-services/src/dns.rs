@@ -1,6 +1,7 @@
 //! Built-in DNS forwarder with automatic DHCP lease hostname resolution.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bramble_config::Config;
@@ -81,6 +82,51 @@ pub fn resolve_local(
     Some(build_a_response(query, q_end, ip))
 }
 
+/// Forward a raw DNS query through `upstreams` in priority order, failing over
+/// on timeout, I/O error, or `SERVFAIL`/`REFUSED` responses.
+pub async fn forward_query_ordered(
+    query: &[u8],
+    upstreams: &[SocketAddr],
+    per_server_timeout: Duration,
+) -> Option<Vec<u8>> {
+    if query.len() < 2 {
+        return None;
+    }
+    let mut fallback_error_resp: Option<Vec<u8>> = None;
+
+    for &upstream_addr in upstreams {
+        let bind_addr = if upstream_addr.is_ipv6() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        };
+        let Ok(up) = UdpSocket::bind(bind_addr).await else {
+            continue;
+        };
+        if up.send_to(query, upstream_addr).await.is_err() {
+            continue;
+        }
+        let mut resp = [0u8; 1500];
+        let Ok(Ok((rlen, _))) = timeout(per_server_timeout, up.recv_from(&mut resp)).await else {
+            continue;
+        };
+        if rlen < 12 || resp[0..2] != query[0..2] {
+            continue;
+        }
+        let rcode = resp[3] & 0x0F;
+        if rcode == 2 || rcode == 5 {
+            // SERVFAIL or REFUSED: try next upstream, keep as fallback if all fail.
+            if fallback_error_resp.is_none() {
+                fallback_error_resp = Some(resp[..rlen].to_vec());
+            }
+            continue;
+        }
+        return Some(resp[..rlen].to_vec());
+    }
+
+    fallback_error_resp
+}
+
 /// Run the DNS forwarder on the configured listen addresses.
 pub async fn run_dns_forwarder(config: &Config, leases: LeaseTable) -> Result<(), ServiceError> {
     let dns = &config.service.dns_forwarder;
@@ -88,36 +134,65 @@ pub async fn run_dns_forwarder(config: &Config, leases: LeaseTable) -> Result<()
         return Ok(());
     }
 
-    let listen_ip: IpAddr = dns.listen_address[0]
-        .parse()
-        .map_err(|e| ServiceError::Config(format!("invalid dns listen address: {e}")))?;
-    let upstream_ip: IpAddr = dns.upstream[0]
-        .parse()
-        .map_err(|e| ServiceError::Config(format!("invalid dns upstream: {e}")))?;
+    let mut listen_ips = Vec::with_capacity(dns.listen_address.len());
+    for addr in &dns.listen_address {
+        let ip: IpAddr = addr
+            .parse()
+            .map_err(|e| ServiceError::Config(format!("invalid dns listen address `{addr}`: {e}")))?;
+        listen_ips.push(ip);
+    }
 
-    let sock = UdpSocket::bind(SocketAddr::new(listen_ip, 53)).await?;
-    let upstream_addr = SocketAddr::new(upstream_ip, 53);
+    let mut upstream_addrs = Vec::with_capacity(dns.upstream.len());
+    for addr in &dns.upstream {
+        let ip: IpAddr = addr
+            .parse()
+            .map_err(|e| ServiceError::Config(format!("invalid dns upstream `{addr}`: {e}")))?;
+        upstream_addrs.push(SocketAddr::new(ip, 53));
+    }
+
+    let upstreams = Arc::new(upstream_addrs);
     let domain = config.system.domain_name.clone();
     let register_leases = dns.register_dhcp_leases;
 
-    let mut buf = [0u8; 1500];
-    loop {
-        let (len, client) = sock.recv_from(&mut buf).await?;
-        let query = &buf[..len];
-
-        if register_leases && let Some(local_resp) = resolve_local(query, domain.as_deref(), &leases) {
-            let _ = sock.send_to(&local_resp, client).await;
-            continue;
-        }
-
-        // Forward to upstream over an ephemeral UDP socket.
-        if let Ok(up) = UdpSocket::bind("0.0.0.0:0").await
-            && up.send_to(query, upstream_addr).await.is_ok()
-        {
-            let mut resp = [0u8; 1500];
-            if let Ok(Ok((rlen, _))) = timeout(Duration::from_secs(2), up.recv_from(&mut resp)).await {
-                let _ = sock.send_to(&resp[..rlen], client).await;
-            }
-        }
+    let mut sockets = Vec::with_capacity(listen_ips.len());
+    for listen_ip in listen_ips {
+        sockets.push(Arc::new(UdpSocket::bind(SocketAddr::new(listen_ip, 53)).await?));
     }
+
+    let mut listeners = Vec::with_capacity(sockets.len());
+    for sock in sockets {
+        let upstreams = Arc::clone(&upstreams);
+        let leases = leases.clone();
+        let domain = domain.clone();
+        listeners.push(tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            loop {
+                let Ok((len, client)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                let query = buf[..len].to_vec();
+                if register_leases
+                    && let Some(local_resp) = resolve_local(&query, domain.as_deref(), &leases)
+                {
+                    let _ = sock.send_to(&local_resp, client).await;
+                    continue;
+                }
+
+                let sock_reply = Arc::clone(&sock);
+                let upstreams_ref = Arc::clone(&upstreams);
+                tokio::spawn(async move {
+                    if let Some(resp) =
+                        forward_query_ordered(&query, &upstreams_ref, Duration::from_secs(2)).await
+                    {
+                        let _ = sock_reply.send_to(&resp, client).await;
+                    }
+                });
+            }
+        }));
+    }
+
+    for handle in listeners {
+        let _ = handle.await;
+    }
+    Ok(())
 }

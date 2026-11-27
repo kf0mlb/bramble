@@ -43,7 +43,7 @@
 - [ ] In-place A/B OS image upgrades from CLI (`update system image <url|file>`) without reflashing storage or overwriting `BRAMBLE_CFG`
 - [ ] Automatic A/B boot rollback (`boot-ok` watchdog) on failed post-upgrade startup
 - [x] NTP client & timezone configuration (`system ntp`, `system time-zone`)
-- [ ] Ordered multi-upstream DNS forwarder failover (try `service dns-forwarder upstream` entries in priority order)
+- [x] Ordered multi-upstream DNS forwarder failover (try `service dns-forwarder upstream` entries in priority order)
 - [ ] SSH public-key authentication (`system login user <name> authentication public-keys`)
 - [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm <minutes>`)
 - [ ] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)

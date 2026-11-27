@@ -217,4 +217,46 @@ mod tests {
         // Option 67: bootfile "pxelinux.0"
         assert!(ack.windows(12).any(|w| w == b"\x43\x0apxelinux.0"));
     }
+
+    #[tokio::test]
+    async fn dns_forwarder_fails_over_in_priority_order() {
+        let primary = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let primary_addr = primary.local_addr().unwrap();
+        let secondary = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let secondary_addr = secondary.local_addr().unwrap();
+
+        // Primary returns SERVFAIL (rcode = 2); secondary returns NOERROR (rcode = 0).
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok((len, peer)) = primary.recv_from(&mut buf).await {
+                let mut resp = buf[..len].to_vec();
+                resp[2] = 0x81;
+                resp[3] = 0x82; // SERVFAIL
+                let _ = primary.send_to(&resp, peer).await;
+            }
+        });
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok((len, peer)) = secondary.recv_from(&mut buf).await {
+                let mut resp = buf[..len].to_vec();
+                resp[2] = 0x81;
+                resp[3] = 0x80; // NOERROR
+                let _ = secondary.send_to(&resp, peer).await;
+            }
+        });
+
+        let query = vec![
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x03, b'w', b'w', b'w', 0x00, 0x00, 0x01, 0x00, 0x01,
+        ];
+        let resp = dns::forward_query_ordered(
+            &query,
+            &[primary_addr, secondary_addr],
+            std::time::Duration::from_millis(500),
+        )
+        .await
+        .expect("secondary should answer");
+        assert_eq!(&resp[0..2], &[0x12, 0x34]);
+        assert_eq!(resp[3] & 0x0F, 0);
+    }
 }

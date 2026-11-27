@@ -217,7 +217,7 @@ cat > "$CFG_DIR/running.json" <<EOF
     },
     "dns_forwarder": {
       "listen_address": ["10.10.1.1"],
-      "upstream": ["1.1.1.1"],
+      "upstream": ["1.1.1.1", "8.8.8.8"],
       "register_dhcp_leases": true
     }
   }

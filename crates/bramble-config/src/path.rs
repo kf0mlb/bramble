@@ -753,9 +753,22 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 push_unique(&mut config.service.dns_forwarder.listen_address, ip);
             }
             "upstream" => {
-                let ip = need(path, 2, "upstream")?;
-                validate_ip("upstream", ip)?;
-                push_unique(&mut config.service.dns_forwarder.upstream, ip);
+                if path.len() < 3 {
+                    return Err(ConfigError::MissingValue("upstream".into()));
+                }
+                let mut parsed = Vec::new();
+                for token in &path[2..] {
+                    for part in token.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        validate_ip("upstream", part)?;
+                        parsed.push(part);
+                    }
+                }
+                if parsed.is_empty() {
+                    return Err(ConfigError::MissingValue("upstream".into()));
+                }
+                for ip in parsed {
+                    push_unique(&mut config.service.dns_forwarder.upstream, ip);
+                }
             }
             "register-dhcp-leases" => {
                 let val = need(path, 2, "true|false")?;
