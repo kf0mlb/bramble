@@ -5,6 +5,7 @@ pub mod dhcp_client;
 pub mod dns;
 pub mod lease;
 pub mod manager;
+pub mod netwatch;
 pub mod ntp;
 pub mod syslog;
 pub mod upgrade;
@@ -333,5 +334,29 @@ mod tests {
             upgrade::parse_slot_from_cmdline("console=ttyS0 bramble_slot=b panic=10"),
             Some(upgrade::Slot::B)
         );
+    }
+
+    #[test]
+    fn netwatch_tracks_up_down_transitions() {
+        let status = netwatch::NetwatchStatus::new();
+        let mut hosts = std::collections::BTreeMap::new();
+        hosts.insert(
+            "1.1.1.1".to_owned(),
+            bramble_config::NetwatchHostConfig::default(),
+        );
+        status.configure(&hosts);
+
+        assert_eq!(
+            status.record_probe("1.1.1.1", true, Some(12)),
+            Some((netwatch::LinkState::Unknown, netwatch::LinkState::Up))
+        );
+        assert_eq!(status.record_probe("1.1.1.1", true, Some(10)), None);
+        assert_eq!(
+            status.record_probe("1.1.1.1", false, None),
+            Some((netwatch::LinkState::Up, netwatch::LinkState::Down))
+        );
+        let list = status.list();
+        assert_eq!(list[0].up_count, 2);
+        assert_eq!(list[0].down_count, 1);
     }
 }

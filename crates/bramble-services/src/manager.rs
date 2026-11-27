@@ -11,6 +11,7 @@ use crate::dhcp::{compile_pools, run_dhcp_server};
 use crate::dhcp_client::run_dhcp_client;
 use crate::dns::run_dns_forwarder;
 use crate::lease::LeaseTable;
+use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
 use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
 use crate::wireguard::{reconcile_wireguard, validate_wireguard};
@@ -20,6 +21,7 @@ pub struct ServiceManager {
     runtime: Runtime,
     leases: LeaseTable,
     ntp_status: NtpStatus,
+    netwatch_status: NetwatchStatus,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -34,6 +36,7 @@ impl ServiceManager {
             runtime,
             leases: LeaseTable::new(),
             ntp_status: NtpStatus::new(),
+            netwatch_status: NetwatchStatus::new(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -45,6 +48,10 @@ impl ServiceManager {
 
     pub fn ntp_status(&self) -> &NtpStatus {
         &self.ntp_status
+    }
+
+    pub fn netwatch_status(&self) -> &NetwatchStatus {
+        &self.netwatch_status
     }
 
     pub fn logger(&self) -> &LogRingBuffer {
@@ -148,6 +155,19 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_ntp_sync(servers, status, Some(logger)).await;
+            }));
+        }
+
+        // 6. Netwatch link watchdog
+        self.netwatch_status
+            .configure(&config.service.netwatch.host);
+        for (target, host_cfg) in &config.service.netwatch.host {
+            let target = target.clone();
+            let host_cfg = host_cfg.clone();
+            let status = self.netwatch_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_netwatch_host(target, host_cfg, status, logger).await;
             }));
         }
 

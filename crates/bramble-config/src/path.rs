@@ -858,6 +858,74 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             }
             other => return Err(ConfigError::InvalidPath(format!("dns-forwarder {other}"))),
         },
+        "netwatch" => {
+            if need(path, 1, "netwatch option")? != "host" {
+                return Err(ConfigError::InvalidPath(path[1].clone()));
+            }
+            let target = need(path, 2, "netwatch target")?.to_owned();
+            let entry = config.service.netwatch.host.entry(target).or_default();
+            if let Some(prop) = path.get(3) {
+                match prop.as_str() {
+                    "interval" => {
+                        let raw = need(path, 4, "interval seconds")?;
+                        let secs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "netwatch interval".into(),
+                            value: raw.into(),
+                            reason: "expected positive integer seconds".into(),
+                        })?;
+                        if secs == 0 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "netwatch interval".into(),
+                                value: raw.into(),
+                                reason: "must be >= 1".into(),
+                            });
+                        }
+                        entry.interval_secs = secs;
+                    }
+                    "timeout" => {
+                        let raw = need(path, 4, "timeout seconds")?;
+                        let secs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "netwatch timeout".into(),
+                            value: raw.into(),
+                            reason: "expected positive integer seconds".into(),
+                        })?;
+                        if secs == 0 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "netwatch timeout".into(),
+                                value: raw.into(),
+                                reason: "must be >= 1".into(),
+                            });
+                        }
+                        entry.timeout_secs = secs;
+                    }
+                    "mode" => {
+                        let raw = need(path, 4, "icmp|tcp")?;
+                        entry.mode = match raw {
+                            "icmp" => crate::schema::NetwatchMode::Icmp,
+                            "tcp" => crate::schema::NetwatchMode::Tcp,
+                            _ => {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "netwatch mode".into(),
+                                    value: raw.into(),
+                                    reason: "expected `icmp` or `tcp`".into(),
+                                });
+                            }
+                        };
+                    }
+                    "port" => {
+                        entry.port =
+                            Some(parse_port_u16("netwatch port", need(path, 4, "port")?)?);
+                    }
+                    "description" => {
+                        if path.len() < 5 {
+                            return Err(ConfigError::MissingValue("description".into()));
+                        }
+                        entry.description = Some(path[4..].join(" "));
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("netwatch host {other}"))),
+                }
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -888,6 +956,17 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
             }
             other => return Err(ConfigError::InvalidPath(format!("dns-forwarder {other}"))),
         },
+        "netwatch" => {
+            if path.len() == 1 {
+                config.service.netwatch.host.clear();
+            } else if path[1] == "host" {
+                if let Some(target) = path.get(2) {
+                    config.service.netwatch.host.remove(target);
+                } else {
+                    config.service.netwatch.host.clear();
+                }
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -1204,6 +1283,26 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["service"] => vec![
             PathOption::new("dhcp-server", "Built-in DHCPv4 server"),
             PathOption::new("dns-forwarder", "Built-in DNS forwarder"),
+            PathOption::new("netwatch", "Link availability watchdog (ICMP/TCP)"),
+        ],
+        ["service", "netwatch"] => vec![PathOption::new("host", "Monitored host IP or hostname")],
+        ["service", "netwatch", "host"] => config
+            .service
+            .netwatch
+            .host
+            .keys()
+            .map(|h| PathOption::new(h, "Monitored netwatch target"))
+            .collect(),
+        ["service", "netwatch", "host", _] => vec![
+            PathOption::new("mode", "Probe mode (icmp | tcp)"),
+            PathOption::new("port", "TCP port (when mode is tcp)"),
+            PathOption::new("interval", "Probe interval in seconds (default 10)"),
+            PathOption::new("timeout", "Probe timeout in seconds (default 2)"),
+            PathOption::new("description", "Host description"),
+        ],
+        ["service", "netwatch", "host", _, "mode"] => vec![
+            PathOption::new("icmp", "ICMP echo probe"),
+            PathOption::new("tcp", "TCP connect probe"),
         ],
         ["service", "dhcp-server"] => vec![PathOption::new("network", "Served subnet CIDR")],
         ["service", "dhcp-server", "network"] => config

@@ -54,8 +54,15 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
   - [ ] `show system status` (verify CPU%, memory, `/config` + `/` disk usage, link speed, RX/TX counters)
   - [ ] `monitor system` in console and over SSH (verify 1s live refresh, per-core CPU bars, live RX/TX Mbps rates, and clean exit on `q` / `Ctrl-C`)
 
-## 7. Upcoming Milestone 5 Features (Pending Implementation)
-- [ ] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
+## 7. Live Diagnostics (`monitor traffic` & Netwatch Link Watchdog)
+- **Unit Tests:** `[x]` `decodes_ipv4_udp_and_matches_filters`, `service_netwatch_config_and_render`, `netwatch_tracks_up_down_transitions`
+- **Hardware / Live Commands:**
+  - [ ] `monitor traffic eth1` and `monitor traffic eth1 udp port 53` in console & SSH (verify live packets and clean `q` / `Ctrl-C` stop)
+  - [ ] `set service netwatch host 1.1.1.1 mode icmp interval 5` + `set service netwatch host 1.1.1.1 description Cloudflare` + `commit`
+  - [ ] `show netwatch` (verify `up`, RTT ms, `up_count` incrementing)
+  - [ ] `show log` (verify `netwatch: host 1.1.1.1 transitioned unknown -> up` entry)
+
+## 8. Upcoming Milestone 5 Features (Pending Implementation)
 - [ ] Built-in speed / throughput test tool
 - [ ] Remote config backup/restore over HTTPS / WebDAV
 - [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm`) — verify/extend existing support

@@ -3,6 +3,7 @@
 pub mod diag;
 pub mod ssh;
 pub mod sysmon;
+pub mod traffic;
 
 use std::fmt::Write;
 use std::io::Write as _;
@@ -304,7 +305,11 @@ impl ShellState {
                 sysmon::run_console_monitor(&hostname)?;
                 Ok(String::new())
             }
-            _ => Err("usage: monitor system".into()),
+            Some("traffic") if args.len() >= 2 => {
+                traffic::run_console_traffic_monitor(&args[1], &args[2..])?;
+                Ok(String::new())
+            }
+            _ => Err("usage: monitor <system | traffic <interface> [tcp|udp|icmp|arp|port <n>|host <ip>]>".into()),
         }
     }
 
@@ -360,6 +365,7 @@ impl ShellState {
                     .clone();
                 Ok(sysmon::show_system_status(&hostname))
             }
+            Some("netwatch") => Ok(show_netwatch(self.services.as_deref())),
             Some("configuration") | Some("config") | Some("conf") => {
                 let guard = self.store.lock().expect("config store lock");
                 match args.get(1).map(String::as_str) {
@@ -444,7 +450,7 @@ impl ShellState {
                 Ok(out)
             }
             _ => Err(
-                "usage: show <version | date | ntp | log [n] | system <status|image> | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
+                "usage: show <version | date | ntp | log [n] | netwatch | system <status|image> | interfaces | routes | firewall | conntrack | dhcp leases | configuration [commands|json]>"
                     .into(),
             ),
         }
@@ -740,7 +746,9 @@ impl Completer for BrambleHelper {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            (Mode::Operational, Some("monitor")) if parts.len() == 1 => vec!["system".into()],
+            (Mode::Operational, Some("monitor")) if parts.len() == 1 => {
+                vec!["system".into(), "traffic".into()]
+            }
             (Mode::Operational, Some("update")) if parts.len() == 1 => vec!["system".into()],
             (Mode::Operational, Some("update")) if parts.len() == 2 && parts[1] == "system" => {
                 vec!["image".into()]
@@ -750,6 +758,7 @@ impl Completer for BrambleHelper {
                 "date",
                 "ntp",
                 "log",
+                "netwatch",
                 "system",
                 "interfaces",
                 "routes",
@@ -1165,8 +1174,42 @@ fn show_log(svc: Option<&ServiceManager>, tz_name: Option<&str>, limit: Option<u
     out
 }
 
+fn show_netwatch(svc: Option<&ServiceManager>) -> String {
+    let Some(svc) = svc else {
+        return "Netwatch service manager not active.\n".into();
+    };
+    let entries = svc.netwatch_status().list();
+    if entries.is_empty() {
+        return "No Netwatch hosts configured.\n".into();
+    }
+    let mut out = String::from("Target           Mode     State    RTT      Up/Down   Description\n");
+    for e in entries {
+        let mode = match (e.mode, e.port) {
+            (bramble_config::NetwatchMode::Tcp, Some(p)) => format!("tcp/{p}"),
+            _ => e.mode.as_str().to_owned(),
+        };
+        let rtt = e
+            .last_rtt_ms
+            .map(|ms| format!("{ms}ms"))
+            .unwrap_or_else(|| "-".into());
+        writeln!(
+            out,
+            "{:<16} {:<8} {:<8} {:<8} {}/{:<7} {}",
+            e.target,
+            mode,
+            e.state.as_str(),
+            rtt,
+            e.up_count,
+            e.down_count,
+            e.description.as_deref().unwrap_or("-")
+        )
+        .ok();
+    }
+    out
+}
+
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -1308,6 +1351,8 @@ mod tests {
         let st = shell.execute("show system status").unwrap().unwrap();
         assert!(st.contains("Host:"));
         assert!(st.contains("CPU:"));
+        let nw = shell.execute("show netwatch").unwrap().unwrap();
+        assert!(nw.contains("Netwatch"));
         assert!(shell.execute("update system image").is_err());
     }
 }

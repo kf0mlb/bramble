@@ -102,7 +102,9 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .into_iter()
         .map(str::to_owned)
         .collect(),
-        (Mode::Operational, Some("monitor")) if parts.len() == 1 => vec!["system".into()],
+        (Mode::Operational, Some("monitor")) if parts.len() == 1 => {
+            vec!["system".into(), "traffic".into()]
+        }
         (Mode::Operational, Some("update")) if parts.len() == 1 => vec!["system".into()],
         (Mode::Operational, Some("update")) if parts.len() == 2 && parts[1] == "system" => {
             vec!["image".into()]
@@ -112,6 +114,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "date",
             "ntp",
             "log",
+            "netwatch",
             "system",
             "interfaces",
             "routes",
@@ -455,6 +458,97 @@ impl Handler for BrambleSshHandler {
                         });
                         self.monitor_tasks.insert(channel, task);
                         continue;
+                    }
+                    let is_monitor_traffic = {
+                        let guard = shell.lock().expect("shell lock");
+                        guard.mode == Mode::Operational
+                            && (trimmed == "monitor traffic"
+                                || trimmed.starts_with("monitor traffic "))
+                    };
+                    if is_monitor_traffic {
+                        let tokens: Vec<String> =
+                            trimmed.split_whitespace().map(str::to_owned).collect();
+                        if tokens.len() < 3 {
+                            let p = shell.lock().expect("shell lock").prompt();
+                            send_crlf(
+                                session,
+                                channel,
+                                &format!(
+                                    "error: usage: monitor traffic <interface> [tcp|udp|icmp|arp|port <n>|host <ip>]\n{p}"
+                                ),
+                            );
+                            continue;
+                        }
+                        let iface = tokens[2].clone();
+                        let filter = match crate::traffic::TrafficFilter::parse(&tokens[3..]) {
+                            Ok(f) => f,
+                            Err(err) => {
+                                let p = shell.lock().expect("shell lock").prompt();
+                                send_crlf(session, channel, &format!("error: {err}\n{p}"));
+                                continue;
+                            }
+                        };
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            let _ = (iface, filter);
+                            let p = shell.lock().expect("shell lock").prompt();
+                            send_crlf(
+                                session,
+                                channel,
+                                &format!("error: live `monitor traffic` capture requires Linux\n{p}"),
+                            );
+                            continue;
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            let cap = match crate::traffic::RawPacketCapture::open(&iface) {
+                                Ok(c) => c,
+                                Err(err) => {
+                                    let p = shell.lock().expect("shell lock").prompt();
+                                    send_crlf(session, channel, &format!("error: {err}\n{p}"));
+                                    continue;
+                                }
+                            };
+                            let ssh_handle = session.handle();
+                            let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(64);
+                            std::thread::spawn(move || {
+                                let mut buf = [0u8; 2048];
+                                loop {
+                                    if tx.is_closed() {
+                                        break;
+                                    }
+                                    if let Some(len) = cap.next_packet(&mut buf)
+                                        && let Some(pkt) =
+                                            crate::traffic::decode_ethernet_frame(&buf[..len])
+                                        && filter.matches(&pkt)
+                                    {
+                                        let line = crate::traffic::format_packet_line(&pkt);
+                                        if tx.blocking_send(line).is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            });
+                            let task = tokio::spawn(async move {
+                                let _ = ssh_handle
+                                    .data(
+                                        channel,
+                                        CryptoVec::from(format!(
+                                            "Capturing on {iface} (press `q` or Ctrl-C to stop)...\r\n"
+                                        )),
+                                    )
+                                    .await;
+                                while let Some(line) = rx.recv().await {
+                                    let out = format!("{line}\r\n");
+                                    if ssh_handle.data(channel, CryptoVec::from(out)).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            });
+                            self.monitor_tasks.insert(channel, task);
+                            continue;
+                        }
                     }
                     let res = tokio::task::spawn_blocking(move || {
                         let mut guard = shell.lock().expect("shell lock");

@@ -415,6 +415,7 @@ pub struct StaticRouteConfig {
 pub struct ServiceConfig {
     pub dhcp_server: DhcpServerConfig,
     pub dns_forwarder: DnsForwarderConfig,
+    pub netwatch: NetwatchConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,6 +458,53 @@ pub struct DnsForwarderConfig {
     pub listen_address: Vec<String>,
     pub upstream: Vec<String>,
     pub register_dhcp_leases: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetwatchConfig {
+    pub host: BTreeMap<String, NetwatchHostConfig>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetwatchMode {
+    #[default]
+    Icmp,
+    Tcp,
+}
+
+impl NetwatchMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Icmp => "icmp",
+            Self::Tcp => "tcp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetwatchHostConfig {
+    pub interval_secs: u64,
+    pub timeout_secs: u64,
+    pub mode: NetwatchMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Default for NetwatchHostConfig {
+    fn default() -> Self {
+        Self {
+            interval_secs: 10,
+            timeout_secs: 2,
+            mode: NetwatchMode::Icmp,
+            port: None,
+            description: None,
+        }
+    }
 }
 
 /// Validate an IANA time zone name (e.g. `America/Chicago` or `UTC`).

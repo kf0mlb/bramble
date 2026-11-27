@@ -8,8 +8,8 @@ pub mod store;
 pub use path::{PathOption, complete_path, complete_path_options};
 pub use render::{render_commands, render_curly, render_diff, render_json};
 pub use schema::{
-    Config, ConfigError, FirewallAction, SyslogHostConfig, SyslogLevel, SystemConfig,
-    hash_password, verify_password,
+    Config, ConfigError, FirewallAction, NetwatchHostConfig, NetwatchMode, SyslogHostConfig,
+    SyslogLevel, SystemConfig, hash_password, verify_password,
 };
 pub use store::{ConfigStore, Revision};
 
@@ -199,5 +199,23 @@ mod tests {
         let cmds = render_commands(store.running());
         assert!(cmds.contains("set system syslog host 10.10.1.50 port 1514"));
         assert!(cmds.contains("set system syslog host 10.10.1.50 level warning"));
+    }
+
+    #[test]
+    fn service_netwatch_config_and_render() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("service netwatch host 1.1.1.1 mode tcp")).unwrap();
+        store.set(&tok("service netwatch host 1.1.1.1 port 443")).unwrap();
+        store.set(&tok("service netwatch host 1.1.1.1 interval 15")).unwrap();
+        store
+            .set(&tok("service netwatch host 1.1.1.1 description Cloudflare HTTPS"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service netwatch host 1.1.1.1 mode tcp"));
+        assert!(cmds.contains("set service netwatch host 1.1.1.1 port 443"));
+        assert!(cmds.contains("set service netwatch host 1.1.1.1 interval 15"));
+        assert!(cmds.contains("set service netwatch host 1.1.1.1 description \"Cloudflare HTTPS\""));
     }
 }

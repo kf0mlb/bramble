@@ -241,6 +241,7 @@ pub fn render_curly(config: &Config) -> String {
     if !config.service.dhcp_server.network.is_empty()
         || !config.service.dns_forwarder.listen_address.is_empty()
         || !config.service.dns_forwarder.upstream.is_empty()
+        || !config.service.netwatch.host.is_empty()
     {
         writeln!(out, "service {{").ok();
         if !config.service.dhcp_server.network.is_empty() {
@@ -287,6 +288,23 @@ pub fn render_curly(config: &Config) -> String {
             }
             if config.service.dns_forwarder.register_dhcp_leases {
                 writeln!(out, "        register-dhcp-leases true").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        if !config.service.netwatch.host.is_empty() {
+            writeln!(out, "    netwatch {{").ok();
+            for (target, host) in &config.service.netwatch.host {
+                writeln!(out, "        host {target} {{").ok();
+                writeln!(out, "            mode {}", host.mode.as_str()).ok();
+                if let Some(p) = host.port {
+                    writeln!(out, "            port {p}").ok();
+                }
+                writeln!(out, "            interval {}", host.interval_secs).ok();
+                writeln!(out, "            timeout {}", host.timeout_secs).ok();
+                if let Some(desc) = &host.description {
+                    writeln!(out, "            description {}", quote(desc)).ok();
+                }
+                writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -502,6 +520,37 @@ pub fn render_commands(config: &Config) -> String {
     }
     if config.service.dns_forwarder.register_dhcp_leases {
         writeln!(out, "set service dns-forwarder register-dhcp-leases true").ok();
+    }
+    for (target, host) in &config.service.netwatch.host {
+        writeln!(
+            out,
+            "set service netwatch host {target} mode {}",
+            host.mode.as_str()
+        )
+        .ok();
+        if let Some(p) = host.port {
+            writeln!(out, "set service netwatch host {target} port {p}").ok();
+        }
+        writeln!(
+            out,
+            "set service netwatch host {target} interval {}",
+            host.interval_secs
+        )
+        .ok();
+        writeln!(
+            out,
+            "set service netwatch host {target} timeout {}",
+            host.timeout_secs
+        )
+        .ok();
+        if let Some(desc) = &host.description {
+            writeln!(
+                out,
+                "set service netwatch host {target} description {}",
+                quote(desc)
+            )
+            .ok();
+        }
     }
 
     out
