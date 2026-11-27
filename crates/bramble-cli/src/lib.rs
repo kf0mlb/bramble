@@ -158,6 +158,26 @@ impl ShellState {
                         description: "Show Bramble version",
                     },
                     PathOption {
+                        name: "date".into(),
+                        description: "Show current system time and timezone",
+                    },
+                    PathOption {
+                        name: "ntp".into(),
+                        description: "Show NTP synchronization status",
+                    },
+                    PathOption {
+                        name: "log".into(),
+                        description: "Show recent system log entries",
+                    },
+                    PathOption {
+                        name: "netwatch".into(),
+                        description: "Show Netwatch link watchdog status",
+                    },
+                    PathOption {
+                        name: "system".into(),
+                        description: "Show system status, image, or commit history",
+                    },
+                    PathOption {
                         name: "interfaces".into(),
                         description: "Show live kernel interface state",
                     },
@@ -184,6 +204,20 @@ impl ShellState {
                     PathOption {
                         name: "configuration".into(),
                         description: "Show running configuration",
+                    },
+                ]),
+                2 if prefix[1] == "system" => format_options(&[
+                    PathOption {
+                        name: "status".into(),
+                        description: "Show CPU, memory, disk, and interface counters",
+                    },
+                    PathOption {
+                        name: "image".into(),
+                        description: "Show active A/B boot slot and upgrade state",
+                    },
+                    PathOption {
+                        name: "commit".into(),
+                        description: "Show commit revision history for rollback",
                     },
                 ]),
                 2 if matches!(prefix[1].as_str(), "configuration" | "config" | "conf") => {
@@ -234,6 +268,69 @@ impl ShellState {
                     format_options(&opts)
                 }
             }
+            (Mode::Operational, Some("backup" | "restore")) => match prefix.len() {
+                1 => format_options(&[PathOption {
+                    name: "config".into(),
+                    description: "Back up or restore running configuration",
+                }]),
+                2 if prefix[1] == "config" => format_options(&[PathOption {
+                    name: "<url|file>".into(),
+                    description: "HTTPS/WebDAV URL or local file path",
+                }]),
+                _ => format_options(&[
+                    PathOption {
+                        name: "passphrase".into(),
+                        description: "Optional Argon2+ChaCha20 encryption passphrase",
+                    },
+                    PathOption {
+                        name: "username".into(),
+                        description: "HTTP/WebDAV Basic auth username",
+                    },
+                    PathOption {
+                        name: "password".into(),
+                        description: "HTTP/WebDAV Basic auth password",
+                    },
+                    PathOption {
+                        name: "token".into(),
+                        description: "HTTP Bearer auth token",
+                    },
+                ]),
+            },
+            (Mode::Operational, Some("speedtest")) => format_options(&[
+                PathOption {
+                    name: "wan".into(),
+                    description: "WAN latency & throughput test against Cloudflare [mb]",
+                },
+                PathOption {
+                    name: "server".into(),
+                    description: "Listen for TCP throughput test [port]",
+                },
+                PathOption {
+                    name: "client".into(),
+                    description: "Run TCP throughput test to <host> [port] [seconds]",
+                },
+            ]),
+            (Mode::Operational, Some("monitor")) => format_options(&[
+                PathOption {
+                    name: "system".into(),
+                    description: "Live htop-style system & interface TUI",
+                },
+                PathOption {
+                    name: "traffic".into(),
+                    description: "Live packet capture on <interface> [filter]",
+                },
+            ]),
+            (Mode::Operational, Some("update")) => match prefix.len() {
+                1 => format_options(&[PathOption {
+                    name: "system".into(),
+                    description: "System OS operations",
+                }]),
+                2 if prefix[1] == "system" => format_options(&[PathOption {
+                    name: "image".into(),
+                    description: "Flash A/B upgrade bundle from <url|file>",
+                }]),
+                _ => "  <url|file>   HTTP(S) URL or local path to .tar.gz bundle\n".into(),
+            },
             (Mode::Configuration, Some("do")) => {
                 let saved = OperationalHelpView(&prefix[1..]);
                 saved.render()
@@ -831,7 +928,15 @@ impl Completer for BrambleHelper {
             return Ok((start, matches));
         }
 
-        let options: Vec<String> = match (state.mode, parts.first().map(String::as_str)) {
+        let (eff_mode, eff_parts): (Mode, &[String]) =
+            if state.mode == Mode::Configuration && parts.first().map(String::as_str) == Some("do")
+            {
+                (Mode::Operational, &parts[1..])
+            } else {
+                (state.mode, &parts[..])
+            };
+
+        let options: Vec<String> = match (eff_mode, eff_parts.first().map(String::as_str)) {
             (Mode::Operational, None) => [
                 "configure",
                 "show",
@@ -850,20 +955,32 @@ impl Completer for BrambleHelper {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            (Mode::Operational, Some("speedtest")) if parts.len() == 1 => {
+            (Mode::Operational, Some("speedtest")) if eff_parts.len() == 1 => {
                 vec!["wan".into(), "server".into(), "client".into()]
             }
-            (Mode::Operational, Some("monitor")) if parts.len() == 1 => {
+            (Mode::Operational, Some("monitor")) if eff_parts.len() == 1 => {
                 vec!["system".into(), "traffic".into()]
             }
-            (Mode::Operational, Some("update")) if parts.len() == 1 => vec!["system".into()],
-            (Mode::Operational, Some("backup" | "restore")) if parts.len() == 1 => {
+            (Mode::Operational, Some("update")) if eff_parts.len() == 1 => vec!["system".into()],
+            (Mode::Operational, Some("backup" | "restore")) if eff_parts.len() == 1 => {
                 vec!["config".into()]
             }
-            (Mode::Operational, Some("update")) if parts.len() == 2 && parts[1] == "system" => {
+            (Mode::Operational, Some("backup" | "restore"))
+                if eff_parts.len() >= 3 && eff_parts[1] == "config" =>
+            {
+                vec![
+                    "passphrase".into(),
+                    "username".into(),
+                    "password".into(),
+                    "token".into(),
+                ]
+            }
+            (Mode::Operational, Some("update"))
+                if eff_parts.len() == 2 && eff_parts[1] == "system" =>
+            {
                 vec!["image".into()]
             }
-            (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => [
+            (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 1 => [
                 "version",
                 "date",
                 "ntp",
@@ -881,8 +998,8 @@ impl Completer for BrambleHelper {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => {
-                match parts[1].as_str() {
+            (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 2 => {
+                match eff_parts[1].as_str() {
                     "system" => vec!["status".into(), "image".into(), "commit".into()],
                     "dhcp" => vec!["leases".into()],
                     "ip" => vec!["address".into(), "route".into()],

@@ -54,6 +54,7 @@ impl Server for BrambleSshServer {
             histories: HashMap::new(),
             history_idx: HashMap::new(),
             esc_state: HashMap::new(),
+            cursor_pos: HashMap::new(),
             monitor_tasks: HashMap::new(),
         }
     }
@@ -69,6 +70,7 @@ struct BrambleSshHandler {
     histories: HashMap<ChannelId, Vec<String>>,
     history_idx: HashMap<ChannelId, Option<usize>>,
     esc_state: HashMap<ChannelId, u8>,
+    cursor_pos: HashMap<ChannelId, usize>,
     monitor_tasks: HashMap<ChannelId, tokio::task::JoinHandle<()>>,
 }
 
@@ -86,7 +88,14 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         parts.pop().unwrap_or_default()
     };
 
-    let options: Vec<String> = match (shell.mode, parts.first().map(String::as_str)) {
+    let (eff_mode, eff_parts): (Mode, &[String]) =
+        if shell.mode == Mode::Configuration && parts.first().map(String::as_str) == Some("do") {
+            (Mode::Operational, &parts[1..])
+        } else {
+            (shell.mode, &parts[..])
+        };
+
+    let options: Vec<String> = match (eff_mode, eff_parts.first().map(String::as_str)) {
         (Mode::Operational, None) => [
             "configure",
             "show",
@@ -105,20 +114,32 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .into_iter()
         .map(str::to_owned)
         .collect(),
-        (Mode::Operational, Some("speedtest")) if parts.len() == 1 => {
+        (Mode::Operational, Some("speedtest")) if eff_parts.len() == 1 => {
             vec!["wan".into(), "server".into(), "client".into()]
         }
-        (Mode::Operational, Some("monitor")) if parts.len() == 1 => {
+        (Mode::Operational, Some("monitor")) if eff_parts.len() == 1 => {
             vec!["system".into(), "traffic".into()]
         }
-        (Mode::Operational, Some("update")) if parts.len() == 1 => vec!["system".into()],
-        (Mode::Operational, Some("backup" | "restore")) if parts.len() == 1 => {
+        (Mode::Operational, Some("update")) if eff_parts.len() == 1 => vec!["system".into()],
+        (Mode::Operational, Some("backup" | "restore")) if eff_parts.len() == 1 => {
             vec!["config".into()]
         }
-        (Mode::Operational, Some("update")) if parts.len() == 2 && parts[1] == "system" => {
+        (Mode::Operational, Some("backup" | "restore"))
+            if eff_parts.len() >= 3 && eff_parts[1] == "config" =>
+        {
+            vec![
+                "passphrase".into(),
+                "username".into(),
+                "password".into(),
+                "token".into(),
+            ]
+        }
+        (Mode::Operational, Some("update"))
+            if eff_parts.len() == 2 && eff_parts[1] == "system" =>
+        {
             vec!["image".into()]
         }
-        (Mode::Operational, Some("show" | "sh")) if parts.len() == 1 => [
+        (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 1 => [
             "version",
             "date",
             "ntp",
@@ -136,13 +157,15 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .into_iter()
         .map(str::to_owned)
         .collect(),
-        (Mode::Operational, Some("show" | "sh")) if parts.len() == 2 => match parts[1].as_str() {
-            "system" => vec!["status".into(), "image".into(), "commit".into()],
-            "dhcp" => vec!["leases".into()],
-            "ip" => vec!["address".into(), "route".into()],
-            "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],
-            _ => Vec::new(),
-        },
+        (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 2 => {
+            match eff_parts[1].as_str() {
+                "system" => vec!["status".into(), "image".into(), "commit".into()],
+                "dhcp" => vec!["leases".into()],
+                "ip" => vec!["address".into(), "route".into()],
+                "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],
+                _ => Vec::new(),
+            }
+        }
         (Mode::Configuration, None) => [
             "set",
             "delete",
@@ -388,16 +411,47 @@ impl Handler for BrambleSshHandler {
                             .get(&channel)
                             .map(String::len)
                             .unwrap_or(0);
+                        let old_cur = self.cursor_pos.get(&channel).copied().unwrap_or(old_len);
                         if let Some(buf) = self.line_buffers.get_mut(&channel) {
                             *buf = new_line.clone();
                         }
-                        // Erase current line and redraw
+                        self.cursor_pos.insert(channel, new_line.len());
+                        // Move cursor to start of input, clear to end of line, and redraw
                         let clear = format!(
-                            "{}{}",
-                            "\x08 \x08".repeat(old_len),
+                            "{}\x1b[K{}",
+                            "\x1b[D".repeat(old_cur),
                             new_line
                         );
                         let _ = session.data(channel, CryptoVec::from(clear));
+                    }
+                } else if byte == b'D' {
+                    let cur = self.cursor_pos.get(&channel).copied().unwrap_or(0);
+                    if cur > 0 {
+                        self.cursor_pos.insert(channel, cur - 1);
+                        let _ = session.data(channel, CryptoVec::from(&b"\x1b[D"[..]));
+                    }
+                } else if byte == b'C' {
+                    let len = self.line_buffers.get(&channel).map(String::len).unwrap_or(0);
+                    let cur = self.cursor_pos.get(&channel).copied().unwrap_or(len);
+                    if cur < len {
+                        self.cursor_pos.insert(channel, cur + 1);
+                        let _ = session.data(channel, CryptoVec::from(&b"\x1b[C"[..]));
+                    }
+                } else if byte == b'H' {
+                    let cur = self.cursor_pos.get(&channel).copied().unwrap_or(0);
+                    if cur > 0 {
+                        self.cursor_pos.insert(channel, 0);
+                        let _ = session.data(channel, CryptoVec::from(format!("\x1b[{cur}D")));
+                    }
+                } else if byte == b'F' {
+                    let len = self.line_buffers.get(&channel).map(String::len).unwrap_or(0);
+                    let cur = self.cursor_pos.get(&channel).copied().unwrap_or(len);
+                    if cur < len {
+                        self.cursor_pos.insert(channel, len);
+                        let _ = session.data(
+                            channel,
+                            CryptoVec::from(format!("\x1b[{}C", len - cur)),
+                        );
                     }
                 }
                 continue;
@@ -414,6 +468,7 @@ impl Handler for BrambleSshHandler {
                         .get_mut(&channel)
                         .map(std::mem::take)
                         .unwrap_or_default();
+                    self.cursor_pos.insert(channel, 0);
                     let trimmed = line.trim().to_owned();
                     if !trimmed.is_empty()
                         && let Some(hist) = self.histories.get_mut(&channel)
@@ -608,6 +663,7 @@ impl Handler for BrambleSshHandler {
                     if let Some(suffix) = insert {
                         if let Some(buf) = self.line_buffers.get_mut(&channel) {
                             buf.push_str(&suffix);
+                            self.cursor_pos.insert(channel, buf.len());
                         }
                         let _ = session.data(channel, CryptoVec::from(suffix));
                     } else if !matches.is_empty() {
@@ -616,19 +672,39 @@ impl Handler for BrambleSshHandler {
                             send_crlf(session, channel, &format!("  {m}\n"));
                         }
                         send_crlf(session, channel, &format!("{prompt}{buf_copy}"));
+                        self.cursor_pos.insert(channel, buf_copy.len());
                     }
                 }
                 0x7f | 0x08 => {
-                    if let Some(buf) = self.line_buffers.get_mut(&channel)
-                        && buf.pop().is_some()
+                    let cur = self
+                        .cursor_pos
+                        .get(&channel)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            self.line_buffers.get(&channel).map(String::len).unwrap_or(0)
+                        });
+                    if cur > 0
+                        && let Some(buf) = self.line_buffers.get_mut(&channel)
+                        && cur <= buf.len()
                     {
-                        let _ = session.data(channel, CryptoVec::from(&b"\x08 \x08"[..]));
+                        buf.remove(cur - 1);
+                        let new_cur = cur - 1;
+                        self.cursor_pos.insert(channel, new_cur);
+                        let tail = &buf[new_cur..];
+                        let move_back = if tail.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\x1b[{}D", tail.len())
+                        };
+                        let seq = format!("\x08\x1b[K{tail}{move_back}");
+                        let _ = session.data(channel, CryptoVec::from(seq));
                     }
                 }
                 0x03 => {
                     if let Some(buf) = self.line_buffers.get_mut(&channel) {
                         buf.clear();
                     }
+                    self.cursor_pos.insert(channel, 0);
                     let p = self
                         .shells
                         .get(&channel)
@@ -648,9 +724,29 @@ impl Handler for BrambleSshHandler {
                     }
                 }
                 b if (0x20..=0x7e).contains(&b) => {
+                    let cur = self
+                        .cursor_pos
+                        .get(&channel)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            self.line_buffers.get(&channel).map(String::len).unwrap_or(0)
+                        });
                     if let Some(buf) = self.line_buffers.get_mut(&channel) {
-                        buf.push(b as char);
-                        let _ = session.data(channel, CryptoVec::from(&[b][..]));
+                        let idx = cur.min(buf.len());
+                        buf.insert(idx, b as char);
+                        self.cursor_pos.insert(channel, idx + 1);
+                        let tail = &buf[idx + 1..];
+                        if tail.is_empty() {
+                            let _ = session.data(channel, CryptoVec::from(&[b][..]));
+                        } else {
+                            let seq = format!(
+                                "{}{}\x1b[{}D",
+                                b as char,
+                                tail,
+                                tail.len()
+                            );
+                            let _ = session.data(channel, CryptoVec::from(seq));
+                        }
                     }
                 }
                 _ => {}

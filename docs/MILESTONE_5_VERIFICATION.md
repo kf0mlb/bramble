@@ -5,10 +5,10 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 ## 1. NTP Client & Timezone (`system ntp`, `system time-zone`)
 - **Unit Tests:** `[x]` `system_time_zone_validates_and_renders_commands`, `show_date_and_show_ntp_reflect_config`, `sntp_request_and_reply_parsing`
 - **Hardware / Live Commands:**
-  - [ ] `set system time-zone America/<Tab>` (verify IANA `<Tab>` completion in console & SSH)
-  - [ ] `set system time-zone America/Chicago` + `commit`
+  - [x] `set system time-zone America/<Tab>` (verified `America/Chicago` & `America/Chihuahua` completion)
+  - [x] `set system time-zone America/Chicago` + `commit`
   - [ ] `set system ntp server pool.ntp.org` + `commit`
-  - [x] `show date` (verified UTC default on ZimaBoard)
+  - [x] `show date` (verified `2026-11-26 23:01:24 CST (America/Chicago)`)
   - [x] `show ntp` (verified `Status: synchronized`, `Active server: pool.ntp.org`, `Last sync`, `Last offset`)
   - [ ] `show configuration commands` (verify `set system time-zone` and `set system ntp server` appear)
   - [ ] `delete system time-zone` + `commit` -> `show date` falls back to `UTC (default)`
@@ -24,8 +24,8 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 ## 3. Syslog Forwarding (RFC 5424) & Ring-Buffer Viewer (`show log`)
 - **Unit Tests:** `[x]` `system_syslog_config_and_render`, `syslog_ring_buffer_evicts_oldest_and_formats_rfc5424`
 - **Hardware / Live Commands:**
-  - [ ] `show log` (verify startup/reconcile/NTP entries appear with local timezone timestamps)
-  - [ ] `show log 5` (verify line-count limiting)
+  - [x] `show log` (verified startup/reconcile/NTP/Netwatch entries with CST timestamps)
+  - [x] `show log 5` / `show log 20` (verified line-count limiting)
   - [ ] `set system syslog host <lan-client-ip> port 514` + `set system syslog host <lan-client-ip> level info` + `commit`
   - [ ] Trigger a log event (e.g. `commit` or NTP sync) and verify RFC 5424 UDP packet arrives on `<lan-client-ip>:514`
   - [ ] `delete system syslog host <lan-client-ip>` + `commit`
@@ -58,9 +58,9 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 - **Unit Tests:** `[x]` `decodes_ipv4_udp_and_matches_filters`, `service_netwatch_config_and_render`, `netwatch_tracks_up_down_transitions`
 - **Hardware / Live Commands:**
   - [ ] `monitor traffic eth1` and `monitor traffic eth1 udp port 53` in console & SSH (verify live packets and clean `q` / `Ctrl-C` stop)
-  - [ ] `set service netwatch host 1.1.1.1 mode icmp interval 5` + `set service netwatch host 1.1.1.1 description Cloudflare` + `commit`
-  - [ ] `show netwatch` (verify `up`, RTT ms, `up_count` incrementing)
-  - [ ] `show log` (verify `netwatch: host 1.1.1.1 transitioned unknown -> up` entry)
+  - [x] `set service netwatch host 1.1.1.1 mode icmp interval 5` + `set service netwatch host 1.1.1.1 description Cloudflare` + `commit`
+  - [x] `show netwatch` (verified `up`, `12ms` RTT, `3/1`)
+  - [x] `show log` (verified `netwatch: host 1.1.1.1 transitioned down -> up (12 ms)`)
 
 ## 8. Built-In Speed / Throughput Test Tool (`speedtest`)
 - **Unit Tests:** `[x]` `tcp_client_and_server_measure_loopback_throughput`
@@ -71,15 +71,16 @@ Tracks automated test coverage and live ZimaBoard / SSH hardware verification fo
 ## 9. Remote Config Backup & Restore (`backup config` / `restore config`)
 - **Unit Tests:** `[x]` `encrypts_and_decrypts_config_backup_roundtrip`, `extracts_url_credentials_and_formats_auth_headers`, `show_date_and_show_ntp_reflect_config` (`backup config` / `restore config`)
 - **Hardware / Live Commands:**
-  - [ ] `backup config /tmp/test-bak.json passphrase mysecret`
-  - [ ] `restore config /tmp/test-bak.json passphrase wrongsecret` (verify decryption error)
-  - [ ] `restore config /tmp/test-bak.json passphrase mysecret` (verify clean restore)
-  - [ ] `backup config https://<webdav-or-http-endpoint>/bramble.json passphrase mysecret username <user> password <pass>` + `restore config ...` (or `https://user:pass@...` / `token <bearer>`)
+  - [x] `backup config /tmp/test-bak.json passphrase mysecret`
+  - [x] `restore config /tmp/test-bak.json passphrase wrongsecret` (verified decryption error)
+  - [x] `restore config /tmp/test-bak.json passphrase mysecret` (verified clean restore)
+  - [x] `backup config https://files.kf0mlb.xyz/home/drowland/config.json username drowland password ...` (verified WebDAV/HTTPS upload)
+  - [ ] `restore config https://files.kf0mlb.xyz/...`
 
 ## 10. Config Commit History (`show system commit`)
 - **Unit Tests:** `[x]` `show_date_and_show_ntp_reflect_config` (`show system commit`)
 - **Hardware / Live Commands:**
-  - [ ] Make a change + `commit` -> `show system commit` (verify revision ID & timestamp)
+  - [x] Make a change + `commit` -> `show system commit` (verified revision `1` & CST timestamp)
   - [ ] `rollback <rev>` -> `show system commit` (verify rollback revision recorded)
 
 ## 5. Past Milestones (0–4) Regression & Unverified Commands
@@ -97,7 +98,7 @@ Unverified / regression commands to test before `v0.5.0`:
 - [x] `show dhcp leases`
 - [x] `show configuration json` (`| include host_name`)
 - [ ] `traceroute <host>` (fixing SSH stdout routing)
-- [ ] Config workflow: `edit <path>`, `up`, `top`, `compare`, `discard`, `do <cmd> | include <pat>`
+- [x] Config workflow: `edit <path>`, `up`, `top`, `compare`, `discard`, `do <cmd>` (`| include` verified in Batch 1)
 - [ ] Safety/rollback workflow: `commit-confirm 1` + `confirm`, `commit-confirm 1` (let expire & verify auto-rollback), `rollback <rev>`
 - [ ] File operations: `save <path>`, `load <path>`
 - [ ] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
