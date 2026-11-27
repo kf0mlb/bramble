@@ -20,7 +20,7 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
 - **Hardware / Live Commands:**
   - [x] `set service dns-forwarder block-domain ads.example.com` + `commit`
   - [x] `show dns blocklist` (verify domain count)
-  - [ ] From LAN client: `nslookup ads.example.com 10.10.1.1` (verify `0.0.0.0` sinkhole response & `Blocked queries` increment)
+  - [x] From LAN client: `nslookup ads.example.com 10.10.1.1` (verify `0.0.0.0` sinkhole response & `Blocked queries` increment)
   - [ ] Optional: `set service dns-forwarder blocklist https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` + `commit`
 
 ## 3. External Dynamic Lists (EDLs) as Policy Objects
