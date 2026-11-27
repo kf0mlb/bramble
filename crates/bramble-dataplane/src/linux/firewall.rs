@@ -646,7 +646,7 @@ pub fn query_rule_counters() -> Result<Vec<crate::stats::RawChainCounter>, Datap
         msg.push(0);
     }
 
-    sock.send_bytes(&msg)
+    sock.send(&msg)
         .map_err(|e| DataplaneError::Nftables(format!("send GETRULE dump: {e}")))?;
 
     let mut out = Vec::new();
@@ -714,7 +714,7 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
             let sname = cstr(&format!("set_{}", entry.name))?;
             set_names.push(sname);
             let sname_ref = set_names.last().unwrap();
-            let mut set = Set::new_named(sname_ref, (idx + 1) as u32, &table, ProtoFamily::Inet);
+            let mut set = Set::new(sname_ref, (idx + 1) as u32, &table, ProtoFamily::Inet);
             for ip in &entry.host_ips {
                 set.add(ip);
             }
