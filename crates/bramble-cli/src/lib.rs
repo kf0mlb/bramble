@@ -809,13 +809,16 @@ impl ShellState {
                                     }
                                 };
                                 if should_rollback {
-                                    apply_confirm_rollback(
-                                        &store,
-                                        rev,
-                                        Some(&svc_clone),
-                                        cfg_path.as_ref(),
-                                        dry_run,
-                                    );
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        apply_confirm_rollback(
+                                            &store,
+                                            rev,
+                                            Some(&svc_clone),
+                                            cfg_path.as_ref(),
+                                            dry_run,
+                                        );
+                                    })
+                                    .await;
                                 }
                             });
                         }
