@@ -43,8 +43,23 @@ fn pad_ifname(name: &str) -> Result<[u8; IFNAMSIZ], DataplaneError> {
 }
 
 fn send_batch(batch: FinalizedBatch) -> Result<(), DataplaneError> {
+    use std::os::unix::io::AsRawFd;
+
     let sock = mnl::Socket::new(mnl::Bus::Netfilter)
         .map_err(|e| DataplaneError::Nftables(format!("open netfilter socket: {e}")))?;
+    let tv = libc::timeval {
+        tv_sec: 5,
+        tv_usec: 0,
+    };
+    unsafe {
+        libc::setsockopt(
+            sock.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&tv as *const libc::timeval).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        );
+    }
     let portid = sock.portid();
 
     sock.send_all(&batch)
@@ -481,28 +496,6 @@ impl Expression for NftLimit {
     }
 }
 
-struct NftMetaSetMark;
-
-impl Expression for NftMetaSetMark {
-    fn to_expr(&self, _rule: &Rule) -> *mut nftnl_sys::nftnl_expr {
-        unsafe {
-            let expr = nftnl_sys::nftnl_expr_alloc(c"meta".as_ptr());
-            assert!(!expr.is_null(), "failed to allocate nftnl meta expr");
-            nftnl_sys::nftnl_expr_set_u32(
-                expr,
-                nftnl_sys::NFTNL_EXPR_META_KEY as u16,
-                3, // NFT_META_MARK
-            );
-            nftnl_sys::nftnl_expr_set_u32(
-                expr,
-                nftnl_sys::NFTNL_EXPR_META_SREG as u16,
-                1, // NFT_REG_1
-            );
-            expr
-        }
-    }
-}
-
 fn add_static_match_exprs(rule: &mut Rule<'_>, cfg: &FirewallRule) -> Result<(), DataplaneError> {
     if let Some(proto) = &cfg.protocol
         && proto != "all"
@@ -572,7 +565,7 @@ fn add_policy_rule<'a>(
     let mut first = Rule::new(chain);
     add_static_match_exprs(&mut first, cfg)?;
     first.add_expr(&Immediate::new(&0u32.to_ne_bytes()[..], Register::Reg1));
-    first.add_expr(&NftMetaSetMark);
+    first.add_expr(&nft_expr!(meta mark set));
     first.add_expr(&Verdict::Jump {
         chain: cstr(&obj_chains[0])?,
     });
@@ -583,7 +576,7 @@ fn add_policy_rule<'a>(
         step.add_expr(&nft_expr!(meta mark));
         step.add_expr(&Cmp::new(CmpOp::Eq, &1u32.to_ne_bytes()[..]));
         step.add_expr(&Immediate::new(&0u32.to_ne_bytes()[..], Register::Reg1));
-        step.add_expr(&NftMetaSetMark);
+        step.add_expr(&nft_expr!(meta mark set));
         step.add_expr(&Verdict::Jump {
             chain: cstr(next_chain)?,
         });
@@ -729,8 +722,9 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
         let _ = send_batch(del_set.finalize());
     }
 
-    // 3. Create new sets, populate elements, and add `obj_<name>_s`/`_d` mark+return rules atomically.
+    // 3. Create new sets, populate elements, and add `obj_<name>_s`/`_d` mark+return rules in chunked batches.
     let mut batch = Batch::new();
+    let mut batch_rules = 0usize;
     let mut set_idx = 0usize;
     for (i, entry) in entries.iter().enumerate() {
         let src_chain = Chain::new(&chain_names[i * 2], &table);
@@ -754,9 +748,10 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
                 }
                 rule.add_expr(&Lookup::new(set));
                 rule.add_expr(&Immediate::new(&1u32.to_ne_bytes()[..], Register::Reg1));
-                rule.add_expr(&NftMetaSetMark);
+                rule.add_expr(&nft_expr!(meta mark set));
                 rule.add_expr(&Verdict::Return);
                 batch.add(&rule, MsgType::Add);
+                batch_rules += 1;
             }
         }
 
@@ -765,14 +760,23 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
                 let mut rule = Rule::new(chain);
                 add_cidr_match(&mut rule, cidr, is_src)?;
                 rule.add_expr(&Immediate::new(&1u32.to_ne_bytes()[..], Register::Reg1));
-                rule.add_expr(&NftMetaSetMark);
+                rule.add_expr(&nft_expr!(meta mark set));
                 rule.add_expr(&Verdict::Return);
                 batch.add(&rule, MsgType::Add);
+                batch_rules += 1;
+                if batch_rules >= 200 {
+                    send_batch(batch.finalize())?;
+                    batch = Batch::new();
+                    batch_rules = 0;
+                }
             }
         }
     }
 
-    send_batch(batch.finalize())
+    if batch_rules > 0 {
+        send_batch(batch.finalize())?;
+    }
+    Ok(())
 }
 
 fn add_cidr_match(rule: &mut Rule<'_>, cidr: &str, is_src: bool) -> Result<(), DataplaneError> {

@@ -119,9 +119,18 @@ fn main() {
         }
     };
 
-    if let Err(err) = bramble_cli::run_repl(store, Some(args.config_path), services) {
-        eprintln!("fatal: {err}");
-        std::process::exit(1);
+    loop {
+        if let Err(err) = bramble_cli::run_repl(
+            Arc::clone(&store),
+            Some(args.config_path.clone()),
+            services.clone(),
+        ) {
+            eprintln!("fatal: {err}");
+            std::process::exit(1);
+        }
+        if std::process::id() != 1 {
+            break;
+        }
     }
 }
 
