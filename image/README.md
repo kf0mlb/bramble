@@ -20,10 +20,16 @@ chmod +x image/build_image.sh image/run_qemu.sh
 
 Press `Ctrl-A` then `X` to exit QEMU.
 
-## Flashing to ZimaBoard SATA SSD
+## Flashing to ZimaBoard SATA SSD / USB
 
-Once verified in QEMU, write `target/image/bramble-x86_64.img` to the target SATA drive (double-check `/dev/sdX`!):
+Initial full-disk flash (creates GPT + `BRAMBLE_EFI` + `BRAMBLE_CFG`):
 
 ```sh
 sudo dd if=target/image/bramble-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+Updating the OS **without overwriting `/config` (`BRAMBLE_CFG`)** on an already-flashed drive (write only to partition 1, `/dev/sdX1`):
+
+```sh
+sudo dd if=target/image/bramble-efi.img of=/dev/sdX1 bs=4M status=progress conv=fsync
 ```

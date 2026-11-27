@@ -211,5 +211,8 @@ parted -s "$IMG_PATH" mklabel gpt \
 
 dd if="$EFI_IMG" of="$IMG_PATH" bs=1M seek=1 conv=notrunc status=none
 dd if="$CFG_IMG" of="$IMG_PATH" bs=1M seek=257 conv=notrunc status=none
+cp "$EFI_IMG" "$OUT_DIR/bramble-efi.img"
 
-echo "Done! Image built: $IMG_PATH"
+echo "Done!"
+echo "  Full disk image (initial flash): $IMG_PATH"
+echo "  OS-only partition (preserves BRAMBLE_CFG): $OUT_DIR/bramble-efi.img"
