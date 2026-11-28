@@ -342,6 +342,16 @@ pub fn render_curly(config: &Config) -> String {
                 for (code, val) in &net.option {
                     writeln!(out, "            option {code} {}", quote(val)).ok();
                 }
+                for (mname, m) in &net.static_mapping {
+                    writeln!(out, "            static-mapping {mname} {{").ok();
+                    if let Some(mac) = &m.mac {
+                        writeln!(out, "                mac {}", quote(mac)).ok();
+                    }
+                    if let Some(ip) = &m.ip {
+                        writeln!(out, "                ip {}", quote(ip)).ok();
+                    }
+                    writeln!(out, "            }}").ok();
+                }
                 writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();

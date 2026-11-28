@@ -314,7 +314,7 @@ pub fn compile_pools(config: &Config) -> Vec<SubnetPool> {
             if let (Some(mac), Some(ip_s)) = (&mapping.mac, &mapping.ip)
                 && let Ok(ip) = ip_s.parse::<Ipv4Addr>()
             {
-                static_mappings.insert(mac.to_ascii_lowercase(), ip);
+                static_mappings.insert(mac.replace('-', ":").to_ascii_lowercase(), ip);
             }
         }
 

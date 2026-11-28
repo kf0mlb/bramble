@@ -971,7 +971,12 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                         .entry(name)
                         .or_insert_with(DhcpStaticMapping::default);
                     match need(path, 5, "mac|ip")? {
-                        "mac" => mapping.mac = Some(need(path, 6, "mac")?.to_owned()),
+                        "mac" => {
+                            let normalized =
+                                need(path, 6, "mac")?.replace('-', ":").to_ascii_lowercase();
+                            validate_mac("static-mapping mac", &normalized)?;
+                            mapping.mac = Some(normalized);
+                        }
                         "ip" => {
                             let ip = need(path, 6, "ip")?;
                             validate_ip("static-mapping ip", ip)?;
