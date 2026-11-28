@@ -1425,6 +1425,9 @@ fn console_login(store: &Arc<Mutex<ConfigStore>>) {
             continue;
         }
         let user = user.trim();
+        if user.is_empty() {
+            continue;
+        }
 
         print!("Password: ");
         let _ = std::io::stdout().flush();
