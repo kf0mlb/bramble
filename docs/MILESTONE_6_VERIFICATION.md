@@ -6,7 +6,7 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
 - [x] `rollback <rev>` -> `show system commit`
 - [x] `restore config https://files.kf0mlb.xyz/home/drowland/config.json username <user> password <pass>`
 - [ ] `speedtest server port 5201` + `speedtest client 10.10.1.1 port 5201 seconds 5`
-- [ ] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
+- [x] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
 - [x] Local DHCP hostname DNS lookup (`nslookup <lease-hostname> 10.10.1.1`)
 - [x] Deletion/cleanup paths (`delete firewall geoip`, `delete firewall policy ... rule ...`)
 
