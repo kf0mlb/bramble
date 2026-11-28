@@ -384,4 +384,30 @@ mod tests {
         assert!(cmds.contains("set service netflow version ipfix"));
         assert!(cmds.contains("set service netflow interval 15"));
     }
+
+    #[test]
+    fn delete_dhcp_static_mapping_field_preserves_network() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("service dhcp-server network 10.10.1.0/24 range start 10.10.1.100"))
+            .unwrap();
+        store
+            .set(&tok("service dhcp-server network 10.10.1.0/24 default-router 10.10.1.1"))
+            .unwrap();
+        store
+            .set(&tok("service dhcp-server network 10.10.1.0/24 static-mapping hamtop mac 10-65-30-ED-79-48"))
+            .unwrap();
+        store
+            .set(&tok("service dhcp-server network 10.10.1.0/24 static-mapping hamtop ip 10.10.1.199"))
+            .unwrap();
+        store.commit().unwrap();
+
+        store
+            .delete(&tok("service dhcp-server network 10.10.1.0/24 static-mapping hamtop mac"))
+            .unwrap();
+        let net = &store.candidate().service.dhcp_server.network["10.10.1.0/24"];
+        assert_eq!(net.default_router.as_deref(), Some("10.10.1.1"));
+        assert!(net.static_mapping["hamtop"].mac.is_none());
+        assert_eq!(net.static_mapping["hamtop"].ip.as_deref(), Some("10.10.1.199"));
+    }
 }

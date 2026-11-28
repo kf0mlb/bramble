@@ -1240,7 +1240,71 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
         "dhcp-server" => {
             if need(path, 1, "network")? == "network" {
                 let cidr = need(path, 2, "dhcp network")?;
-                config.service.dhcp_server.network.remove(cidr);
+                if path.len() == 3 {
+                    config.service.dhcp_server.network.remove(cidr);
+                } else if let Some(net) = config.service.dhcp_server.network.get_mut(cidr) {
+                    match path[3].as_str() {
+                        "range" => match path.get(4).map(String::as_str) {
+                            Some("start") => net.range_start = None,
+                            Some("stop") => net.range_stop = None,
+                            None => {
+                                net.range_start = None;
+                                net.range_stop = None;
+                            }
+                            Some(other) => {
+                                return Err(ConfigError::InvalidPath(format!("range {other}")));
+                            }
+                        },
+                        "default-router" => net.default_router = None,
+                        "lease" => net.lease = None,
+                        "domain-name" => net.domain_name = None,
+                        "dns-server" => {
+                            if let Some(ip) = path.get(4) {
+                                remove_item(&mut net.dns_server, ip);
+                            } else {
+                                net.dns_server.clear();
+                            }
+                        }
+                        "ntp-server" => {
+                            if let Some(ip) = path.get(4) {
+                                remove_item(&mut net.ntp_server, ip);
+                            } else {
+                                net.ntp_server.clear();
+                            }
+                        }
+                        "option" => {
+                            if let Some(code_str) = path.get(4) {
+                                if let Ok(code) = code_str.parse::<u8>() {
+                                    net.option.remove(&code);
+                                }
+                            } else {
+                                net.option.clear();
+                            }
+                        }
+                        "static-mapping" => {
+                            if let Some(name) = path.get(4) {
+                                if path.len() == 5 {
+                                    net.static_mapping.remove(name);
+                                } else if let Some(m) = net.static_mapping.get_mut(name) {
+                                    match path[5].as_str() {
+                                        "mac" => m.mac = None,
+                                        "ip" => m.ip = None,
+                                        other => {
+                                            return Err(ConfigError::InvalidPath(format!(
+                                                "static-mapping {other}"
+                                            )));
+                                        }
+                                    }
+                                }
+                            } else {
+                                net.static_mapping.clear();
+                            }
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("dhcp-server {other}")));
+                        }
+                    }
+                }
             }
         }
         "dns-forwarder" => match need(path, 1, "dns-forwarder property")? {
