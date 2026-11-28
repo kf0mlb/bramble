@@ -1,7 +1,9 @@
 //! Netwatch link availability watchdog (ICMP echo and TCP connect probes).
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+#[cfg(target_os = "linux")]
+use std::net::{IpAddr, SocketAddr};
+use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 

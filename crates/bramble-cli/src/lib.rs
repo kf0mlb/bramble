@@ -1569,6 +1569,7 @@ fn console_page_lines() -> usize {
     22
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum PagerKey {
     Page,
     Line,
