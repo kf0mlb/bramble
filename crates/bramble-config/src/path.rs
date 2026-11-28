@@ -4,7 +4,7 @@ use crate::schema::{
     Config, ConfigError, DestNatRule, DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig,
     FirewallAction, FirewallRule, PolicyConfig, SourceNatRule, StaticRouteConfig, VlanConfig,
     WireGuardConfig, WireGuardPeerConfig, ZoneConfig, hash_password, validate_cidr,
-    validate_interface_address, validate_ip, validate_mac,
+    validate_interface_address, validate_ip, normalize_mac,
 };
 
 /// A single completion or contextual-help entry at a configuration path level.
@@ -270,13 +270,11 @@ fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 "description" => eth.description = Some(need(path, 3, "description")?.to_owned()),
                 "hw-id" => {
                     let mac = need(path, 3, "hw-id mac address")?;
-                    validate_mac("ethernet hw-id", mac)?;
-                    eth.hw_id = Some(mac.to_ascii_lowercase());
+                    eth.hw_id = Some(normalize_mac("ethernet hw-id", mac)?);
                 }
                 "mac" => {
                     let mac = need(path, 3, "mac address")?;
-                    validate_mac("ethernet mac", mac)?;
-                    eth.mac = Some(mac.to_ascii_lowercase());
+                    eth.mac = Some(normalize_mac("ethernet mac", mac)?);
                 }
                 "address" => {
                     let addr = need(path, 3, "address")?;
@@ -972,10 +970,8 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                         .or_insert_with(DhcpStaticMapping::default);
                     match need(path, 5, "mac|ip")? {
                         "mac" => {
-                            let normalized =
-                                need(path, 6, "mac")?.replace('-', ":").to_ascii_lowercase();
-                            validate_mac("static-mapping mac", &normalized)?;
-                            mapping.mac = Some(normalized);
+                            let mac = need(path, 6, "mac")?;
+                            mapping.mac = Some(normalize_mac("static-mapping mac", mac)?);
                         }
                         "ip" => {
                             let ip = need(path, 6, "ip")?;

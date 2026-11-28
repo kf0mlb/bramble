@@ -780,21 +780,60 @@ pub(crate) fn validate_ip(field: &str, value: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Validate a colon-separated 48-bit MAC address (`aa:bb:cc:dd:ee:ff`).
-pub(crate) fn validate_mac(field: &str, value: &str) -> Result<(), ConfigError> {
-    let parts: Vec<&str> = value.split(':').collect();
-    let valid = parts.len() == 6
-        && parts
-            .iter()
-            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
-    if !valid {
+/// Validate and normalize a 48-bit MAC address (`aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff`, or `aabbccddeeff`).
+pub(crate) fn normalize_mac(field: &str, value: &str) -> Result<String, ConfigError> {
+    let hex: String = if value.contains(':') {
+        let parts: Vec<&str> = value.split(':').collect();
+        if parts.len() != 6
+            || !parts
+                .iter()
+                .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(ConfigError::InvalidValue {
+                field: field.into(),
+                value: value.into(),
+                reason: "expected 48-bit MAC (aa:bb:cc:dd:ee:ff, aa-bb-cc-dd-ee-ff, or aabbccddeeff)"
+                    .into(),
+            });
+        }
+        parts.concat()
+    } else if value.contains('-') {
+        let parts: Vec<&str> = value.split('-').collect();
+        if parts.len() != 6
+            || !parts
+                .iter()
+                .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(ConfigError::InvalidValue {
+                field: field.into(),
+                value: value.into(),
+                reason: "expected 48-bit MAC (aa:bb:cc:dd:ee:ff, aa-bb-cc-dd-ee-ff, or aabbccddeeff)"
+                    .into(),
+            });
+        }
+        parts.concat()
+    } else if value.len() == 12 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        value.to_owned()
+    } else {
         return Err(ConfigError::InvalidValue {
             field: field.into(),
             value: value.into(),
-            reason: "expected MAC address in aa:bb:cc:dd:ee:ff format".into(),
+            reason: "expected 48-bit MAC (aa:bb:cc:dd:ee:ff, aa-bb-cc-dd-ee-ff, or aabbccddeeff)"
+                .into(),
         });
-    }
-    Ok(())
+    };
+
+    let lower = hex.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    Ok(format!(
+        "{}:{}:{}:{}:{}:{}",
+        std::str::from_utf8(&bytes[0..2]).unwrap(),
+        std::str::from_utf8(&bytes[2..4]).unwrap(),
+        std::str::from_utf8(&bytes[4..6]).unwrap(),
+        std::str::from_utf8(&bytes[6..8]).unwrap(),
+        std::str::from_utf8(&bytes[8..10]).unwrap(),
+        std::str::from_utf8(&bytes[10..12]).unwrap(),
+    ))
 }
 
 /// Hash a plaintext password with Argon2id (PHC string format).

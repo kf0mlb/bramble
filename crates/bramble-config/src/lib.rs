@@ -99,15 +99,28 @@ mod tests {
             .set(&tok("interfaces ethernet eth0 hw-id AA:BB:CC:DD:EE:FF"))
             .unwrap();
         store
-            .set(&tok("interfaces ethernet eth0 mac 02:11:22:33:44:55"))
+            .set(&tok("interfaces ethernet eth0 mac 02-11-22-33-44-55"))
             .unwrap();
         let eth0 = &store.candidate().interfaces.ethernet["eth0"];
         assert_eq!(eth0.hw_id.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
         assert_eq!(eth0.mac.as_deref(), Some("02:11:22:33:44:55"));
 
+        store
+            .set(&tok("interfaces ethernet eth0 mac 021122334466"))
+            .unwrap();
+        assert_eq!(
+            store.candidate().interfaces.ethernet["eth0"].mac.as_deref(),
+            Some("02:11:22:33:44:66")
+        );
+
         assert!(
             store
                 .set(&tok("interfaces ethernet eth0 hw-id not-a-mac"))
+                .is_err()
+        );
+        assert!(
+            store
+                .set(&tok("interfaces ethernet eth0 hw-id 0211223344"))
                 .is_err()
         );
     }
