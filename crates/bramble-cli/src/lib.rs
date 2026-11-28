@@ -1534,7 +1534,7 @@ pub fn run_repl(
                 if let Some(msg) = guard.check_confirm_timeout() {
                     println!("{msg}");
                 }
-                guard.prompt()
+                colorize_prompt(&guard.prompt())
             };
 
             match rl.readline(&prompt_str) {
@@ -1554,7 +1554,13 @@ pub fn run_repl(
                             println!("Logged out.");
                             break;
                         }
-                        Err(err) => eprintln!("error: {err}"),
+                        Err(err) => {
+                            if color_enabled() {
+                                eprintln!("\x1b[1;31merror:\x1b[0m {err}");
+                            } else {
+                                eprintln!("error: {err}");
+                            }
+                        }
                     }
                 }
                 Err(ReadlineError::Interrupted) => continue,
@@ -1639,12 +1645,79 @@ fn read_pager_key() -> PagerKey {
     }
 }
 
+pub(crate) fn color_enabled() -> bool {
+    std::env::var_os("NO_COLOR").is_none()
+}
+
+pub(crate) fn colorize_prompt(prompt: &str) -> String {
+    if !color_enabled() {
+        return prompt.to_owned();
+    }
+    if let Some(idx) = prompt.find(" [edit ") {
+        let head = &prompt[..idx];
+        let edit_part = &prompt[idx..];
+        return format!("\x1b[33m{head}\x1b[90m{edit_part}\x1b[0m");
+    }
+    if prompt.contains('#') {
+        format!("\x1b[33m{prompt}\x1b[0m")
+    } else {
+        format!("\x1b[32m{prompt}\x1b[0m")
+    }
+}
+
+pub(crate) fn colorize_output(out: &str) -> String {
+    if !color_enabled() {
+        return out.to_owned();
+    }
+    let mut colored = String::with_capacity(out.len() + 64);
+    for (i, line) in out.split_inclusive('\n').enumerate() {
+        let _ = i;
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        if body.starts_with('+') {
+            colored.push_str("\x1b[32m");
+            colored.push_str(body);
+            colored.push_str("\x1b[0m");
+        } else if body.starts_with('-') {
+            colored.push_str("\x1b[31m");
+            colored.push_str(body);
+            colored.push_str("\x1b[0m");
+        } else if body.contains("[warning]") || body.starts_with("warning:") {
+            colored.push_str("\x1b[33m");
+            colored.push_str(body);
+            colored.push_str("\x1b[0m");
+        } else if body.contains("[error]")
+            || body.contains("[crit]")
+            || body.contains("[alert]")
+            || body.contains("[emerg]")
+            || body.starts_with("  error:")
+        {
+            colored.push_str("\x1b[31m");
+            colored.push_str(body);
+            colored.push_str("\x1b[0m");
+        } else {
+            let line_colored = body
+                .replace(" up ", " \x1b[32mup\x1b[0m ")
+                .replace(" down ", " \x1b[31mdown\x1b[0m ")
+                .replace(" accept ", " \x1b[32maccept\x1b[0m ")
+                .replace(" drop ", " \x1b[31mdrop\x1b[0m ")
+                .replace(" reject ", " \x1b[31mreject\x1b[0m ");
+            colored.push_str(&line_colored);
+        }
+        colored.push_str(nl);
+    }
+    colored
+}
+
 fn print_paged_console(out: &str) {
+    let colored = colorize_output(out);
     let page_lines = console_page_lines();
-    let lines: Vec<&str> = out.lines().collect();
+    let lines: Vec<&str> = colored.lines().collect();
     if lines.len() <= page_lines {
-        print!("{out}");
-        if !out.ends_with('\n') {
+        print!("{colored}");
+        if !colored.ends_with('\n') {
             println!();
         }
         return;

@@ -353,7 +353,7 @@ impl Handler for BrambleSshHandler {
             greeting.push_str(&p);
             greeting.push('\n');
         }
-        greeting.push_str(&prompt);
+        greeting.push_str(&crate::colorize_prompt(&prompt));
         send_crlf(session, channel, &greeting);
         Ok(())
     }
@@ -682,12 +682,13 @@ impl Handler for BrambleSshHandler {
                     match res {
                         Ok((Ok(Some(out)), p)) => {
                             if !out.is_empty() {
-                                send_crlf(session, channel, &out);
-                                if !out.ends_with('\n') {
+                                let colored = crate::colorize_output(&out);
+                                send_crlf(session, channel, &colored);
+                                if !colored.ends_with('\n') {
                                     send_crlf(session, channel, "\n");
                                 }
                             }
-                            send_crlf(session, channel, &p);
+                            send_crlf(session, channel, &crate::colorize_prompt(&p));
                         }
                         Ok((Ok(None), _)) => {
                             let _ = session.eof(channel);
@@ -695,8 +696,13 @@ impl Handler for BrambleSshHandler {
                             return Ok(());
                         }
                         Ok((Err(err), p)) => {
-                            send_crlf(session, channel, &format!("error: {err}\n"));
-                            send_crlf(session, channel, &p);
+                            let msg = if crate::color_enabled() {
+                                format!("\x1b[1;31merror:\x1b[0m {err}\n")
+                            } else {
+                                format!("error: {err}\n")
+                            };
+                            send_crlf(session, channel, &msg);
+                            send_crlf(session, channel, &crate::colorize_prompt(&p));
                         }
                         Err(err) => {
                             send_crlf(session, channel, &format!("internal error: {err}\n"));
