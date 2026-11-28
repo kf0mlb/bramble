@@ -32,6 +32,11 @@ fn main() {
         }
     }
 
+    if cfg!(target_os = "linux") {
+        // Suppress KERN_INFO console spam (e.g. r8169 PHY/link-up) from overwriting `bramble login:`.
+        let _ = std::fs::write("/proc/sys/kernel/printk", "4 4 1 7\n");
+    }
+
     let args = parse_args();
     let mut store = if args.config_path.exists() {
         match ConfigStore::load_json_file(&args.config_path) {
