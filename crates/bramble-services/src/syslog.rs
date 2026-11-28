@@ -84,15 +84,18 @@ impl LogRingBuffer {
         self.log(SyslogLevel::Error, app, msg);
     }
 
+    pub fn clear(&self) -> usize {
+        let mut guard = self.inner.lock().expect("log ring buffer lock");
+        let n = guard.len();
+        guard.clear();
+        n
+    }
+
     pub fn recent(&self, limit: Option<usize>) -> Vec<LogEntry> {
         let guard = self.inner.lock().expect("log ring buffer lock");
         let len = guard.len();
         let skip = limit.map(|n| len.saturating_sub(n)).unwrap_or(0);
         guard.iter().skip(skip).cloned().collect()
-    }
-
-    pub fn clear(&self) {
-        self.inner.lock().expect("log ring buffer lock").clear();
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<LogEntry> {

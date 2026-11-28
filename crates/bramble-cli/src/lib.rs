@@ -442,6 +442,47 @@ impl ShellState {
                 ]),
                 _ => "No further options.\n".into(),
             },
+            (Mode::Operational, Some("clear")) => match prefix.len() {
+                1 => format_options(&[
+                    PathOption {
+                        name: "dhcp".into(),
+                        description: "Clear DHCP server state",
+                    },
+                    PathOption {
+                        name: "firewall".into(),
+                        description: "Clear firewall counters",
+                    },
+                    PathOption {
+                        name: "log".into(),
+                        description: "Clear in-memory system log ring buffer",
+                    },
+                ]),
+                2 if prefix[1] == "dhcp" => format_options(&[PathOption {
+                    name: "leases".into(),
+                    description: "Clear active DHCPv4 leases",
+                }]),
+                3 if prefix[1] == "dhcp" && prefix[2] == "leases" => format_options(&[
+                    PathOption {
+                        name: "<cr>".into(),
+                        description: "Clear all active DHCPv4 leases",
+                    },
+                    PathOption {
+                        name: "all".into(),
+                        description: "Clear all active DHCPv4 leases",
+                    },
+                    PathOption {
+                        name: "<ip|mac>".into(),
+                        description: "Clear a specific lease by IP or MAC (e.g. 10.10.1.100)",
+                    },
+                ]),
+                2 if matches!(prefix[1].as_str(), "firewall" | "fw") => {
+                    format_options(&[PathOption {
+                        name: "statistics".into(),
+                        description: "Reset nf_tables per-rule packet/byte hit counters",
+                    }])
+                }
+                _ => "No further options.\n".into(),
+            },
             (Mode::Configuration, Some("rollback")) => format_options(&[PathOption {
                 name: "<revision>".into(),
                 description: "Revision number from `run show system commit` (e.g. rollback 2)",
@@ -488,6 +529,7 @@ impl ShellState {
             "update" => self.exec_update_operational(&tokens[1..]).map(Some),
             "backup" => self.exec_backup_operational(&tokens[1..]).map(Some),
             "restore" => self.exec_restore_operational(&tokens[1..]).map(Some),
+            "clear" => self.exec_clear_operational(&tokens[1..]).map(Some),
             "reboot" => exec_power(true).map(Some),
             "poweroff" => exec_power(false).map(Some),
             "help" => Ok(Some(operational_help().into())),
@@ -598,6 +640,38 @@ impl ShellState {
             outcome.version.as_deref().unwrap_or("unknown"),
             outcome.target_slot.label()
         ))
+    }
+
+    fn exec_clear_operational(&self, args: &[String]) -> Result<String, String> {
+        match args.first().map(String::as_str) {
+            Some("dhcp") if matches!(args.get(1).map(String::as_str), Some("leases")) => {
+                let Some(svc) = &self.services else {
+                    return Ok("DHCP service manager not active.\n".into());
+                };
+                let count = match args.get(2).map(String::as_str) {
+                    None | Some("all") => svc.leases().clear_all(),
+                    Some(target) => svc.leases().clear_matching(target),
+                };
+                Ok(format!("Cleared {count} DHCP lease(s).\n"))
+            }
+            Some("log") if args.len() == 1 => {
+                let Some(svc) = &self.services else {
+                    return Ok("Log service manager not active.\n".into());
+                };
+                let count = svc.logger().clear();
+                Ok(format!("Cleared {count} log entry(ies).\n"))
+            }
+            Some("firewall" | "fw")
+                if matches!(args.get(1).map(String::as_str), Some("statistics" | "stats")) =>
+            {
+                if !self.dry_run {
+                    let guard = self.store.lock().expect("config store lock");
+                    let _ = apply_dataplane(guard.running())?;
+                }
+                Ok("Cleared firewall statistics.\n".into())
+            }
+            _ => Err("usage: clear <dhcp leases [all | <ip|mac>] | firewall statistics | log>".into()),
+        }
     }
 
     fn exec_backup_operational(&self, args: &[String]) -> Result<String, String> {
@@ -1188,6 +1262,7 @@ impl Completer for BrambleHelper {
             (Mode::Operational, None) => [
                 "configure",
                 "show",
+                "clear",
                 "monitor",
                 "update",
                 "backup",
@@ -1227,6 +1302,21 @@ impl Completer for BrambleHelper {
             (Mode::Operational, Some("update")) if eff_parts.len() == 1 => vec!["system".into()],
             (Mode::Operational, Some("backup" | "restore")) if eff_parts.len() == 1 => {
                 vec!["config".into()]
+            }
+            (Mode::Operational, Some("clear")) if eff_parts.len() == 1 => {
+                vec!["dhcp".into(), "firewall".into(), "log".into()]
+            }
+            (Mode::Operational, Some("clear")) if eff_parts.len() == 2 => {
+                match eff_parts[1].as_str() {
+                    "dhcp" => vec!["leases".into()],
+                    "firewall" | "fw" => vec!["statistics".into()],
+                    _ => Vec::new(),
+                }
+            }
+            (Mode::Operational, Some("clear"))
+                if eff_parts.len() == 3 && eff_parts[1] == "dhcp" && eff_parts[2] == "leases" =>
+            {
+                vec!["all".into()]
             }
             (Mode::Operational, Some("backup" | "restore"))
                 if eff_parts.len() >= 3 && eff_parts[1] == "config" =>
@@ -2021,7 +2111,7 @@ fn show_firewall_geoip(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> S
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {

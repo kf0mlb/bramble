@@ -43,6 +43,37 @@ impl LeaseTable {
         guard.remove(mac);
     }
 
+    pub fn clear_all(&self) -> usize {
+        let mut guard = self.inner.write().expect("lease table write lock");
+        let n = guard.len();
+        guard.clear();
+        n
+    }
+
+    /// Clear a lease matching an IPv4 address or MAC address (colon/dash/unseparated).
+    pub fn clear_matching(&self, target: &str) -> usize {
+        let mut guard = self.inner.write().expect("lease table write lock");
+        let before = guard.len();
+        if let Ok(ip) = target.parse::<Ipv4Addr>() {
+            guard.retain(|_, l| l.ip != ip);
+        } else {
+            let norm_target: String = target
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            guard.retain(|mac, _| {
+                let norm_mac: String = mac
+                    .chars()
+                    .filter(|c| c.is_ascii_hexdigit())
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                norm_mac != norm_target
+            });
+        }
+        before - guard.len()
+    }
+
     pub fn find_by_ip(&self, ip: Ipv4Addr) -> Option<DhcpLease> {
         let now = SystemTime::now();
         let guard = self.inner.read().expect("lease table read lock");
@@ -76,5 +107,31 @@ impl LeaseTable {
             .filter(|l| l.expires_at > now)
             .cloned()
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clears_single_and_all_leases() {
+        let table = LeaseTable::new();
+        table.upsert(
+            "10:65:30:ed:79:48".into(),
+            Ipv4Addr::new(10, 10, 1, 100),
+            Some("hamtop".into()),
+            Duration::from_secs(3600),
+        );
+        table.upsert(
+            "aa:bb:cc:dd:ee:ff".into(),
+            Ipv4Addr::new(10, 10, 1, 101),
+            None,
+            Duration::from_secs(3600),
+        );
+        assert_eq!(table.clear_matching("10-65-30-ED-79-48"), 1);
+        assert_eq!(table.list_active().len(), 1);
+        assert_eq!(table.clear_all(), 1);
+        assert!(table.list_active().is_empty());
     }
 }
