@@ -1361,6 +1361,13 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("password", "Set user password (hashed with Argon2)"),
             PathOption::new("ssh-key", "Add OpenSSH public key for key auth"),
         ],
+        ["system", "login", "user", _, "password"] => {
+            vec![PathOption::new("<password>", "Plaintext password (hashed on set)")]
+        }
+        ["system", "login", "user", _, "ssh-key"] => vec![PathOption::new(
+            "<openssh-key>",
+            "OpenSSH public key (e.g. \"ssh-ed25519 AAAA... user@host\")",
+        )],
         ["system", "host-name"] => vec![PathOption::new("<hostname>", "Router hostname")],
         ["system", "domain-name"] => vec![PathOption::new("<domain>", "Local DNS domain name")],
         ["system", "time-zone"] => chrono_tz::TZ_VARIANTS
@@ -1418,9 +1425,10 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["interfaces", "ethernet", _, "address"] => {
             vec![PathOption::new("<cidr|dhcp>", "IPv4/IPv6 CIDR (e.g. 10.10.1.1/24) or `dhcp`")]
         }
-        ["interfaces", "ethernet", _, "hw-id" | "mac"] => {
-            vec![PathOption::new("<mac>", "MAC address (aa:bb:cc:dd:ee:ff)")]
-        }
+        ["interfaces", "ethernet", _, "hw-id" | "mac"] => vec![PathOption::new(
+            "<mac>",
+            "48-bit MAC (aa:bb:cc:dd:ee:ff, aa-bb-cc-dd-ee-ff, or aabbccddeeff)",
+        )],
         ["interfaces", "ethernet", _, "description"] => {
             vec![PathOption::new("<text>", "Quoted description string")]
         }

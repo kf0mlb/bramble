@@ -262,6 +262,38 @@ impl ShellState {
                     name: "leases".into(),
                     description: "Show active DHCPv4 leases",
                 }]),
+                2 if matches!(prefix[1].as_str(), "firewall" | "fw") => format_options(&[
+                    PathOption {
+                        name: "<cr>".into(),
+                        description: "Show zone-pair firewall policy matrix",
+                    },
+                    PathOption {
+                        name: "statistics".into(),
+                        description: "Show per-rule packet/byte hit counters",
+                    },
+                    PathOption {
+                        name: "edl".into(),
+                        description: "Show External Dynamic List (EDL) status & counts",
+                    },
+                    PathOption {
+                        name: "geoip".into(),
+                        description: "Show GeoIP/ASN prefix set status & counts",
+                    },
+                ]),
+                2 if prefix[1] == "dns" => format_options(&[PathOption {
+                    name: "blocklist".into(),
+                    description: "Show DNS sinkhole blocklist counts & blocked query count",
+                }]),
+                2 if prefix[1] == "log" => format_options(&[
+                    PathOption {
+                        name: "<cr>".into(),
+                        description: "Show last 100 log entries",
+                    },
+                    PathOption {
+                        name: "<lines>".into(),
+                        description: "Number of recent log entries (e.g. show log 50)",
+                    },
+                ]),
                 2 if prefix[1] == "ip" => format_options(&[
                     PathOption {
                         name: "address".into(),
@@ -318,30 +350,110 @@ impl ShellState {
                     },
                 ]),
             },
-            (Mode::Operational, Some("speedtest")) => format_options(&[
-                PathOption {
-                    name: "wan".into(),
-                    description: "WAN latency & throughput test [total-mb] [streams]",
-                },
-                PathOption {
-                    name: "server".into(),
-                    description: "Listen for TCP throughput test [port]",
-                },
-                PathOption {
-                    name: "client".into(),
-                    description: "Run TCP throughput test to <host> [port] [secs] [streams]",
-                },
-            ]),
-            (Mode::Operational, Some("monitor")) => format_options(&[
-                PathOption {
-                    name: "system".into(),
-                    description: "Live htop-style system & interface TUI",
-                },
-                PathOption {
-                    name: "traffic".into(),
-                    description: "Live packet capture on <interface> [filter]",
-                },
-            ]),
+            (Mode::Operational, Some("speedtest")) => match prefix.len() {
+                1 => format_options(&[
+                    PathOption {
+                        name: "<cr>".into(),
+                        description: "Run default WAN speedtest (40 MB, 4 parallel streams)",
+                    },
+                    PathOption {
+                        name: "wan".into(),
+                        description: "WAN latency & throughput test [size <MB>] [parallel <n>]",
+                    },
+                    PathOption {
+                        name: "server".into(),
+                        description: "Listen for LAN TCP throughput test [port <port>]",
+                    },
+                    PathOption {
+                        name: "client".into(),
+                        description: "Run LAN TCP test to <host> [port <p>] [seconds <s>] [parallel <n>]",
+                    },
+                ]),
+                _ if prefix.get(1).map(String::as_str) == Some("wan") => format_options(&[
+                    PathOption {
+                        name: "size".into(),
+                        description: "Total download size in MB (e.g. size 80, default 40)",
+                    },
+                    PathOption {
+                        name: "parallel".into(),
+                        description: "Parallel HTTP streams 1-16 (e.g. parallel 4, default 4)",
+                    },
+                ]),
+                _ if prefix.get(1).map(String::as_str) == Some("server") => format_options(&[
+                    PathOption {
+                        name: "port".into(),
+                        description: "TCP listen port (e.g. port 5201, default 5201)",
+                    },
+                ]),
+                2 if prefix.get(1).map(String::as_str) == Some("client") => format_options(&[
+                    PathOption {
+                        name: "<host>".into(),
+                        description: "Target speedtest server IP or hostname (e.g. 10.10.1.1)",
+                    },
+                ]),
+                _ if prefix.get(1).map(String::as_str) == Some("client") => format_options(&[
+                    PathOption {
+                        name: "port".into(),
+                        description: "Target TCP port (e.g. port 5201, default 5201)",
+                    },
+                    PathOption {
+                        name: "seconds".into(),
+                        description: "Test duration in seconds 1-60 (e.g. seconds 10, default 5)",
+                    },
+                    PathOption {
+                        name: "parallel".into(),
+                        description: "Parallel TCP streams 1-16 (e.g. parallel 4, default 1)",
+                    },
+                ]),
+                _ => "No further options.\n".into(),
+            },
+            (Mode::Operational, Some("ping" | "traceroute")) => format_options(&[PathOption {
+                name: "<host>".into(),
+                description: "Target IPv4/IPv6 address or hostname (e.g. 1.1.1.1 or google.com)",
+            }]),
+            (Mode::Operational, Some("monitor")) => match prefix.len() {
+                1 => format_options(&[
+                    PathOption {
+                        name: "system".into(),
+                        description: "Live htop-style system & interface TUI",
+                    },
+                    PathOption {
+                        name: "traffic".into(),
+                        description: "Live packet capture on <interface> [filter]",
+                    },
+                ]),
+                2 if prefix[1] == "traffic" => format_options(&[PathOption {
+                    name: "<interface>".into(),
+                    description: "Interface name (e.g. eth0, eth1, wg0)",
+                }]),
+                _ if prefix.get(1).map(String::as_str) == Some("traffic") => format_options(&[
+                    PathOption {
+                        name: "tcp | udp | icmp | arp".into(),
+                        description: "Optional protocol filter",
+                    },
+                    PathOption {
+                        name: "port <n>".into(),
+                        description: "Optional TCP/UDP port filter (e.g. port 443)",
+                    },
+                    PathOption {
+                        name: "host <ip>".into(),
+                        description: "Optional IPv4/IPv6 host filter (e.g. host 10.10.1.50)",
+                    },
+                ]),
+                _ => "No further options.\n".into(),
+            },
+            (Mode::Configuration, Some("rollback")) => format_options(&[PathOption {
+                name: "<revision>".into(),
+                description: "Revision number from `run show system commit` (e.g. rollback 2)",
+            }]),
+            (Mode::Configuration, Some("commit-confirm")) => format_options(&[PathOption {
+                name: "[minutes]".into(),
+                description: "Auto-rollback timer in minutes (default 5, e.g. commit-confirm 2)",
+            }]),
+            (Mode::Configuration, Some("save" | "load")) => format_options(&[PathOption {
+                name: "<file>".into(),
+                description: "Config file path (e.g. /config/backup.txt)",
+            }]),
             (Mode::Operational, Some("update")) => match prefix.len() {
                 1 => format_options(&[PathOption {
                     name: "system".into(),
@@ -1061,7 +1173,7 @@ impl Completer for BrambleHelper {
                 .map(|o| o.name)
                 .filter(|opt| opt.starts_with(&current))
                 .collect();
-            return Ok((start, matches));
+            return Ok(finalize_matches(start, matches));
         }
 
         let (eff_mode, eff_parts): (Mode, &[String]) =
@@ -1093,6 +1205,21 @@ impl Completer for BrambleHelper {
             .collect(),
             (Mode::Operational, Some("speedtest")) if eff_parts.len() == 1 => {
                 vec!["wan".into(), "server".into(), "client".into()]
+            }
+            (Mode::Operational, Some("speedtest"))
+                if eff_parts.len() >= 2 && eff_parts[1] == "wan" =>
+            {
+                vec!["size".into(), "parallel".into()]
+            }
+            (Mode::Operational, Some("speedtest"))
+                if eff_parts.len() >= 2 && eff_parts[1] == "server" =>
+            {
+                vec!["port".into()]
+            }
+            (Mode::Operational, Some("speedtest"))
+                if eff_parts.len() >= 3 && eff_parts[1] == "client" =>
+            {
+                vec!["port".into(), "seconds".into(), "parallel".into()]
             }
             (Mode::Operational, Some("monitor")) if eff_parts.len() == 1 => {
                 vec!["system".into(), "traffic".into()]
@@ -1175,12 +1302,19 @@ impl Completer for BrambleHelper {
             _ => Vec::new(),
         };
 
-        let matches = options
+        let matches: Vec<String> = options
             .into_iter()
             .filter(|opt| opt.starts_with(&current))
             .collect();
-        Ok((start, matches))
+        Ok(finalize_matches(start, matches))
     }
+}
+
+fn finalize_matches(start: usize, mut matches: Vec<String>) -> (usize, Vec<String>) {
+    if matches.len() == 1 {
+        matches[0].push(' ');
+    }
+    (start, matches)
 }
 
 /// Prompt for console username/password when `system.login.user` is non-empty.
@@ -1291,10 +1425,7 @@ pub fn run_repl(
                 match guard.execute(trimmed) {
                     Ok(Some(out)) => {
                         if !out.is_empty() {
-                            print!("{out}");
-                            if !out.ends_with('\n') {
-                                println!();
-                            }
+                            print_paged_console(&out);
                         }
                     }
                     Ok(None) => break,
@@ -1308,6 +1439,94 @@ pub fn run_repl(
     }
 
     Ok(())
+}
+
+fn console_page_lines() -> usize {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_row > 4 {
+            return (ws.ws_row as usize).saturating_sub(2);
+        }
+    }
+    22
+}
+
+enum PagerKey {
+    Page,
+    Line,
+    Quit,
+}
+
+fn read_pager_key() -> PagerKey {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read;
+        unsafe {
+            let mut orig: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(libc::STDIN_FILENO, &mut orig) == 0 {
+                let mut raw = orig;
+                raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+                raw.c_cc[libc::VMIN] = 1;
+                raw.c_cc[libc::VTIME] = 0;
+                if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) == 0 {
+                    let mut buf = [0u8; 1];
+                    let res = std::io::stdin().read_exact(&mut buf);
+                    let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &orig);
+                    if res.is_ok() {
+                        return match buf[0] {
+                            b' ' => PagerKey::Page,
+                            b'\r' | b'\n' | b'j' => PagerKey::Line,
+                            b'q' | b'Q' | 0x1b | 0x03 => PagerKey::Quit,
+                            _ => PagerKey::Page,
+                        };
+                    }
+                }
+            }
+        }
+    }
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    if line.trim().eq_ignore_ascii_case("q") {
+        PagerKey::Quit
+    } else {
+        PagerKey::Page
+    }
+}
+
+fn print_paged_console(out: &str) {
+    let page_lines = console_page_lines();
+    let lines: Vec<&str> = out.lines().collect();
+    if lines.len() <= page_lines {
+        print!("{out}");
+        if !out.ends_with('\n') {
+            println!();
+        }
+        return;
+    }
+
+    let mut idx = 0usize;
+    let mut next_pause = page_lines;
+    while idx < lines.len() {
+        let end = next_pause.min(lines.len());
+        for line in &lines[idx..end] {
+            println!("{line}");
+        }
+        idx = end;
+        if idx >= lines.len() {
+            break;
+        }
+        print!("-- More -- (Space: page, Enter: line, q: quit) ");
+        let _ = std::io::stdout().flush();
+        let key = read_pager_key();
+        print!("\r\x1b[2K");
+        let _ = std::io::stdout().flush();
+        match key {
+            PagerKey::Page => next_pause = idx + page_lines,
+            PagerKey::Line => next_pause = idx + 1,
+            PagerKey::Quit => break,
+        }
+    }
 }
 
 fn split_pipe(line: &str) -> (&str, Option<&str>) {

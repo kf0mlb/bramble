@@ -35,50 +35,116 @@ where
     match args.first().map(String::as_str) {
         None => run_wan_speedtest_mb(DEFAULT_WAN_DOWN_MB, DEFAULT_WAN_STREAMS, &mut on_progress),
         Some("wan") => {
-            let down_mb = args
-                .get(1)
-                .map(|s| s.parse::<usize>().map_err(|_| format!("invalid size `{s}`")))
-                .transpose()?
-                .unwrap_or(DEFAULT_WAN_DOWN_MB)
-                .max(1);
-            let streams = args
-                .get(2)
-                .map(|s| s.parse::<usize>().map_err(|_| format!("invalid streams `{s}`")))
-                .transpose()?
-                .unwrap_or(DEFAULT_WAN_STREAMS)
-                .clamp(1, MAX_STREAMS);
+            let mut down_mb = DEFAULT_WAN_DOWN_MB;
+            let mut streams = DEFAULT_WAN_STREAMS;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "size" => {
+                        let val = args.get(i + 1).ok_or_else(|| {
+                            "usage: speedtest wan [size <MB>] [parallel <streams>]".to_owned()
+                        })?;
+                        down_mb = val
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid size `{val}`"))?
+                            .max(1);
+                        i += 2;
+                    }
+                    "parallel" | "streams" => {
+                        let val = args.get(i + 1).ok_or_else(|| {
+                            "usage: speedtest wan [size <MB>] [parallel <streams>]".to_owned()
+                        })?;
+                        streams = val
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid parallel streams `{val}`"))?
+                            .clamp(1, MAX_STREAMS);
+                        i += 2;
+                    }
+                    other => {
+                        return Err(format!(
+                            "unknown speedtest wan option `{other}` (expected `size <MB>` or `parallel <streams>`)"
+                        ));
+                    }
+                }
+            }
             run_wan_speedtest_mb(down_mb, streams, &mut on_progress)
         }
         Some("server") => {
-            let port = args
-                .get(1)
-                .map(|s| s.parse::<u16>().map_err(|_| format!("invalid port `{s}`")))
-                .transpose()?
-                .unwrap_or(DEFAULT_TCP_PORT);
+            let mut port = DEFAULT_TCP_PORT;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "port" => {
+                        let val = args.get(i + 1).ok_or_else(|| {
+                            "usage: speedtest server [port <port>]".to_owned()
+                        })?;
+                        port = val
+                            .parse::<u16>()
+                            .map_err(|_| format!("invalid port `{val}`"))?;
+                        i += 2;
+                    }
+                    other => {
+                        return Err(format!(
+                            "unknown speedtest server option `{other}` (expected `port <port>`)"
+                        ));
+                    }
+                }
+            }
             on_progress(&format!("Listening for TCP speedtest on 0.0.0.0:{port}..."));
             run_tcp_server_once(port)
         }
         Some("client") => {
             let Some(host) = args.get(1) else {
-                return Err("usage: speedtest client <host> [port] [seconds] [streams]".into());
+                return Err(
+                    "usage: speedtest client <host> [port <port>] [seconds <sec>] [parallel <streams>]"
+                        .into(),
+                );
             };
-            let port = args
-                .get(2)
-                .map(|s| s.parse::<u16>().map_err(|_| format!("invalid port `{s}`")))
-                .transpose()?
-                .unwrap_or(DEFAULT_TCP_PORT);
-            let secs = args
-                .get(3)
-                .map(|s| s.parse::<u64>().map_err(|_| format!("invalid seconds `{s}`")))
-                .transpose()?
-                .unwrap_or(DEFAULT_TCP_SECS)
-                .clamp(1, 60);
-            let streams = args
-                .get(4)
-                .map(|s| s.parse::<usize>().map_err(|_| format!("invalid streams `{s}`")))
-                .transpose()?
-                .unwrap_or(1)
-                .clamp(1, MAX_STREAMS);
+            let mut port = DEFAULT_TCP_PORT;
+            let mut secs = DEFAULT_TCP_SECS;
+            let mut streams = 1usize;
+            let mut i = 2usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "port" => {
+                        let val = args.get(i + 1).ok_or_else(|| {
+                            "usage: speedtest client <host> [port <port>] [seconds <sec>] [parallel <streams>]"
+                                .to_owned()
+                        })?;
+                        port = val
+                            .parse::<u16>()
+                            .map_err(|_| format!("invalid port `{val}`"))?;
+                        i += 2;
+                    }
+                    "seconds" | "secs" => {
+                        let val = args.get(i + 1).ok_or_else(|| {
+                            "usage: speedtest client <host> [port <port>] [seconds <sec>] [parallel <streams>]"
+                                .to_owned()
+                        })?;
+                        secs = val
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid seconds `{val}`"))?
+                            .clamp(1, 60);
+                        i += 2;
+                    }
+                    "parallel" | "streams" => {
+                        let val = args.get(i + 1).ok_or_else(|| {
+                            "usage: speedtest client <host> [port <port>] [seconds <sec>] [parallel <streams>]"
+                                .to_owned()
+                        })?;
+                        streams = val
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid parallel streams `{val}`"))?
+                            .clamp(1, MAX_STREAMS);
+                        i += 2;
+                    }
+                    other => {
+                        return Err(format!(
+                            "unknown speedtest client option `{other}` (expected `port`, `seconds`, or `parallel`)"
+                        ));
+                    }
+                }
+            }
             on_progress(&format!(
                 "Running TCP speedtest client to {host}:{port} for {secs}s ({streams} stream(s))..."
             ));

@@ -3,9 +3,9 @@
 Tracks automated test coverage, live ZimaBoard verification for Milestone 6 features, and unconfirmed commands carried forward from Milestone 5.
 
 ## Carried Forward from Milestone 5 (Unconfirmed Commands)
-- [ ] `rollback <rev>` -> `show system commit`
-- [ ] `restore config https://files.kf0mlb.xyz/home/drowland/config.json username <user> password <pass>`
-- [ ] `speedtest server 5201` + `speedtest client 10.10.1.1 5201 5`
+- [x] `rollback <rev>` -> `show system commit`
+- [x] `restore config https://files.kf0mlb.xyz/home/drowland/config.json username <user> password <pass>`
+- [ ] `speedtest server port 5201` + `speedtest client 10.10.1.1 port 5201 seconds 5`
 - [ ] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
 - [ ] Local DHCP hostname DNS lookup (`nslookup <lease-hostname> 10.10.1.1`)
 - [ ] Deletion/cleanup paths (`delete system time-zone`, `delete system syslog host ...`, `delete ... ssh-key`)
