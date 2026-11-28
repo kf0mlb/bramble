@@ -400,21 +400,19 @@ pub async fn run_dhcp_server(
 
     #[cfg(target_os = "linux")]
     {
-        let mut handles = Vec::new();
+        let mut set = tokio::task::JoinSet::new();
         for pool in pools {
             let l = leases.clone();
             let log = logger.clone();
-            handles.push(tokio::spawn(async move {
+            set.spawn(async move {
                 if let Err(err) = run_pool_server_linux(pool, l, log.as_ref()).await
                     && let Some(log) = log
                 {
                     log.error("dhcp-server", format!("pool error: {err}"));
                 }
-            }));
+            });
         }
-        for h in handles {
-            let _ = h.await;
-        }
+        while set.join_next().await.is_some() {}
         return Ok(());
     }
 
@@ -469,7 +467,17 @@ async fn run_pool_server_linux(
     }
 
     let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 67);
-    sock2.bind(&socket2::SockAddr::from(addr))?;
+    let mut attempts = 0u8;
+    loop {
+        match sock2.bind(&socket2::SockAddr::from(addr)) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && attempts < 10 => {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
     let std_sock: std::net::UdpSocket = sock2.into();
     let sock = UdpSocket::from_std(std_sock)?;
     serve_dhcp_socket(sock, vec![pool], leases).await
