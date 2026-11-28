@@ -666,7 +666,10 @@ impl ShellState {
             {
                 if !self.dry_run {
                     let guard = self.store.lock().expect("config store lock");
-                    let _ = apply_dataplane(guard.running())?;
+                    match bramble_dataplane::reconcile_firewall(guard.running()) {
+                        Ok(()) | Err(DataplaneError::UnsupportedPlatform) => {}
+                        Err(e) => return Err(format!("failed to clear firewall statistics: {e}")),
+                    }
                 }
                 Ok("Cleared firewall statistics.\n".into())
             }
