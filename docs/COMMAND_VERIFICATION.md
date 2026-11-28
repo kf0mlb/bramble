@@ -55,3 +55,12 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - **Hardware / Live Commands:**
   - [ ] `set service netflow collector <lan-host>:2055` + `set service netflow version ipfix` + `commit`
   - [ ] `show netflow` (verify exported flow and packet counts increment)
+
+## 8. Operational CLI & UX
+- [x] `clear log`
+- [x] `clear firewall statistics`
+- [x] `clear dhcp leases` & `clear dhcp leases <ip>`
+- [x] Console `-- More --` pager (`show configuration`)
+- [x] Console operational `exit` (screen clear + logout to `bramble login:`)
+- [ ] `?` parameter help (`speedtest ?`, `speedtest wan ?`, `clear ?`, `ping ?`, `rollback ?`)
+- [ ] Scoped `delete` on DHCP static-mapping field (`delete mac` preserves network)
