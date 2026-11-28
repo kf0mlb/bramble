@@ -1483,52 +1483,77 @@ pub fn run_repl(
     config_path: Option<PathBuf>,
     services: Option<Arc<ServiceManager>>,
 ) -> Result<(), String> {
-    console_login(&store);
-    let shell = ShellState::shared(store, config_path, services);
-    let state = Arc::new(Mutex::new(shell));
-    let helper = BrambleHelper {
-        state: Arc::clone(&state),
-    };
-
-    let rl_cfg = RustyConfig::builder()
-        .completion_type(CompletionType::List)
-        .build();
-    let mut rl = Editor::with_config(rl_cfg).map_err(|e| e.to_string())?;
-    rl.set_helper(Some(helper));
-
     loop {
-        let prompt_str = {
-            let mut guard = state.lock().expect("shell state lock");
-            if let Some(msg) = guard.check_confirm_timeout() {
-                println!("{msg}");
-            }
-            guard.prompt()
+        console_login(&store);
+        let shell = ShellState::shared(
+            Arc::clone(&store),
+            config_path.clone(),
+            services.clone(),
+        );
+        let state = Arc::new(Mutex::new(shell));
+        let helper = BrambleHelper {
+            state: Arc::clone(&state),
         };
 
-        match rl.readline(&prompt_str) {
-            Ok(line) => {
-                let trimmed = line.trim();
-                if !trimmed.is_empty() {
-                    let _ = rl.add_history_entry(trimmed);
-                }
+        let rl_cfg = RustyConfig::builder()
+            .completion_type(CompletionType::List)
+            .build();
+        let mut rl = Editor::with_config(rl_cfg).map_err(|e| e.to_string())?;
+        rl.set_helper(Some(helper));
+
+        loop {
+            let prompt_str = {
                 let mut guard = state.lock().expect("shell state lock");
-                match guard.execute(trimmed) {
-                    Ok(Some(out)) => {
-                        if !out.is_empty() {
-                            print_paged_console(&out);
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(err) => eprintln!("error: {err}"),
+                if let Some(msg) = guard.check_confirm_timeout() {
+                    println!("{msg}");
                 }
+                guard.prompt()
+            };
+
+            match rl.readline(&prompt_str) {
+                Ok(line) => {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        let _ = rl.add_history_entry(trimmed);
+                    }
+                    let mut guard = state.lock().expect("shell state lock");
+                    match guard.execute(trimmed) {
+                        Ok(Some(out)) => {
+                            if !out.is_empty() {
+                                print_paged_console(&out);
+                            }
+                        }
+                        Ok(None) => {
+                            println!("Logged out.");
+                            break;
+                        }
+                        Err(err) => eprintln!("error: {err}"),
+                    }
+                }
+                Err(ReadlineError::Interrupted) => continue,
+                Err(ReadlineError::Eof) => {
+                    println!("Logged out.");
+                    break;
+                }
+                Err(err) => return Err(err.to_string()),
             }
-            Err(ReadlineError::Interrupted) => continue,
-            Err(ReadlineError::Eof) => break,
-            Err(err) => return Err(err.to_string()),
+        }
+
+        let has_users = !store
+            .lock()
+            .expect("config store lock")
+            .running()
+            .system
+            .login
+            .user
+            .is_empty();
+        if !has_users {
+            print!("Press Enter to start a new session...");
+            let _ = std::io::stdout().flush();
+            let mut dummy = String::new();
+            let _ = std::io::stdin().read_line(&mut dummy);
         }
     }
-
-    Ok(())
 }
 
 fn console_page_lines() -> usize {
