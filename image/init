@@ -75,8 +75,14 @@ elif [ -f /config/upgrade_pending.json ]; then
     sync
 fi
 
-echo ""
-echo "=== Bramble OS booting ==="
+cat <<'EOF'
+ _                         _     _
+| |                       | |   | |
+| |__  _ __ __ _ _ __ ___ | |__ | | ___
+| '_ \| '__/ _` | '_ ` _ \| '_ \| |/ _ \
+| |_) | | | (_| | | | | | | |_) | |  __/
+|_.__/|_|  \__,_|_| |_| |_|_.__/|_|\___|
+EOF
 while true; do
     /usr/bin/brambled --config /config/running.json
     echo "brambled exited; restarting in 2s..."
