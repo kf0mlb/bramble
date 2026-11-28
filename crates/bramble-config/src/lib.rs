@@ -410,4 +410,35 @@ mod tests {
         assert!(net.static_mapping["hamtop"].mac.is_none());
         assert_eq!(net.static_mapping["hamtop"].ip.as_deref(), Some("10.10.1.199"));
     }
+
+    #[test]
+    fn system_login_banner_config_and_render() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("system login banner pre-login Authorized access only.\\nAll activity logged."))
+            .unwrap();
+        store
+            .set(&tok("system login banner motd Maintenance window Sunday 02:00 CST"))
+            .unwrap();
+        store
+            .set(&tok("system login banner post-login Welcome to Bramble"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let b = &store.running().system.login.banner;
+        assert_eq!(
+            b.pre_login.as_deref(),
+            Some("Authorized access only.\nAll activity logged.")
+        );
+        assert_eq!(
+            b.motd.as_deref(),
+            Some("Maintenance window Sunday 02:00 CST")
+        );
+        assert_eq!(b.post_login.as_deref(), Some("Welcome to Bramble"));
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set system login banner pre-login"));
+        assert!(cmds.contains("set system login banner motd"));
+        assert!(cmds.contains("set system login banner post-login"));
+    }
 }

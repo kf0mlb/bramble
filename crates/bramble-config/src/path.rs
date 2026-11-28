@@ -105,47 +105,60 @@ fn set_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
             crate::schema::validate_time_zone(tz)?;
             config.system.time_zone = Some(tz.to_owned());
         }
-        "login" => {
-            if need(path, 1, "login option")? != "user" {
-                return Err(ConfigError::InvalidPath(path[1].clone()));
-            }
-            let username = need(path, 2, "username")?.to_owned();
-            let user = config.system.login.user.entry(username).or_default();
-            match need(path, 3, "user property")? {
-                "password" => {
-                    let plain = need(path, 4, "password")?;
-                    user.encrypted_password = Some(hash_password(plain)?);
-                }
-                "encrypted-password" => {
-                    user.encrypted_password =
-                        Some(need(path, 4, "encrypted-password")?.to_owned());
-                }
-                "ssh-key" => {
-                    if path.len() < 5 {
-                        return Err(ConfigError::MissingValue("ssh public key".into()));
+        "login" => match need(path, 1, "user|banner")? {
+            "user" => {
+                let username = need(path, 2, "username")?.to_owned();
+                let user = config.system.login.user.entry(username).or_default();
+                match need(path, 3, "user property")? {
+                    "password" => {
+                        let plain = need(path, 4, "password")?;
+                        user.encrypted_password = Some(hash_password(plain)?);
                     }
-                    let key = path[4..].join(" ");
-                    let mut parts = key.split_whitespace();
-                    let alg = parts.next().unwrap_or("");
-                    let b64 = parts.next().unwrap_or("");
-                    if !alg.starts_with("ssh-")
-                        && !alg.starts_with("ecdsa-sha2-")
-                        && !alg.starts_with("sk-ssh-")
-                        && !alg.starts_with("sk-ecdsa-")
-                        || b64.is_empty()
-                    {
-                        return Err(ConfigError::InvalidValue {
-                            field: "ssh-key".into(),
-                            value: key,
-                            reason: "expected OpenSSH public key (<type> <base64> [comment])"
-                                .into(),
-                        });
+                    "encrypted-password" => {
+                        user.encrypted_password =
+                            Some(need(path, 4, "encrypted-password")?.to_owned());
                     }
-                    push_unique(&mut user.ssh_keys, &key);
+                    "ssh-key" => {
+                        if path.len() < 5 {
+                            return Err(ConfigError::MissingValue("ssh public key".into()));
+                        }
+                        let key = path[4..].join(" ");
+                        let mut parts = key.split_whitespace();
+                        let alg = parts.next().unwrap_or("");
+                        let b64 = parts.next().unwrap_or("");
+                        if !alg.starts_with("ssh-")
+                            && !alg.starts_with("ecdsa-sha2-")
+                            && !alg.starts_with("sk-ssh-")
+                            && !alg.starts_with("sk-ecdsa-")
+                            || b64.is_empty()
+                        {
+                            return Err(ConfigError::InvalidValue {
+                                field: "ssh-key".into(),
+                                value: key,
+                                reason: "expected OpenSSH public key (<type> <base64> [comment])"
+                                    .into(),
+                            });
+                        }
+                        push_unique(&mut user.ssh_keys, &key);
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("login user {other}"))),
                 }
-                other => return Err(ConfigError::InvalidPath(format!("login user {other}"))),
             }
-        }
+            "banner" => {
+                let kind = need(path, 2, "pre-login|motd|post-login")?;
+                if path.len() < 4 {
+                    return Err(ConfigError::MissingValue("banner text".into()));
+                }
+                let text = path[3..].join(" ").replace("\\n", "\n");
+                match kind {
+                    "pre-login" => config.system.login.banner.pre_login = Some(text),
+                    "motd" => config.system.login.banner.motd = Some(text),
+                    "post-login" => config.system.login.banner.post_login = Some(text),
+                    other => return Err(ConfigError::InvalidPath(format!("login banner {other}"))),
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("login {other}"))),
+        },
         "ntp" => {
             if need(path, 1, "ntp option")? != "server" {
                 return Err(ConfigError::InvalidPath(path[1].clone()));
@@ -195,8 +208,8 @@ fn delete_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError
     match need(path, 0, "system option")? {
         "domain-name" => config.system.domain_name = None,
         "time-zone" => config.system.time_zone = None,
-        "login" => {
-            if need(path, 1, "login option")? == "user" {
+        "login" => match need(path, 1, "user|banner")? {
+            "user" => {
                 let username = need(path, 2, "username")?;
                 if path.len() == 3 {
                     config.system.login.user.remove(username);
@@ -217,7 +230,22 @@ fn delete_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError
                     }
                 }
             }
-        }
+            "banner" => {
+                if path.len() == 2 {
+                    config.system.login.banner = Default::default();
+                } else {
+                    match path[2].as_str() {
+                        "pre-login" => config.system.login.banner.pre_login = None,
+                        "motd" => config.system.login.banner.motd = None,
+                        "post-login" => config.system.login.banner.post_login = None,
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("login banner {other}")));
+                        }
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("login {other}"))),
+        },
         "ntp" => {
             if path.len() == 1 {
                 config.system.ntp.servers.clear();
@@ -1561,7 +1589,19 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("ssh", "SSH management service settings"),
             PathOption::new("syslog", "Remote syslog (RFC 5424) forwarding"),
         ],
-        ["system", "login"] => vec![PathOption::new("user", "Local user account")],
+        ["system", "login"] => vec![
+            PathOption::new("user", "Local user account"),
+            PathOption::new("banner", "Login banners (pre-login, motd, post-login)"),
+        ],
+        ["system", "login", "banner"] => vec![
+            PathOption::new("pre-login", "Banner shown before login prompt"),
+            PathOption::new("motd", "Message of the day shown after login"),
+            PathOption::new("post-login", "Banner shown after login before prompt"),
+        ],
+        ["system", "login", "banner", _] => vec![PathOption::new(
+            "<text>",
+            "Quoted banner text (use \\n for newlines)",
+        )],
         ["system", "login", "user"] => config
             .system
             .login

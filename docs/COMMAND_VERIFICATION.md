@@ -64,3 +64,4 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [x] Console operational `exit` (screen clear + logout to `bramble login:`)
 - [ ] `?` parameter help (`speedtest ?`, `speedtest wan ?`, `clear ?`, `ping ?`, `rollback ?`)
 - [ ] Scoped `delete` on DHCP static-mapping field (`delete mac` preserves network)
+- [ ] Login banners (`set system login banner pre-login | motd | post-login <text>`)

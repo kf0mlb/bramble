@@ -25,8 +25,26 @@ pub fn render_curly(config: &Config) -> String {
     if let Some(tz) = &config.system.time_zone {
         writeln!(out, "    time-zone {}", quote(tz)).ok();
     }
-    if !config.system.login.user.is_empty() {
+    let b = &config.system.login.banner;
+    if !config.system.login.user.is_empty()
+        || b.pre_login.is_some()
+        || b.motd.is_some()
+        || b.post_login.is_some()
+    {
         writeln!(out, "    login {{").ok();
+        if b.pre_login.is_some() || b.motd.is_some() || b.post_login.is_some() {
+            writeln!(out, "        banner {{").ok();
+            if let Some(t) = &b.pre_login {
+                writeln!(out, "            pre-login {}", quote(&t.replace('\n', "\\n"))).ok();
+            }
+            if let Some(t) = &b.motd {
+                writeln!(out, "            motd {}", quote(&t.replace('\n', "\\n"))).ok();
+            }
+            if let Some(t) = &b.post_login {
+                writeln!(out, "            post-login {}", quote(&t.replace('\n', "\\n"))).ok();
+            }
+            writeln!(out, "        }}").ok();
+        }
         for (uname, user) in &config.system.login.user {
             writeln!(out, "        user {uname} {{").ok();
             if user.encrypted_password.is_some() {
@@ -472,6 +490,30 @@ pub fn render_commands(config: &Config) -> String {
         for k in &user.ssh_keys {
             writeln!(out, "set system login user {uname} ssh-key {}", quote(k)).ok();
         }
+    }
+    if let Some(t) = &config.system.login.banner.pre_login {
+        writeln!(
+            out,
+            "set system login banner pre-login {}",
+            quote(&t.replace('\n', "\\n"))
+        )
+        .ok();
+    }
+    if let Some(t) = &config.system.login.banner.motd {
+        writeln!(
+            out,
+            "set system login banner motd {}",
+            quote(&t.replace('\n', "\\n"))
+        )
+        .ok();
+    }
+    if let Some(t) = &config.system.login.banner.post_login {
+        writeln!(
+            out,
+            "set system login banner post-login {}",
+            quote(&t.replace('\n', "\\n"))
+        )
+        .ok();
     }
     for s in &config.system.ntp.servers {
         writeln!(out, "set system ntp server {}", quote(s)).ok();

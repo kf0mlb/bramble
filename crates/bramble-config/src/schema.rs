@@ -186,6 +186,18 @@ impl Default for SystemConfig {
 #[serde(default)]
 pub struct LoginConfig {
     pub user: BTreeMap<String, UserConfig>,
+    pub banner: BannerConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BannerConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pre_login: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post_login: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

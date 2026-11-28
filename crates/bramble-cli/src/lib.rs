@@ -1412,6 +1412,17 @@ fn finalize_matches(start: usize, mut matches: Vec<String>) -> (usize, Vec<Strin
 
 /// Prompt for console username/password when `system.login.user` is non-empty.
 fn console_login(store: &Arc<Mutex<ConfigStore>>) {
+    let pre_login = {
+        let guard = store.lock().expect("config store lock");
+        let login = &guard.running().system.login;
+        if login.user.is_empty() {
+            return;
+        }
+        login.banner.pre_login.clone()
+    };
+    if let Some(banner) = pre_login {
+        println!("{banner}");
+    }
     loop {
         let has_users = {
             let guard = store.lock().expect("config store lock");
@@ -1491,6 +1502,16 @@ pub fn run_repl(
 ) -> Result<(), String> {
     loop {
         console_login(&store);
+        {
+            let guard = store.lock().expect("config store lock");
+            let b = &guard.running().system.login.banner;
+            if let Some(motd) = &b.motd {
+                println!("{motd}");
+            }
+            if let Some(post) = &b.post_login {
+                println!("{post}");
+            }
+        }
         let shell = ShellState::shared(
             Arc::clone(&store),
             config_path.clone(),

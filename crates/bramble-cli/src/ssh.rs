@@ -334,12 +334,27 @@ impl Handler for BrambleSshHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let _ = session.channel_success(channel);
+        let (motd, post_login) = {
+            let guard = self.store.lock().expect("config store lock");
+            let b = &guard.running().system.login.banner;
+            (b.motd.clone(), b.post_login.clone())
+        };
         let prompt = self
             .shells
             .get(&channel)
             .map(|s| s.lock().expect("shell lock").prompt())
             .unwrap_or_else(|| "bramble> ".into());
-        send_crlf(session, channel, &format!("Bramble OS\n{prompt}"));
+        let mut greeting = String::from("Bramble OS\n");
+        if let Some(m) = motd {
+            greeting.push_str(&m);
+            greeting.push('\n');
+        }
+        if let Some(p) = post_login {
+            greeting.push_str(&p);
+            greeting.push('\n');
+        }
+        greeting.push_str(&prompt);
+        send_crlf(session, channel, &greeting);
         Ok(())
     }
 
