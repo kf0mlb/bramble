@@ -1,6 +1,6 @@
-# Milestone 6 (`0.6.0`) Verification Checklist
+# Bramble Command Verification Checklist
 
-Tracks automated test coverage, live ZimaBoard verification for Milestone 6 features, and unconfirmed commands carried forward from Milestone 5.
+Tracks automated test coverage and live ZimaBoard command verification across milestones.
 
 ## Carried Forward from Milestone 5 (Unconfirmed Commands)
 - [x] `rollback <rev>` -> `show system commit`
