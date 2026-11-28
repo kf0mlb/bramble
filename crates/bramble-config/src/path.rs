@@ -730,7 +730,51 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                     .get_mut(from_zone)
                     .and_then(|t| t.get_mut(to_zone))
                 {
-                    policy.rules.remove(&rule_num);
+                    if path.len() == 7 {
+                        policy.rules.remove(&rule_num);
+                    } else if let Some(rule) = policy.rules.get_mut(&rule_num) {
+                        match path[7].as_str() {
+                            "description" => rule.description = None,
+                            "protocol" => rule.protocol = None,
+                            "log" => rule.log = false,
+                            "limit" => rule.rate_limit_per_sec = None,
+                            "source" => match path.get(8).map(String::as_str) {
+                                Some("address") => rule.source.address = None,
+                                Some("port") => {
+                                    if let Some(p) = path.get(9) {
+                                        remove_item(&mut rule.source.port, p);
+                                    } else {
+                                        rule.source.port.clear();
+                                    }
+                                }
+                                Some("edl") => rule.source.edl = None,
+                                Some("geoip") => rule.source.geoip = None,
+                                None => rule.source = Default::default(),
+                                Some(other) => {
+                                    return Err(ConfigError::InvalidPath(format!("source {other}")));
+                                }
+                            },
+                            "destination" => match path.get(8).map(String::as_str) {
+                                Some("address") => rule.destination.address = None,
+                                Some("port") => {
+                                    if let Some(p) = path.get(9) {
+                                        remove_item(&mut rule.destination.port, p);
+                                    } else {
+                                        rule.destination.port.clear();
+                                    }
+                                }
+                                Some("edl") => rule.destination.edl = None,
+                                Some("geoip") => rule.destination.geoip = None,
+                                None => rule.destination = Default::default(),
+                                Some(other) => {
+                                    return Err(ConfigError::InvalidPath(format!(
+                                        "destination {other}"
+                                    )));
+                                }
+                            },
+                            other => return Err(ConfigError::InvalidPath(format!("rule {other}"))),
+                        }
+                    }
                 }
             }
         }
@@ -738,14 +782,49 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
         "wan-bogon-protection" => config.firewall.wan_bogon_protection = false,
         "edl" => {
             if let Some(name) = path.get(1) {
-                config.firewall.edl.remove(name);
+                if path.len() == 2 {
+                    config.firewall.edl.remove(name);
+                } else if let Some(edl) = config.firewall.edl.get_mut(name) {
+                    match path[2].as_str() {
+                        "url" => edl.url = None,
+                        "refresh" => edl.refresh_hours = 24,
+                        "description" => edl.description = None,
+                        other => return Err(ConfigError::InvalidPath(format!("edl {other}"))),
+                    }
+                }
             } else {
                 config.firewall.edl.clear();
             }
         }
         "geoip" => {
             if let Some(name) = path.get(1) {
-                config.firewall.geoip.remove(name);
+                if path.len() == 2 {
+                    config.firewall.geoip.remove(name);
+                } else if let Some(geo) = config.firewall.geoip.get_mut(name) {
+                    match path[2].as_str() {
+                        "country" => {
+                            if let Some(cc) = path.get(3) {
+                                remove_item(&mut geo.country, &cc.to_ascii_uppercase());
+                            } else {
+                                geo.country.clear();
+                            }
+                        }
+                        "asn" => {
+                            if let Some(asn) = path.get(3) {
+                                let norm = format!(
+                                    "AS{}",
+                                    asn.to_ascii_uppercase().strip_prefix("AS").unwrap_or(asn)
+                                );
+                                remove_item(&mut geo.asn, &norm);
+                            } else {
+                                geo.asn.clear();
+                            }
+                        }
+                        "refresh" => geo.refresh_hours = 168,
+                        "description" => geo.description = None,
+                        other => return Err(ConfigError::InvalidPath(format!("geoip {other}"))),
+                    }
+                }
             } else {
                 config.firewall.geoip.clear();
             }
@@ -841,13 +920,46 @@ fn delete_nat(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
         "source" => {
             if need(path, 1, "rule")? == "rule" {
                 let rule_num = parse_u32("rule", need(path, 2, "rule number")?)?;
-                config.nat.source.remove(&rule_num);
+                if path.len() == 3 {
+                    config.nat.source.remove(&rule_num);
+                } else if let Some(rule) = config.nat.source.get_mut(&rule_num) {
+                    match path[3].as_str() {
+                        "description" => rule.description = None,
+                        "outbound-interface" => rule.outbound_interface = None,
+                        "source" => rule.source_address = None,
+                        "translation" => rule.translation_address = None,
+                        other => return Err(ConfigError::InvalidPath(format!("source nat {other}"))),
+                    }
+                }
             }
         }
         "destination" => {
             if need(path, 1, "rule")? == "rule" {
                 let rule_num = parse_u32("rule", need(path, 2, "rule number")?)?;
-                config.nat.destination.remove(&rule_num);
+                if path.len() == 3 {
+                    config.nat.destination.remove(&rule_num);
+                } else if let Some(rule) = config.nat.destination.get_mut(&rule_num) {
+                    match path[3].as_str() {
+                        "description" => rule.description = None,
+                        "inbound-interface" => rule.inbound_interface = None,
+                        "protocol" => rule.protocol = None,
+                        "destination" => rule.destination_port = None,
+                        "translation" => match path.get(4).map(String::as_str) {
+                            Some("address") => rule.translation_address = None,
+                            Some("port") => rule.translation_port = None,
+                            None => {
+                                rule.translation_address = None;
+                                rule.translation_port = None;
+                            }
+                            Some(other) => {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "translation {other}"
+                                )));
+                            }
+                        },
+                        other => return Err(ConfigError::InvalidPath(format!("dest nat {other}"))),
+                    }
+                }
             }
         }
         other => return Err(ConfigError::InvalidPath(format!("nat {other}"))),
@@ -889,7 +1001,16 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
 fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
     if need(path, 0, "routing type")? == "static" && need(path, 1, "route")? == "route" {
         let prefix = need(path, 2, "route prefix")?;
-        config.routing.r#static.remove(prefix);
+        if path.len() == 3 {
+            config.routing.r#static.remove(prefix);
+        } else if let Some(route) = config.routing.r#static.get_mut(prefix) {
+            match path[3].as_str() {
+                "next-hop" => route.next_hop = None,
+                "distance" => route.distance = None,
+                "description" => route.description = None,
+                other => return Err(ConfigError::InvalidPath(format!("route {other}"))),
+            }
+        }
         return Ok(());
     }
     Err(ConfigError::InvalidPath("expected `routing static route <prefix>`".into()))
@@ -1349,7 +1470,22 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 config.service.netwatch.host.clear();
             } else if path[1] == "host" {
                 if let Some(target) = path.get(2) {
-                    config.service.netwatch.host.remove(target);
+                    if path.len() == 3 {
+                        config.service.netwatch.host.remove(target);
+                    } else if let Some(host) = config.service.netwatch.host.get_mut(target) {
+                        match path[3].as_str() {
+                            "mode" => host.mode = crate::schema::NetwatchMode::Icmp,
+                            "port" => host.port = None,
+                            "interval" => host.interval_secs = 10,
+                            "timeout" => host.timeout_secs = 2,
+                            "description" => host.description = None,
+                            other => {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "netwatch host {other}"
+                                )));
+                            }
+                        }
+                    }
                 } else {
                     config.service.netwatch.host.clear();
                 }
@@ -1357,7 +1493,19 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
         }
         "ddns" => {
             if let Some(name) = path.get(1) {
-                config.service.ddns.remove(name);
+                if path.len() == 2 {
+                    config.service.ddns.remove(name);
+                } else if let Some(ddns) = config.service.ddns.get_mut(name) {
+                    match path[2].as_str() {
+                        "hostname" => ddns.hostname = None,
+                        "token" => ddns.token = None,
+                        "zone" => ddns.zone = None,
+                        "url" => ddns.url = None,
+                        "interface" => ddns.interface = None,
+                        "interval" => ddns.interval_secs = 300,
+                        other => return Err(ConfigError::InvalidPath(format!("ddns {other}"))),
+                    }
+                }
             } else {
                 config.service.ddns.clear();
             }
