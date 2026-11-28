@@ -1553,6 +1553,8 @@ pub fn run_repl(
             let mut dummy = String::new();
             let _ = std::io::stdin().read_line(&mut dummy);
         }
+        print!("\x1b[2J\x1b[3J\x1b[H");
+        let _ = std::io::stdout().flush();
     }
 }
 
