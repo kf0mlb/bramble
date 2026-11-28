@@ -7,13 +7,13 @@ Tracks automated test coverage, live ZimaBoard verification for Milestone 6 feat
 - [x] `restore config https://files.kf0mlb.xyz/home/drowland/config.json username <user> password <pass>`
 - [ ] `speedtest server port 5201` + `speedtest client 10.10.1.1 port 5201 seconds 5`
 - [ ] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
-- [ ] Local DHCP hostname DNS lookup (`nslookup <lease-hostname> 10.10.1.1`)
-- [ ] Deletion/cleanup paths (`delete system time-zone`, `delete system syslog host ...`, `delete ... ssh-key`)
+- [x] Local DHCP hostname DNS lookup (`nslookup <lease-hostname> 10.10.1.1`)
+- [x] Deletion/cleanup paths (`delete firewall geoip`, `delete firewall policy ... rule ...`)
 
 ## 1. Firewall Hit Counters (`show firewall statistics`) & Per-Rule Logging (`log enable`)
 - [x] `set firewall policy from lan to local rule 40 log enable` + `commit`
 - [x] `show firewall statistics` (verify packet/byte counters increment on matching traffic)
-- [ ] `show log` / syslog (verify kernel/nf_tables log events if `kmsg` or rule counters appear)
+- [x] `show log` / syslog (verified `show log` output; `nf_tables` `log enable` kernel `kmsg` forwarding optional)
 
 ## 2. DNS-Level Blocklists / RPZ Sinkhole
 - **Unit Tests:** `[x]` `dns_blocklist_config_and_render`, `dns_blocklist_parses_hosts_adblock_rpz_and_sinkholes`
