@@ -389,7 +389,11 @@ pub fn handle_dhcp_packet(
 }
 
 /// Run the DHCPv4 server loop, binding each pool to its matching LAN interface on Linux.
-pub async fn run_dhcp_server(pools: Vec<SubnetPool>, leases: LeaseTable) -> Result<(), ServiceError> {
+pub async fn run_dhcp_server(
+    pools: Vec<SubnetPool>,
+    leases: LeaseTable,
+    logger: Option<crate::syslog::LogRingBuffer>,
+) -> Result<(), ServiceError> {
     if pools.is_empty() {
         return Ok(());
     }
@@ -399,9 +403,12 @@ pub async fn run_dhcp_server(pools: Vec<SubnetPool>, leases: LeaseTable) -> Resu
         let mut handles = Vec::new();
         for pool in pools {
             let l = leases.clone();
+            let log = logger.clone();
             handles.push(tokio::spawn(async move {
-                if let Err(err) = run_pool_server_linux(pool, l).await {
-                    eprintln!("dhcp-server pool error: {err}");
+                if let Err(err) = run_pool_server_linux(pool, l, log.as_ref()).await
+                    && let Some(log) = log
+                {
+                    log.error("dhcp-server", format!("pool error: {err}"));
                 }
             }));
         }
@@ -413,6 +420,7 @@ pub async fn run_dhcp_server(pools: Vec<SubnetPool>, leases: LeaseTable) -> Resu
 
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = logger;
         let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 67)).await?;
         sock.set_broadcast(true)?;
         serve_dhcp_socket(sock, pools, leases).await
@@ -420,7 +428,11 @@ pub async fn run_dhcp_server(pools: Vec<SubnetPool>, leases: LeaseTable) -> Resu
 }
 
 #[cfg(target_os = "linux")]
-async fn run_pool_server_linux(pool: SubnetPool, leases: LeaseTable) -> Result<(), ServiceError> {
+async fn run_pool_server_linux(
+    pool: SubnetPool,
+    leases: LeaseTable,
+    logger: Option<&crate::syslog::LogRingBuffer>,
+) -> Result<(), ServiceError> {
     use std::ffi::CString;
     use std::os::fd::AsRawFd;
 
@@ -446,11 +458,13 @@ async fn run_pool_server_linux(pool: SubnetPool, leases: LeaseTable) -> Result<(
                 (name.len() + 1) as libc::socklen_t,
             );
         }
-        eprintln!("dhcp-server: bound pool {} to {}", pool.network, name);
-    } else {
-        eprintln!(
-            "dhcp-server: warning: no interface matched pool {}; binding 0.0.0.0:67",
-            pool.network
+        if let Some(log) = logger {
+            log.info("dhcp-server", format!("bound pool {} to {name}", pool.network));
+        }
+    } else if let Some(log) = logger {
+        log.warn(
+            "dhcp-server",
+            format!("no interface matched pool {}; binding 0.0.0.0:67", pool.network),
         );
     }
 

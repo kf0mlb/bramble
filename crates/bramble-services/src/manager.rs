@@ -161,9 +161,10 @@ impl ServiceManager {
         let pools = compile_pools(config);
         if !pools.is_empty() {
             let leases = self.leases.clone();
+            let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
-                if let Err(err) = run_dhcp_server(pools, leases).await {
-                    eprintln!("dhcp-server error: {err}");
+                if let Err(err) = run_dhcp_server(pools, leases, Some(logger.clone())).await {
+                    logger.error("dhcp-server", format!("server error: {err}"));
                 }
             }));
         }
