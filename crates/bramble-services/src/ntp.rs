@@ -161,7 +161,7 @@ fn set_system_clock(unix_secs: u64) {
     #[cfg(target_os = "linux")]
     unsafe {
         let ts = libc::timespec {
-            tv_sec: unix_secs as libc::time_t,
+            tv_sec: unix_secs as _,
             tv_nsec: 0,
         };
         let _ = libc::clock_settime(libc::CLOCK_REALTIME, &ts);

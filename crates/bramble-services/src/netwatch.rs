@@ -214,8 +214,8 @@ fn icmp_echo_once(target: &str, dur: Duration) -> bool {
     }
 
     let tv = libc::timeval {
-        tv_sec: dur.as_secs() as libc::time_t,
-        tv_usec: dur.subsec_micros() as libc::suseconds_t,
+        tv_sec: dur.as_secs() as _,
+        tv_usec: dur.subsec_micros() as _,
     };
     unsafe {
         libc::setsockopt(
