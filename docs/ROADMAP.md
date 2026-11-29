@@ -79,7 +79,7 @@
 - [x] REST/WebSocket API for a future Web UI or WinBox-style desktop client
 
 ## Milestone 10 (0.10.0) — New Hardware Platforms
-- [ ] Add `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` cross-compilation CI/checks
+- [x] Add `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` cross-compilation CI/checks
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
 - [ ] RISC-V (`riscv64gc-unknown-linux-gnu` / `musl`) experimental/testing target (e.g., Orange Pi R2S with SpacemiT K1 + dual RTL8125BG 2.5GbE)
 

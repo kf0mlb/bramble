@@ -27,8 +27,14 @@ for cmd in cargo busybox mkfs.vfat mkfs.ext4 mcopy mmd parted grub-mkimage ldd b
 done
 
 echo "[1/5] Building release brambled..."
-cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml" -p brambled
-BIN="$ROOT_DIR/target/release/brambled"
+BRAMBLE_TARGET="${BRAMBLE_TARGET:-host}"
+if [[ "$BRAMBLE_TARGET" == "host" ]]; then
+    cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml" -p brambled
+    BIN="$ROOT_DIR/target/release/brambled"
+else
+    "$ROOT_DIR/scripts/build_musl.sh" "$BRAMBLE_TARGET"
+    BIN="$ROOT_DIR/target/$BRAMBLE_TARGET/release/brambled"
+fi
 
 echo "[2/5] Assembling minimal initramfs rootfs..."
 rm -rf "$WORK_DIR"
@@ -48,10 +54,10 @@ chmod +x "$ROOTFS/sbin/blkid"
 cp "$BIN" "$ROOTFS/usr/bin/brambled"
 chmod +x "$ROOTFS/usr/bin/brambled"
 
-# Copy dynamic shared libraries AND the dynamic linker (ld-linux-x86-64.so.2)
+# Copy dynamic shared libraries AND the dynamic linker (skipped automatically for static musl binaries)
 {
-    ldd "$BIN"
-    ldd "$BLKID_BIN"
+    ldd "$BIN" 2>/dev/null || true
+    ldd "$BLKID_BIN" 2>/dev/null || true
 } | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do
     if [[ -f "$lib" ]]; then
         dest="$ROOTFS$(dirname "$lib")"
@@ -71,6 +77,7 @@ if [[ -d "/lib/modules/$KVER/kernel" ]]; then
         sch_cake sch_htb sch_fq_codel sch_ingress ifb act_mirred cls_matchall cls_u32
         ppp_generic pppox pppoe
         wireguard
+        xfrm_user esp4 xfrm_algo
     )
     for mod in "${REQ_MODS[@]}"; do
         modprobe -S "$KVER" --show-depends "$mod" 2>/dev/null || true

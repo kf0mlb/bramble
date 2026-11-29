@@ -7,7 +7,15 @@ Builds a UEFI-bootable GPT disk image (`target/image/bramble-x86_64.img`) with A
 ```sh
 sudo apt install -y \
   busybox-static cpio gzip dosfstools mtools e2fsprogs parted \
-  grub-efi-amd64-bin qemu-system-x86 ovmf xz-utils zstd firmware-realtek
+  grub-efi-amd64-bin qemu-system-x86 ovmf xz-utils zstd firmware-realtek \
+  musl-tools curl bzip2 make
+```
+
+### Static `musl` Build (Recommended for Portable A/B Images)
+
+```sh
+./scripts/build_musl.sh x86_64-unknown-linux-musl
+BRAMBLE_TARGET=x86_64-unknown-linux-musl ./image/build_image.sh
 ```
 
 ## Build & Test in QEMU

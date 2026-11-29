@@ -1,0 +1,52 @@
+name: Bramble CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  test-workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux netfilter dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmnl-dev libnftnl-dev pkg-config
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+      - name: Check brambled release build (gnu)
+        run: cargo build --release -p brambled
+
+  musl-cross-check:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            cc: musl-gcc
+            pkg: musl-tools
+          - target: aarch64-unknown-linux-musl
+            cc: aarch64-linux-musl-gcc
+            pkg: gcc-aarch64-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install musl / cross tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.pkg }} pkg-config curl bzip2 xz-utils make
+      - name: Build static brambled (${{ matrix.target }})
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          chmod +x scripts/build_musl.sh
+          ./scripts/build_musl.sh ${{ matrix.target }}
+          file target/${{ matrix.target }}/release/brambled
+      - name: Check Rust compilation (${{ matrix.target }})
+        if: matrix.target != 'x86_64-unknown-linux-musl'
+        run: cargo check --target ${{ matrix.target }} -p bramble-config -p bramble-services -p bramble-cli
