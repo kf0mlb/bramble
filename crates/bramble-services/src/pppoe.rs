@@ -305,10 +305,15 @@ async fn run_pppoe_once_linux(
 
     const AF_PPPOX: i32 = 24;
     const PX_PROTO_OE: i32 = 0;
-    const PPPIOCGCHAN: libc::c_ulong = 0x8004_7437;
-    const PPPIOCATTCHAN: libc::c_ulong = 0x4004_7438;
-    const PPPIOCNEWUNIT: libc::c_ulong = 0xC004_743E;
-    const PPPIOCCONNECT: libc::c_ulong = 0x4004_743A;
+    #[cfg(target_env = "musl")]
+    type IoctlReq = libc::c_int;
+    #[cfg(not(target_env = "musl"))]
+    type IoctlReq = libc::c_ulong;
+
+    const PPPIOCGCHAN: IoctlReq = 0x8004_7437u32 as IoctlReq;
+    const PPPIOCATTCHAN: IoctlReq = 0x4004_7438u32 as IoctlReq;
+    const PPPIOCNEWUNIT: IoctlReq = 0xC004_743Eu32 as IoctlReq;
+    const PPPIOCCONNECT: IoctlReq = 0x4004_743Au32 as IoctlReq;
 
     #[repr(C)]
     struct SockaddrPppox {
