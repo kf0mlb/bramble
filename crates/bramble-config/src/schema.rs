@@ -325,6 +325,23 @@ impl Config {
             }
         }
 
+        for (uname, u) in &self.service.snmp.v3.user {
+            if let Some(pw) = &u.auth_password
+                && pw.len() < 8
+            {
+                return Err(ConfigError::Validation(format!(
+                    "service snmp v3 user `{uname}` auth-password must be at least 8 characters"
+                )));
+            }
+            if let Some(pw) = &u.priv_password
+                && pw.len() < 8
+            {
+                return Err(ConfigError::Validation(format!(
+                    "service snmp v3 user `{uname}` priv-password must be at least 8 characters"
+                )));
+            }
+        }
+
         for (peer_addr, peer) in &self.vpn.ipsec.site_to_site.peer {
             if peer.disable {
                 continue;
@@ -1100,6 +1117,8 @@ pub struct ServiceConfig {
     pub netflow: NetflowConfig,
     pub qos: BTreeMap<String, QosInterfaceConfig>,
     pub vrrp: VrrpConfig,
+    pub snmp: SnmpConfig,
+    pub metrics: MetricsConfig,
 }
 
 /// VRRP active/passive high availability configuration.
@@ -1501,6 +1520,105 @@ pub(crate) fn normalize_mac(field: &str, value: &str) -> Result<String, ConfigEr
         std::str::from_utf8(&bytes[8..10]).unwrap(),
         std::str::from_utf8(&bytes[10..12]).unwrap(),
     ))
+}
+
+/// SNMPv2c / SNMPv3 read-only agent configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnmpConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_address: Option<String>,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub community: BTreeMap<String, SnmpCommunityConfig>,
+    pub v3: SnmpV3Config,
+}
+
+impl Default for SnmpConfig {
+    fn default() -> Self {
+        Self {
+            listen_address: None,
+            port: 161,
+            contact: None,
+            location: None,
+            description: None,
+            community: BTreeMap::new(),
+            v3: SnmpV3Config::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnmpCommunityConfig {
+    pub authorization: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+}
+
+impl Default for SnmpCommunityConfig {
+    fn default() -> Self {
+        Self {
+            authorization: "ro".into(),
+            network: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnmpV3Config {
+    pub user: BTreeMap<String, SnmpV3UserConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnmpV3UserConfig {
+    pub auth_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_password: Option<String>,
+    pub priv_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priv_password: Option<String>,
+    pub mode: String,
+}
+
+impl Default for SnmpV3UserConfig {
+    fn default() -> Self {
+        Self {
+            auth_type: "sha256".into(),
+            auth_password: None,
+            priv_type: "aes128".into(),
+            priv_password: None,
+            mode: "ro".into(),
+        }
+    }
+}
+
+/// Prometheus `/metrics` HTTP exporter configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MetricsConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_address: Option<String>,
+    pub port: u16,
+}
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            listen_address: None,
+            port: 9100,
+        }
+    }
 }
 
 /// Top-level VPN configuration.

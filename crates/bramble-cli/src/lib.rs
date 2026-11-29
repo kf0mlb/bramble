@@ -208,6 +208,14 @@ impl ShellState {
                         description: "Show IPsec VPN status and security associations",
                     },
                     PathOption {
+                        name: "snmp".into(),
+                        description: "Show SNMPv2c/v3 agent counters and config",
+                    },
+                    PathOption {
+                        name: "metrics".into(),
+                        description: "Show Prometheus /metrics exporter status",
+                    },
+                    PathOption {
                         name: "system".into(),
                         description: "Show system status, image, or commit history",
                     },
@@ -825,6 +833,40 @@ impl ShellState {
                     }
                     _ => Err("usage: show vpn ipsec [sa|status]".into()),
                 }
+            }
+            Some("snmp") => {
+                let guard = self.store.lock().expect("config store lock");
+                let snmp = &guard.running().service.snmp;
+                if snmp.community.is_empty() && snmp.v3.user.is_empty() {
+                    return Ok("SNMP agent is not configured.\n".into());
+                }
+                let mut out = format!(
+                    "SNMPv2c/v3 Read-Only Agent (port {}):\n  Communities: {}\n  USM v3 users: {}\n",
+                    snmp.port,
+                    snmp.community.keys().cloned().collect::<Vec<_>>().join(", "),
+                    snmp.v3.user.keys().cloned().collect::<Vec<_>>().join(", "),
+                );
+                if let Some(svc) = self.services.as_deref() {
+                    use std::sync::atomic::Ordering;
+                    let s = svc.snmp_status();
+                    out.push_str(&format!(
+                        "  Requests served: {} (v2c: {}, v3: {}, auth failures: {})\n",
+                        s.requests_served.load(Ordering::Relaxed),
+                        s.v2c_requests.load(Ordering::Relaxed),
+                        s.v3_requests.load(Ordering::Relaxed),
+                        s.auth_failures.load(Ordering::Relaxed),
+                    ));
+                }
+                Ok(out)
+            }
+            Some("metrics") => {
+                let guard = self.store.lock().expect("config store lock");
+                let m = &guard.running().service.metrics;
+                if !m.enable {
+                    return Ok("Prometheus /metrics exporter is disabled.\n".into());
+                }
+                let bind = m.listen_address.as_deref().unwrap_or("0.0.0.0");
+                Ok(format!("Prometheus /metrics exporter: http://{bind}:{}/metrics\n", m.port))
             }
             Some("bandwidth") => {
                 let section = match args.get(1).map(String::as_str) {
@@ -1469,6 +1511,8 @@ impl Completer for BrambleHelper {
                 "qos",
                 "wireguard",
                 "vpn",
+                "snmp",
+                "metrics",
                 "bandwidth",
                 "wan-failover",
                 "vrrp",
@@ -2389,7 +2433,7 @@ fn exec_generate_operational(args: &[String]) -> Result<String, String> {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {

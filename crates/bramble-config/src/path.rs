@@ -2089,6 +2089,145 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 other => return Err(ConfigError::InvalidPath(format!("vrrp {other}"))),
             }
         }
+        "snmp" => match need(path, 1, "snmp property")? {
+            "listen-address" => {
+                let ip = need(path, 2, "listen-address")?;
+                ip.parse::<std::net::IpAddr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "listen-address".into(),
+                    value: ip.into(),
+                    reason: "expected IP address".into(),
+                })?;
+                config.service.snmp.listen_address = Some(ip.to_owned());
+            }
+            "port" => {
+                let s = need(path, 2, "port")?;
+                config.service.snmp.port = s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                    field: "port".into(),
+                    value: s.into(),
+                    reason: "expected UDP port 1-65535".into(),
+                })?;
+            }
+            "contact" => config.service.snmp.contact = Some(need(path, 2, "contact")?.to_owned()),
+            "location" => config.service.snmp.location = Some(need(path, 2, "location")?.to_owned()),
+            "description" => {
+                config.service.snmp.description = Some(need(path, 2, "description")?.to_owned());
+            }
+            "community" => {
+                let cname = need(path, 2, "community name")?.to_owned();
+                let entry = config.service.snmp.community.entry(cname).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "community field")? {
+                        "authorization" => {
+                            let val = need(path, 4, "authorization")?;
+                            if val != "ro" {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "authorization".into(),
+                                    value: val.into(),
+                                    reason: "SNMP agent is read-only (`ro`)".into(),
+                                });
+                            }
+                            entry.authorization = val.to_owned();
+                        }
+                        "network" => {
+                            let cidr = need(path, 4, "network")?;
+                            validate_cidr("snmp community network", cidr)?;
+                            entry.network = Some(cidr.to_owned());
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("snmp community {other}")));
+                        }
+                    }
+                }
+            }
+            "v3" => {
+                if need(path, 2, "v3 section")? != "user" {
+                    return Err(ConfigError::InvalidPath(format!("snmp v3 {}", path[2])));
+                }
+                let uname = need(path, 3, "v3 username")?.to_owned();
+                let user = config.service.snmp.v3.user.entry(uname).or_default();
+                if path.len() > 4 {
+                    match need(path, 4, "v3 user field")? {
+                        "auth" => match need(path, 5, "auth field")? {
+                            "type" => {
+                                let t = need(path, 6, "auth type")?;
+                                if !matches!(t, "sha256" | "sha1") {
+                                    return Err(ConfigError::InvalidValue {
+                                        field: "auth type".into(),
+                                        value: t.into(),
+                                        reason: "expected `sha256` or `sha1`".into(),
+                                    });
+                                }
+                                user.auth_type = t.to_owned();
+                            }
+                            "plaintext-key" | "password" => {
+                                user.auth_password =
+                                    Some(need(path, 6, "auth password")?.to_owned());
+                            }
+                            other => {
+                                return Err(ConfigError::InvalidPath(format!("snmp v3 auth {other}")));
+                            }
+                        },
+                        "privacy" => match need(path, 5, "privacy field")? {
+                            "type" => {
+                                let t = need(path, 6, "privacy type")?;
+                                if !matches!(t, "aes128" | "none") {
+                                    return Err(ConfigError::InvalidValue {
+                                        field: "privacy type".into(),
+                                        value: t.into(),
+                                        reason: "expected `aes128` or `none`".into(),
+                                    });
+                                }
+                                user.priv_type = t.to_owned();
+                            }
+                            "plaintext-key" | "password" => {
+                                user.priv_password =
+                                    Some(need(path, 6, "privacy password")?.to_owned());
+                            }
+                            other => {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "snmp v3 privacy {other}"
+                                )));
+                            }
+                        },
+                        "mode" => {
+                            let m = need(path, 5, "mode")?;
+                            if m != "ro" {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "mode".into(),
+                                    value: m.into(),
+                                    reason: "SNMP agent is read-only (`ro`)".into(),
+                                });
+                            }
+                            user.mode = m.to_owned();
+                        }
+                        other => return Err(ConfigError::InvalidPath(format!("snmp v3 user {other}"))),
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("snmp {other}"))),
+        },
+        "metrics" => match need(path, 1, "metrics property")? {
+            "enable" => config.service.metrics.enable = parse_bool_flag(path, 2, "metrics enable")?,
+            "listen-address" => {
+                let ip = need(path, 2, "listen-address")?;
+                ip.parse::<std::net::IpAddr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "listen-address".into(),
+                    value: ip.into(),
+                    reason: "expected IP address".into(),
+                })?;
+                config.service.metrics.listen_address = Some(ip.to_owned());
+            }
+            "port" => {
+                let s = need(path, 2, "port")?;
+                config.service.metrics.port =
+                    s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                        field: "port".into(),
+                        value: s.into(),
+                        reason: "expected TCP port 1-65535".into(),
+                    })?;
+            }
+            other => return Err(ConfigError::InvalidPath(format!("metrics {other}"))),
+        },
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -2346,6 +2485,62 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     }
                 } else {
                     config.service.vrrp.group.clear();
+                }
+            }
+        }
+        "snmp" => {
+            if path.len() == 1 {
+                config.service.snmp = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "listen-address" => config.service.snmp.listen_address = None,
+                    "port" => config.service.snmp.port = 161,
+                    "contact" => config.service.snmp.contact = None,
+                    "location" => config.service.snmp.location = None,
+                    "description" => config.service.snmp.description = None,
+                    "community" => {
+                        if let Some(cname) = path.get(2) {
+                            if path.len() == 3 {
+                                config.service.snmp.community.remove(cname);
+                            } else if let Some(c) = config.service.snmp.community.get_mut(cname) {
+                                match path[3].as_str() {
+                                    "network" => c.network = None,
+                                    "authorization" => c.authorization = "ro".into(),
+                                    other => {
+                                        return Err(ConfigError::InvalidPath(format!(
+                                            "snmp community {other}"
+                                        )));
+                                    }
+                                }
+                            }
+                        } else {
+                            config.service.snmp.community.clear();
+                        }
+                    }
+                    "v3" => {
+                        if path.get(2).map(String::as_str) == Some("user") {
+                            if let Some(uname) = path.get(3) {
+                                config.service.snmp.v3.user.remove(uname);
+                            } else {
+                                config.service.snmp.v3.user.clear();
+                            }
+                        } else {
+                            config.service.snmp.v3 = Default::default();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("snmp {other}"))),
+                }
+            }
+        }
+        "metrics" => {
+            if path.len() == 1 {
+                config.service.metrics = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.service.metrics.enable = false,
+                    "listen-address" => config.service.metrics.listen_address = None,
+                    "port" => config.service.metrics.port = 9100,
+                    other => return Err(ConfigError::InvalidPath(format!("metrics {other}"))),
                 }
             }
         }
@@ -3376,6 +3571,55 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("netflow", "NetFlow v5 / IPFIX flow exporter"),
             PathOption::new("qos", "SQM / CAKE & HTB traffic shaping per interface"),
             PathOption::new("vrrp", "VRRP active/passive high availability"),
+            PathOption::new("snmp", "SNMPv2c/v3 read-only monitoring agent"),
+            PathOption::new("metrics", "Prometheus /metrics HTTP exporter"),
+        ],
+        ["service", "snmp"] => vec![
+            PathOption::new("community", "SNMPv2c community string"),
+            PathOption::new("v3", "SNMPv3 USM user credentials"),
+            PathOption::new("listen-address", "Local IP to bind UDP/161"),
+            PathOption::new("port", "UDP listen port (default 161)"),
+            PathOption::new("contact", "sysContact.0 value"),
+            PathOption::new("location", "sysLocation.0 value"),
+            PathOption::new("description", "sysDescr.0 override"),
+        ],
+        ["service", "snmp", "community"] => config
+            .service
+            .snmp
+            .community
+            .keys()
+            .map(|k| PathOption::new(k, "Configured SNMPv2c community"))
+            .collect(),
+        ["service", "snmp", "community", _] => vec![
+            PathOption::new("authorization", "Access mode (ro)"),
+            PathOption::new("network", "Allowed client CIDR subnet"),
+        ],
+        ["service", "snmp", "v3"] => vec![PathOption::new("user", "SNMPv3 USM user")],
+        ["service", "snmp", "v3", "user"] => config
+            .service
+            .snmp
+            .v3
+            .user
+            .keys()
+            .map(|k| PathOption::new(k, "Configured SNMPv3 user"))
+            .collect(),
+        ["service", "snmp", "v3", "user", _] => vec![
+            PathOption::new("auth", "Authentication algorithm and key"),
+            PathOption::new("privacy", "Encryption algorithm and key"),
+            PathOption::new("mode", "Access mode (ro)"),
+        ],
+        ["service", "snmp", "v3", "user", _, "auth"] => vec![
+            PathOption::new("type", "sha256 | sha1"),
+            PathOption::new("plaintext-key", "Auth passphrase (min 8 chars)"),
+        ],
+        ["service", "snmp", "v3", "user", _, "privacy"] => vec![
+            PathOption::new("type", "aes128 | none"),
+            PathOption::new("plaintext-key", "Privacy passphrase (min 8 chars)"),
+        ],
+        ["service", "metrics"] => vec![
+            PathOption::new("enable", "Enable Prometheus /metrics HTTP server"),
+            PathOption::new("listen-address", "Local IP to bind (default 0.0.0.0)"),
+            PathOption::new("port", "TCP listen port (default 9100)"),
         ],
         ["service", "vrrp"] => vec![PathOption::new("group", "VRRP virtual router group")],
         ["service", "vrrp", "group"] => config

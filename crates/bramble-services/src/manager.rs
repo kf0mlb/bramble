@@ -15,10 +15,12 @@ use crate::edl::{EdlStatus, GeoIpStatus, run_edl_and_geoip_refresher};
 use crate::failover::{WanFailoverStatus, run_wan_failover};
 use crate::ipsec::{IpsecStatus, run_ipsec_daemon};
 use crate::lease::LeaseTable;
+use crate::metrics::{MetricsDeps, run_metrics_server};
 use crate::netflow::{NetflowStatus, run_netflow_exporter};
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
 use crate::pppoe::{collect_pppoe_sessions, run_pppoe_session};
+use crate::snmp::{SnmpStatus, run_snmp_agent};
 use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
 use crate::vrrp::{VrrpStatus, run_vrrp_group};
 use crate::wireguard::{reconcile_wireguard, validate_wireguard};
@@ -37,6 +39,8 @@ pub struct ServiceManager {
     wan_failover_status: WanFailoverStatus,
     vrrp_status: VrrpStatus,
     ipsec_status: IpsecStatus,
+    snmp_status: SnmpStatus,
+    started_at: std::time::Instant,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -60,6 +64,8 @@ impl ServiceManager {
             wan_failover_status: WanFailoverStatus::new(),
             vrrp_status: VrrpStatus::new(),
             ipsec_status: IpsecStatus::new(),
+            snmp_status: SnmpStatus::new(),
+            started_at: std::time::Instant::now(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -115,6 +121,10 @@ impl ServiceManager {
 
     pub fn ipsec_status(&self) -> &IpsecStatus {
         &self.ipsec_status
+    }
+
+    pub fn snmp_status(&self) -> &SnmpStatus {
+        &self.snmp_status
     }
 
     /// Stop previous service tasks and start tasks for the newly committed `config`.
@@ -389,6 +399,33 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_ipsec_daemon(ipsec_cfg, status, logger).await;
+            }));
+        }
+
+        // 13. SNMPv2c / SNMPv3 read-only agent
+        if !config.service.snmp.community.is_empty() || !config.service.snmp.v3.user.is_empty() {
+            let snmp_cfg = config.clone();
+            let status = self.snmp_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_snmp_agent(snmp_cfg, status, logger).await;
+            }));
+        }
+
+        // 14. Prometheus /metrics HTTP exporter
+        if config.service.metrics.enable {
+            let metrics_cfg = config.clone();
+            let deps = MetricsDeps {
+                hostname: config.system.host_name.clone(),
+                started_at: self.started_at,
+                leases: self.leases.clone(),
+                dns_blocklist: self.dns_blocklist.clone(),
+                ipsec_status: self.ipsec_status.clone(),
+                snmp_status: self.snmp_status.clone(),
+            };
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_metrics_server(metrics_cfg, deps, logger).await;
             }));
         }
 

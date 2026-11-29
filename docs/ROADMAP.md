@@ -76,7 +76,7 @@
 - [x] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
 - [ ] Dynamic routing (OSPF / BGP), ECMP / weighted multipath WAN load balancing, and IPv6 RA / DHCPv6-PD
 - [ ] mDNS / SSDP reflector across VLANs/zones
-- [ ] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint
+- [x] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint
 
 ## Milestone 9 (0.9.0) — API & Management UI
 - [ ] REST/WebSocket API for a future Web UI or WinBox-style desktop client

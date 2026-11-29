@@ -614,6 +614,9 @@ pub fn render_curly(config: &Config) -> String {
         || !config.service.netflow.collectors.is_empty()
         || !config.service.qos.is_empty()
         || !config.service.vrrp.group.is_empty()
+        || !config.service.snmp.community.is_empty()
+        || !config.service.snmp.v3.user.is_empty()
+        || config.service.metrics.enable
     {
         writeln!(out, "service {{").ok();
         let d = &config.service.dhcp_server;
@@ -823,6 +826,71 @@ pub fn render_curly(config: &Config) -> String {
                     writeln!(out, "            disable").ok();
                 }
                 writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let snmp = &config.service.snmp;
+        if !snmp.community.is_empty() || !snmp.v3.user.is_empty() {
+            writeln!(out, "    snmp {{").ok();
+            if let Some(la) = &snmp.listen_address {
+                writeln!(out, "        listen-address {}", quote(la)).ok();
+            }
+            if snmp.port != 161 {
+                writeln!(out, "        port {}", snmp.port).ok();
+            }
+            if let Some(c) = &snmp.contact {
+                writeln!(out, "        contact {}", quote(c)).ok();
+            }
+            if let Some(l) = &snmp.location {
+                writeln!(out, "        location {}", quote(l)).ok();
+            }
+            if let Some(d) = &snmp.description {
+                writeln!(out, "        description {}", quote(d)).ok();
+            }
+            for (cname, c) in &snmp.community {
+                writeln!(out, "        community {cname} {{").ok();
+                writeln!(out, "            authorization {}", c.authorization).ok();
+                if let Some(net) = &c.network {
+                    writeln!(out, "            network {}", quote(net)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            if !snmp.v3.user.is_empty() {
+                writeln!(out, "        v3 {{").ok();
+                for (uname, u) in &snmp.v3.user {
+                    writeln!(out, "            user {uname} {{").ok();
+                    writeln!(out, "                auth {{").ok();
+                    writeln!(out, "                    type {}", u.auth_type).ok();
+                    if u.auth_password.is_some() {
+                        writeln!(out, "                    plaintext-key \"********\"").ok();
+                    }
+                    writeln!(out, "                }}").ok();
+                    if u.priv_type != "none" || u.priv_password.is_some() {
+                        writeln!(out, "                privacy {{").ok();
+                        writeln!(out, "                    type {}", u.priv_type).ok();
+                        if u.priv_password.is_some() {
+                            writeln!(out, "                    plaintext-key \"********\"").ok();
+                        }
+                        writeln!(out, "                }}").ok();
+                    }
+                    writeln!(out, "                mode {}", u.mode).ok();
+                    writeln!(out, "            }}").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let m = &config.service.metrics;
+        if m.enable || m.listen_address.is_some() || m.port != 9100 {
+            writeln!(out, "    metrics {{").ok();
+            if m.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            if let Some(la) = &m.listen_address {
+                writeln!(out, "        listen-address {}", quote(la)).ok();
+            }
+            if m.port != 9100 {
+                writeln!(out, "        port {}", m.port).ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -1634,6 +1702,81 @@ pub fn render_commands(config: &Config) -> String {
         if grp.disable {
             writeln!(out, "set service vrrp group {gname} disable").ok();
         }
+    }
+
+    let snmp = &config.service.snmp;
+    if let Some(la) = &snmp.listen_address {
+        writeln!(out, "set service snmp listen-address {}", quote(la)).ok();
+    }
+    if snmp.port != 161 {
+        writeln!(out, "set service snmp port {}", snmp.port).ok();
+    }
+    if let Some(c) = &snmp.contact {
+        writeln!(out, "set service snmp contact {}", quote(c)).ok();
+    }
+    if let Some(l) = &snmp.location {
+        writeln!(out, "set service snmp location {}", quote(l)).ok();
+    }
+    if let Some(d) = &snmp.description {
+        writeln!(out, "set service snmp description {}", quote(d)).ok();
+    }
+    for (cname, c) in &snmp.community {
+        writeln!(
+            out,
+            "set service snmp community {cname} authorization {}",
+            c.authorization
+        )
+        .ok();
+        if let Some(net) = &c.network {
+            writeln!(
+                out,
+                "set service snmp community {cname} network {}",
+                quote(net)
+            )
+            .ok();
+        }
+    }
+    for (uname, u) in &snmp.v3.user {
+        writeln!(
+            out,
+            "set service snmp v3 user {uname} auth type {}",
+            u.auth_type
+        )
+        .ok();
+        if let Some(pw) = &u.auth_password {
+            writeln!(
+                out,
+                "set service snmp v3 user {uname} auth plaintext-key {}",
+                quote(pw)
+            )
+            .ok();
+        }
+        writeln!(
+            out,
+            "set service snmp v3 user {uname} privacy type {}",
+            u.priv_type
+        )
+        .ok();
+        if let Some(pw) = &u.priv_password {
+            writeln!(
+                out,
+                "set service snmp v3 user {uname} privacy plaintext-key {}",
+                quote(pw)
+            )
+            .ok();
+        }
+        writeln!(out, "set service snmp v3 user {uname} mode {}", u.mode).ok();
+    }
+
+    let m = &config.service.metrics;
+    if m.enable {
+        writeln!(out, "set service metrics enable true").ok();
+    }
+    if let Some(la) = &m.listen_address {
+        writeln!(out, "set service metrics listen-address {}", quote(la)).ok();
+    }
+    if m.port != 9100 {
+        writeln!(out, "set service metrics port {}", m.port).ok();
     }
 
     for (gname, grp) in &config.vpn.ipsec.ike_group {

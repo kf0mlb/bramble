@@ -775,4 +775,33 @@ mod tests {
         store.set(&tok("vpn ipsec site-to-site peer 198.51.100.2 ike-group MISSING")).unwrap();
         assert!(store.commit().is_err());
     }
+
+    #[test]
+    fn snmp_and_metrics_config_render_and_validation() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("service snmp community public authorization ro")).unwrap();
+        store.set(&tok("service snmp community public network 10.10.1.0/24")).unwrap();
+        store.set(&tok("service snmp contact noc@example.com")).unwrap();
+        store.set(&tok("service snmp v3 user monitor auth type sha256")).unwrap();
+        store.set(&tok("service snmp v3 user monitor auth plaintext-key myauthsecret")).unwrap();
+        store.set(&tok("service snmp v3 user monitor privacy type aes128")).unwrap();
+        store.set(&tok("service snmp v3 user monitor privacy plaintext-key myprivsecret")).unwrap();
+        store.set(&tok("service metrics enable true")).unwrap();
+        store.set(&tok("service metrics port 9101")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service snmp community public authorization ro"));
+        assert!(cmds.contains("set service snmp community public network 10.10.1.0/24"));
+        assert!(cmds.contains("set service snmp v3 user monitor auth type sha256"));
+        assert!(cmds.contains("set service metrics enable true"));
+        assert!(cmds.contains("set service metrics port 9101"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("plaintext-key \"********\""));
+
+        // Short SNMPv3 auth password must fail validation.
+        store.set(&tok("service snmp v3 user monitor auth plaintext-key short")).unwrap();
+        assert!(store.commit().is_err());
+    }
 }
