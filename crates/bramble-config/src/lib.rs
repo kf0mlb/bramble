@@ -654,4 +654,31 @@ mod tests {
         store.set(&tok("routing policy rule 20 source 10.10.3.0/24")).unwrap();
         assert!(store.commit().is_err());
     }
+
+    #[test]
+    fn vrrp_config_render_and_validation() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("service vrrp group lan1 interface eth1")).unwrap();
+        store.set(&tok("service vrrp group lan1 vrid 51")).unwrap();
+        store.set(&tok("service vrrp group lan1 priority 150")).unwrap();
+        store.set(&tok("service vrrp group lan1 advertise-interval 1")).unwrap();
+        store.set(&tok("service vrrp group lan1 virtual-address 10.10.1.1/24")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service vrrp group lan1 interface eth1"));
+        assert!(cmds.contains("set service vrrp group lan1 vrid 51"));
+        assert!(cmds.contains("set service vrrp group lan1 priority 150"));
+        assert!(cmds.contains("set service vrrp group lan1 virtual-address 10.10.1.1/24"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("vrrp {"));
+        assert!(curly.contains("group lan1 {"));
+
+        // Duplicate (interface, vrid) must fail validation.
+        store.set(&tok("service vrrp group lan2 interface eth1")).unwrap();
+        store.set(&tok("service vrrp group lan2 vrid 51")).unwrap();
+        store.set(&tok("service vrrp group lan2 virtual-address 10.10.1.2/24")).unwrap();
+        assert!(store.commit().is_err());
+    }
 }

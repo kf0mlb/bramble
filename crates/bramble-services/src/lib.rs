@@ -14,6 +14,7 @@ pub mod ntp;
 pub mod pppoe;
 pub mod syslog;
 pub mod upgrade;
+pub mod vrrp;
 pub mod wireguard;
 
 use bramble_config::Config;

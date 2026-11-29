@@ -601,6 +601,7 @@ pub fn render_curly(config: &Config) -> String {
         || !config.service.ddns.is_empty()
         || !config.service.netflow.collectors.is_empty()
         || !config.service.qos.is_empty()
+        || !config.service.vrrp.group.is_empty()
     {
         writeln!(out, "service {{").ok();
         if !config.service.dhcp_server.network.is_empty() {
@@ -767,6 +768,34 @@ pub fn render_curly(config: &Config) -> String {
                         writeln!(out, "                ceil-upload {cul}").ok();
                     }
                     writeln!(out, "            }}").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        if !config.service.vrrp.group.is_empty() {
+            writeln!(out, "    vrrp {{").ok();
+            for (gname, grp) in &config.service.vrrp.group {
+                writeln!(out, "        group {gname} {{").ok();
+                if let Some(desc) = &grp.description {
+                    writeln!(out, "            description {}", quote(desc)).ok();
+                }
+                if let Some(iface) = &grp.interface {
+                    writeln!(out, "            interface {}", quote(iface)).ok();
+                }
+                if let Some(vrid) = grp.vrid {
+                    writeln!(out, "            vrid {vrid}").ok();
+                }
+                writeln!(out, "            priority {}", grp.priority).ok();
+                writeln!(out, "            advertise-interval {}", grp.advertise_interval).ok();
+                if !grp.preempt {
+                    writeln!(out, "            preempt false").ok();
+                }
+                for addr in &grp.virtual_address {
+                    writeln!(out, "            virtual-address {}", quote(addr)).ok();
+                }
+                if grp.disable {
+                    writeln!(out, "            disable").ok();
                 }
                 writeln!(out, "        }}").ok();
             }
@@ -1389,6 +1418,38 @@ pub fn render_commands(config: &Config) -> String {
                 )
                 .ok();
             }
+        }
+    }
+    for (gname, grp) in &config.service.vrrp.group {
+        if let Some(desc) = &grp.description {
+            writeln!(out, "set service vrrp group {gname} description {}", quote(desc)).ok();
+        }
+        if let Some(iface) = &grp.interface {
+            writeln!(out, "set service vrrp group {gname} interface {}", quote(iface)).ok();
+        }
+        if let Some(vrid) = grp.vrid {
+            writeln!(out, "set service vrrp group {gname} vrid {vrid}").ok();
+        }
+        writeln!(out, "set service vrrp group {gname} priority {}", grp.priority).ok();
+        writeln!(
+            out,
+            "set service vrrp group {gname} advertise-interval {}",
+            grp.advertise_interval
+        )
+        .ok();
+        if !grp.preempt {
+            writeln!(out, "set service vrrp group {gname} preempt false").ok();
+        }
+        for addr in &grp.virtual_address {
+            writeln!(
+                out,
+                "set service vrrp group {gname} virtual-address {}",
+                quote(addr)
+            )
+            .ok();
+        }
+        if grp.disable {
+            writeln!(out, "set service vrrp group {gname} disable").ok();
         }
     }
 

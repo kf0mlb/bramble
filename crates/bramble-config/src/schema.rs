@@ -270,6 +270,39 @@ impl Config {
             }
         }
 
+        let mut vrrp_pairs: HashMap<(&str, u8), &str> = HashMap::new();
+        for (gname, grp) in &self.service.vrrp.group {
+            if grp.disable {
+                continue;
+            }
+            let iface = grp.interface.as_deref().ok_or_else(|| {
+                ConfigError::Validation(format!("service vrrp group `{gname}` requires `interface`"))
+            })?;
+            let vrid = grp.vrid.ok_or_else(|| {
+                ConfigError::Validation(format!("service vrrp group `{gname}` requires `vrid`"))
+            })?;
+            if vrid == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "service vrrp group `{gname}` vrid must be 1-255"
+                )));
+            }
+            if grp.priority == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "service vrrp group `{gname}` priority must be 1-255"
+                )));
+            }
+            if grp.virtual_address.is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "service vrrp group `{gname}` requires at least one `virtual-address`"
+                )));
+            }
+            if let Some(prev) = vrrp_pairs.insert((iface, vrid), gname.as_str()) {
+                return Err(ConfigError::Validation(format!(
+                    "vrid {vrid} on `{iface}` is used by both `{prev}` and `{gname}`"
+                )));
+            }
+        }
+
         Ok(())
     }
 
@@ -1004,6 +1037,46 @@ pub struct ServiceConfig {
     pub ddns: BTreeMap<String, DdnsConfig>,
     pub netflow: NetflowConfig,
     pub qos: BTreeMap<String, QosInterfaceConfig>,
+    pub vrrp: VrrpConfig,
+}
+
+/// VRRP active/passive high availability configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VrrpConfig {
+    pub group: BTreeMap<String, VrrpGroupConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VrrpGroupConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vrid: Option<u8>,
+    pub priority: u8,
+    pub advertise_interval: u8,
+    pub preempt: bool,
+    pub virtual_address: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+}
+
+impl Default for VrrpGroupConfig {
+    fn default() -> Self {
+        Self {
+            description: None,
+            interface: None,
+            vrid: None,
+            priority: 100,
+            advertise_interval: 1,
+            preempt: true,
+            virtual_address: Vec::new(),
+            disable: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

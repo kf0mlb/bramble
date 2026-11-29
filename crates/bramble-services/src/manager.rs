@@ -19,6 +19,7 @@ use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
 use crate::pppoe::{collect_pppoe_sessions, run_pppoe_session};
 use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
+use crate::vrrp::{VrrpStatus, run_vrrp_group};
 use crate::wireguard::{reconcile_wireguard, validate_wireguard};
 
 /// Owns the background `tokio` runtime, live [`LeaseTable`], [`NtpStatus`], [`LogRingBuffer`], and active service tasks.
@@ -33,6 +34,7 @@ pub struct ServiceManager {
     ddns_status: DdnsStatus,
     netflow_status: NetflowStatus,
     wan_failover_status: WanFailoverStatus,
+    vrrp_status: VrrpStatus,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -54,6 +56,7 @@ impl ServiceManager {
             ddns_status: DdnsStatus::new(),
             netflow_status: NetflowStatus::new(),
             wan_failover_status: WanFailoverStatus::new(),
+            vrrp_status: VrrpStatus::new(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -81,6 +84,10 @@ impl ServiceManager {
 
     pub fn wan_failover_status(&self) -> &WanFailoverStatus {
         &self.wan_failover_status
+    }
+
+    pub fn vrrp_status(&self) -> &VrrpStatus {
+        &self.vrrp_status
     }
 
     pub fn geoip_status(&self) -> &GeoIpStatus {
@@ -321,6 +328,21 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_wan_failover(wf_cfg, status, logger).await;
+            }));
+        }
+
+        // 11. VRRP active/passive high availability groups
+        self.vrrp_status.configure(&config.service.vrrp.group);
+        for (gname, grp) in &config.service.vrrp.group {
+            if grp.disable {
+                continue;
+            }
+            let name = gname.clone();
+            let cfg = grp.clone();
+            let status = self.vrrp_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_vrrp_group(name, cfg, status, logger).await;
             }));
         }
 

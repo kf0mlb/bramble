@@ -1976,6 +1976,73 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 other => return Err(ConfigError::InvalidPath(format!("qos {other}"))),
             }
         }
+        "vrrp" => {
+            if need(path, 1, "group")? != "group" {
+                return Err(ConfigError::InvalidPath("expected `service vrrp group <name>`".into()));
+            }
+            let gname = need(path, 2, "vrrp group name")?.to_owned();
+            let grp = config.service.vrrp.group.entry(gname).or_default();
+            match need(path, 3, "vrrp property")? {
+                "description" => grp.description = Some(need(path, 4, "description")?.to_owned()),
+                "interface" => grp.interface = Some(need(path, 4, "interface name")?.to_owned()),
+                "vrid" => {
+                    let val = need(path, 4, "vrid (1-255)")?;
+                    let v: u8 = val.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "service vrrp vrid".into(),
+                        value: val.into(),
+                        reason: "expected integer 1-255".into(),
+                    })?;
+                    if v == 0 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "service vrrp vrid".into(),
+                            value: val.into(),
+                            reason: "vrid must be 1-255".into(),
+                        });
+                    }
+                    grp.vrid = Some(v);
+                }
+                "priority" => {
+                    let val = need(path, 4, "priority (1-255)")?;
+                    let p: u8 = val.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "service vrrp priority".into(),
+                        value: val.into(),
+                        reason: "expected integer 1-255".into(),
+                    })?;
+                    if p == 0 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "service vrrp priority".into(),
+                            value: val.into(),
+                            reason: "priority must be 1-255".into(),
+                        });
+                    }
+                    grp.priority = p;
+                }
+                "advertise-interval" => {
+                    let val = need(path, 4, "seconds (1-255)")?;
+                    let iv: u8 = val.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "service vrrp advertise-interval".into(),
+                        value: val.into(),
+                        reason: "expected integer 1-255".into(),
+                    })?;
+                    if iv == 0 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "service vrrp advertise-interval".into(),
+                            value: val.into(),
+                            reason: "advertise-interval must be >= 1".into(),
+                        });
+                    }
+                    grp.advertise_interval = iv;
+                }
+                "preempt" => grp.preempt = parse_bool_flag(path, 4, "service vrrp preempt")?,
+                "virtual-address" => {
+                    let cidr = need(path, 4, "virtual-address CIDR")?;
+                    validate_cidr("vrrp virtual-address", cidr)?;
+                    push_unique(&mut grp.virtual_address, cidr);
+                }
+                "disable" => grp.disable = parse_bool_flag(path, 4, "service vrrp disable")?,
+                other => return Err(ConfigError::InvalidPath(format!("vrrp {other}"))),
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -2197,6 +2264,37 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     }
                 } else {
                     config.service.qos.clear();
+                }
+            }
+        }
+        "vrrp" => {
+            if path.len() == 1 {
+                config.service.vrrp.group.clear();
+            } else if path[1] == "group" {
+                if let Some(gname) = path.get(2) {
+                    if path.len() == 3 {
+                        config.service.vrrp.group.remove(gname);
+                    } else if let Some(grp) = config.service.vrrp.group.get_mut(gname) {
+                        match path[3].as_str() {
+                            "description" => grp.description = None,
+                            "interface" => grp.interface = None,
+                            "vrid" => grp.vrid = None,
+                            "priority" => grp.priority = 100,
+                            "advertise-interval" => grp.advertise_interval = 1,
+                            "preempt" => grp.preempt = true,
+                            "virtual-address" => {
+                                if let Some(addr) = path.get(4) {
+                                    remove_item(&mut grp.virtual_address, addr);
+                                } else {
+                                    grp.virtual_address.clear();
+                                }
+                            }
+                            "disable" => grp.disable = false,
+                            other => return Err(ConfigError::InvalidPath(format!("vrrp {other}"))),
+                        }
+                    }
+                } else {
+                    config.service.vrrp.group.clear();
                 }
             }
         }
@@ -2797,7 +2895,26 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("netwatch", "Link availability watchdog (ICMP/TCP)"),
             PathOption::new("ddns", "Dynamic DNS client (Cloudflare, DuckDNS, HTTPS)"),
             PathOption::new("netflow", "NetFlow v5 / IPFIX flow exporter"),
-            PathOption::new("qos", "SQM / CAKE traffic shaping per interface"),
+            PathOption::new("qos", "SQM / CAKE & HTB traffic shaping per interface"),
+            PathOption::new("vrrp", "VRRP active/passive high availability"),
+        ],
+        ["service", "vrrp"] => vec![PathOption::new("group", "VRRP virtual router group")],
+        ["service", "vrrp", "group"] => config
+            .service
+            .vrrp
+            .group
+            .keys()
+            .map(|k| PathOption::new(k, "Configured VRRP group"))
+            .collect(),
+        ["service", "vrrp", "group", _] => vec![
+            PathOption::new("description", "Group description"),
+            PathOption::new("interface", "Interface to run VRRP on (e.g. eth1, br0)"),
+            PathOption::new("vrid", "Virtual Router ID (1-255)"),
+            PathOption::new("priority", "Router priority (1-255, default 100)"),
+            PathOption::new("advertise-interval", "Advertisement interval in seconds (default 1)"),
+            PathOption::new("preempt", "Allow higher-priority router to preempt (true | false)"),
+            PathOption::new("virtual-address", "Virtual IP CIDR (e.g. 10.10.1.1/24)"),
+            PathOption::new("disable", "Disable this VRRP group"),
         ],
         ["service", "qos"] => vec![PathOption::new("interface", "Interface to shape")],
         ["service", "qos", "interface"] => config

@@ -69,7 +69,7 @@
 - [x] Port forwarding (DNAT) & Hairpin NAT
 - [x] Per-interface / per-host bandwidth accounting & traffic shaping (`tc` HTB/FQ-CoDel)
 - [x] Dual-WAN failover & Policy-Based Routing (PBR) with link health probes
-- [ ] VRRP active/passive high availability
+- [x] VRRP active/passive high availability
 
 ## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Telemetry
 - [ ] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs

@@ -148,6 +148,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "qos",
             "bandwidth",
             "wan-failover",
+            "vrrp",
             "dns",
             "system",
             "interfaces",

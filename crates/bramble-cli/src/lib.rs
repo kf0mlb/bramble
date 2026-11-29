@@ -836,6 +836,38 @@ impl ShellState {
                 }
                 Ok(out)
             }
+            Some("vrrp") => {
+                let Some(svc) = self.services.as_deref() else {
+                    return Ok("VRRP status unavailable (no service manager).\n".into());
+                };
+                let rows = svc.vrrp_status().snapshot();
+                if rows.is_empty() {
+                    return Ok("No VRRP groups configured.\n".into());
+                }
+                let mut out = String::from("VRRP Groups:\n");
+                out.push_str(&format!(
+                    "  {:<12} {:<10} {:>4} {:>4} {:<8} {:<16} {:>6}  {}\n",
+                    "Group", "Interface", "VRID", "Prio", "State", "Master IP", "Trans", "VIPs"
+                ));
+                for r in rows {
+                    let master = r
+                        .master_ip
+                        .map(|ip| ip.to_string())
+                        .unwrap_or_else(|| "-".into());
+                    out.push_str(&format!(
+                        "  {:<12} {:<10} {:>4} {:>4} {:<8} {:<16} {:>6}  {}\n",
+                        r.name,
+                        r.interface,
+                        r.vrid,
+                        r.priority,
+                        r.state.as_str(),
+                        master,
+                        r.transitions,
+                        r.virtual_addresses.join(", ")
+                    ));
+                }
+                Ok(out)
+            }
             Some("dns") if matches!(args.get(1).map(String::as_str), Some("blocklist")) => {
                 let guard = self.store.lock().expect("config store lock");
                 let tz = guard.running().system.time_zone.clone();
@@ -1397,6 +1429,7 @@ impl Completer for BrambleHelper {
                 "qos",
                 "bandwidth",
                 "wan-failover",
+                "vrrp",
                 "dns",
                 "system",
                 "interfaces",
