@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use crate::schema::{
     BondHashPolicy, BondingConfig, BondingMode, BridgeConfig, Config, ConfigError, DestNatRule,
     DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig, FirewallAction, FirewallRule, LacpRate,
-    PolicyConfig, PppoeAuto, PppoeConfig, SourceNatRule, StaticRouteConfig, VlanConfig,
-    WireGuardConfig, WireGuardPeerConfig, ZoneConfig, hash_password, normalize_mac, validate_cidr,
-    validate_interface_address, validate_ip,
+    PolicyConfig, PortForwardRule, PppoeAuto, PppoeConfig, SourceNatRule, StaticRouteConfig,
+    VlanConfig, WireGuardConfig, WireGuardPeerConfig, ZoneConfig, hash_password, normalize_mac,
+    validate_cidr, validate_interface_address, validate_ip,
 };
 
 /// A single completion or contextual-help entry at a configuration path level.
@@ -1234,12 +1234,19 @@ fn set_nat(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                     rule.inbound_interface = Some(need(path, 4, "inbound-interface")?.to_owned())
                 }
                 "protocol" => rule.protocol = Some(need(path, 4, "protocol")?.to_owned()),
-                "destination" => {
-                    if need(path, 4, "port")? != "port" {
-                        return Err(ConfigError::InvalidPath(path[4].clone()));
+                "destination" => match need(path, 4, "destination property")? {
+                    "address" => {
+                        let addr = need(path, 5, "destination address")?;
+                        validate_ip("nat destination address", addr)?;
+                        rule.destination_address = Some(addr.to_owned());
                     }
-                    rule.destination_port = Some(need(path, 5, "destination port")?.to_owned());
-                }
+                    "port" => {
+                        rule.destination_port = Some(need(path, 5, "destination port")?.to_owned());
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("destination {other}"))),
+                },
+                "hairpin" => rule.hairpin = parse_bool_flag(path, 4, "nat destination hairpin")?,
+                "disable" => rule.disable = parse_bool_flag(path, 4, "nat destination disable")?,
                 "translation" => match need(path, 4, "translation property")? {
                     "address" => {
                         let addr = need(path, 5, "translation address")?;
@@ -1256,6 +1263,62 @@ fn set_nat(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                 other => return Err(ConfigError::InvalidPath(format!("nat destination {other}"))),
             }
         }
+        "port-forward" => match need(path, 1, "port-forward property")? {
+            "wan-interface" => {
+                config.nat.port_forward.wan_interface =
+                    Some(need(path, 2, "wan-interface")?.to_owned());
+            }
+            "lan-interface" => {
+                push_unique(
+                    &mut config.nat.port_forward.lan_interface,
+                    need(path, 2, "lan-interface")?,
+                );
+            }
+            "auto-firewall" => {
+                config.nat.port_forward.auto_firewall =
+                    parse_bool_flag(path, 2, "port-forward auto-firewall")?;
+            }
+            "hairpin-nat" => {
+                config.nat.port_forward.hairpin_nat =
+                    parse_bool_flag(path, 2, "port-forward hairpin-nat")?;
+            }
+            "rule" => {
+                let rule_num = parse_u32("nat port-forward rule", need(path, 2, "rule number")?)?;
+                let rule = config
+                    .nat
+                    .port_forward
+                    .rules
+                    .entry(rule_num)
+                    .or_insert_with(PortForwardRule::default);
+                match need(path, 3, "port-forward rule property")? {
+                    "description" => {
+                        rule.description = Some(need(path, 4, "description")?.to_owned())
+                    }
+                    "protocol" => rule.protocol = Some(need(path, 4, "protocol")?.to_owned()),
+                    "original-port" => {
+                        rule.original_port = Some(need(path, 4, "original-port")?.to_owned())
+                    }
+                    "forward-to" => match need(path, 4, "forward-to property")? {
+                        "address" => {
+                            let addr = need(path, 5, "forward-to address")?;
+                            validate_ip("port-forward address", addr)?;
+                            rule.forward_to_address = Some(addr.to_owned());
+                        }
+                        "port" => {
+                            rule.forward_to_port = Some(need(path, 5, "forward-to port")?.to_owned())
+                        }
+                        other => return Err(ConfigError::InvalidPath(format!("forward-to {other}"))),
+                    },
+                    "disable" => {
+                        rule.disable = parse_bool_flag(path, 4, "port-forward rule disable")?
+                    }
+                    other => {
+                        return Err(ConfigError::InvalidPath(format!("port-forward rule {other}")));
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("port-forward {other}"))),
+        },
         other => return Err(ConfigError::InvalidPath(format!("nat {other}"))),
     }
     Ok(())
@@ -1289,7 +1352,21 @@ fn delete_nat(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                         "description" => rule.description = None,
                         "inbound-interface" => rule.inbound_interface = None,
                         "protocol" => rule.protocol = None,
-                        "destination" => rule.destination_port = None,
+                        "destination" => match path.get(4).map(String::as_str) {
+                            Some("address") => rule.destination_address = None,
+                            Some("port") => rule.destination_port = None,
+                            None => {
+                                rule.destination_address = None;
+                                rule.destination_port = None;
+                            }
+                            Some(other) => {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "destination {other}"
+                                )));
+                            }
+                        },
+                        "hairpin" => rule.hairpin = false,
+                        "disable" => rule.disable = false,
                         "translation" => match path.get(4).map(String::as_str) {
                             Some("address") => rule.translation_address = None,
                             Some("port") => rule.translation_port = None,
@@ -1308,6 +1385,50 @@ fn delete_nat(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                 }
             }
         }
+        "port-forward" => match need(path, 1, "port-forward property")? {
+            "wan-interface" => config.nat.port_forward.wan_interface = None,
+            "lan-interface" => {
+                if let Some(iface) = path.get(2) {
+                    remove_item(&mut config.nat.port_forward.lan_interface, iface);
+                } else {
+                    config.nat.port_forward.lan_interface.clear();
+                }
+            }
+            "auto-firewall" => config.nat.port_forward.auto_firewall = true,
+            "hairpin-nat" => config.nat.port_forward.hairpin_nat = false,
+            "rule" => {
+                let rule_num = parse_u32("rule", need(path, 2, "rule number")?)?;
+                if path.len() == 3 {
+                    config.nat.port_forward.rules.remove(&rule_num);
+                } else if let Some(rule) = config.nat.port_forward.rules.get_mut(&rule_num) {
+                    match path[3].as_str() {
+                        "description" => rule.description = None,
+                        "protocol" => rule.protocol = None,
+                        "original-port" => rule.original_port = None,
+                        "forward-to" => match path.get(4).map(String::as_str) {
+                            Some("address") => rule.forward_to_address = None,
+                            Some("port") => rule.forward_to_port = None,
+                            None => {
+                                rule.forward_to_address = None;
+                                rule.forward_to_port = None;
+                            }
+                            Some(other) => {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "forward-to {other}"
+                                )));
+                            }
+                        },
+                        "disable" => rule.disable = false,
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!(
+                                "port-forward rule {other}"
+                            )));
+                        }
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("port-forward {other}"))),
+        },
         other => return Err(ConfigError::InvalidPath(format!("nat {other}"))),
     }
     Ok(())
@@ -2435,7 +2556,8 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ],
         ["nat"] => vec![
             PathOption::new("source", "Source NAT (masquerade / SNAT)"),
-            PathOption::new("destination", "Destination NAT (port forwarding / DNAT)"),
+            PathOption::new("destination", "Destination NAT (DNAT)"),
+            PathOption::new("port-forward", "Port forwarding with auto-firewall and Hairpin NAT"),
         ],
         ["nat", "source" | "destination"] => vec![PathOption::new("rule", "Numbered NAT rule")],
         ["nat", "source", "rule"] => config
@@ -2462,20 +2584,54 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["nat", "destination", "rule", _] => vec![
             PathOption::new("description", "Rule description"),
             PathOption::new("inbound-interface", "Ingress interface (e.g. eth0)"),
-            PathOption::new("protocol", "tcp | udp"),
-            PathOption::new("destination", "Original destination port"),
+            PathOption::new("protocol", "tcp | udp | tcp_udp"),
+            PathOption::new("destination", "Original destination address/port"),
             PathOption::new("translation", "Internal target IP and port"),
+            PathOption::new("hairpin", "Enable Hairpin NAT reflection (true | false)"),
+            PathOption::new("disable", "Disable this DNAT rule"),
         ],
-        ["nat", "destination", "rule", _, "protocol"] => vec![
+        ["nat", "destination", "rule", _, "protocol"]
+        | ["nat", "port-forward", "rule", _, "protocol"] => vec![
             PathOption::new("tcp", "TCP protocol"),
             PathOption::new("udp", "UDP protocol"),
+            PathOption::new("tcp_udp", "Both TCP and UDP"),
         ],
-        ["nat", "destination", "rule", _, "destination"] => {
-            vec![PathOption::new("port", "External destination port")]
-        }
+        ["nat", "destination", "rule", _, "destination"] => vec![
+            PathOption::new("address", "External destination IP address"),
+            PathOption::new("port", "External destination port or range (e.g. 443 or 8000-8010)"),
+        ],
         ["nat", "destination", "rule", _, "translation"] => vec![
             PathOption::new("address", "Internal target IP address"),
             PathOption::new("port", "Internal target port"),
+        ],
+        ["nat", "port-forward"] => vec![
+            PathOption::new("wan-interface", "WAN ingress interface (e.g. eth0, pppoe0)"),
+            PathOption::new("lan-interface", "LAN interface(s) for Hairpin NAT reflection"),
+            PathOption::new("auto-firewall", "Auto-allow forwarded ports in firewall (enable | disable)"),
+            PathOption::new("hairpin-nat", "Enable Hairpin NAT / NAT reflection (enable | disable)"),
+            PathOption::new("rule", "Numbered port-forwarding rule"),
+        ],
+        ["nat", "port-forward", "auto-firewall" | "hairpin-nat"] => vec![
+            PathOption::new("enable", "Enable feature"),
+            PathOption::new("disable", "Disable feature"),
+        ],
+        ["nat", "port-forward", "rule"] => config
+            .nat
+            .port_forward
+            .rules
+            .keys()
+            .map(|r| PathOption::new(r.to_string(), "Configured port-forward rule"))
+            .collect(),
+        ["nat", "port-forward", "rule", _] => vec![
+            PathOption::new("description", "Rule description"),
+            PathOption::new("protocol", "tcp | udp | tcp_udp"),
+            PathOption::new("original-port", "External port or range (e.g. 443 or 8000-8010)"),
+            PathOption::new("forward-to", "Internal target IP and port"),
+            PathOption::new("disable", "Disable this port-forward rule"),
+        ],
+        ["nat", "port-forward", "rule", _, "forward-to"] => vec![
+            PathOption::new("address", "Internal target IP address"),
+            PathOption::new("port", "Internal target port (defaults to original-port)"),
         ],
         ["routing"] => vec![PathOption::new("static", "Static routes")],
         ["routing", "static"] => vec![PathOption::new("route", "Destination CIDR prefix")],

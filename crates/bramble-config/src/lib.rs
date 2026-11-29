@@ -568,4 +568,43 @@ mod tests {
         store.set(&tok("interfaces ethernet eth1 pppoe 1 user-id onlyuser")).unwrap();
         assert!(store.commit().is_err());
     }
+
+    #[test]
+    fn port_forward_and_hairpin_nat_config_render_and_validation() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("nat port-forward wan-interface eth0")).unwrap();
+        store.set(&tok("nat port-forward lan-interface eth1")).unwrap();
+        store.set(&tok("nat port-forward hairpin-nat enable")).unwrap();
+        store.set(&tok("nat port-forward auto-firewall enable")).unwrap();
+        store.set(&tok("nat port-forward rule 1 description HTTPS")).unwrap();
+        store.set(&tok("nat port-forward rule 1 protocol tcp")).unwrap();
+        store.set(&tok("nat port-forward rule 1 original-port 443")).unwrap();
+        store.set(&tok("nat port-forward rule 1 forward-to address 10.10.1.50")).unwrap();
+        store.set(&tok("nat port-forward rule 1 forward-to port 8443")).unwrap();
+        store.set(&tok("nat destination rule 10 inbound-interface eth0")).unwrap();
+        store.set(&tok("nat destination rule 10 protocol udp")).unwrap();
+        store.set(&tok("nat destination rule 10 destination address 203.0.113.5")).unwrap();
+        store.set(&tok("nat destination rule 10 destination port 51820")).unwrap();
+        store.set(&tok("nat destination rule 10 translation address 10.10.1.60")).unwrap();
+        store.set(&tok("nat destination rule 10 hairpin true")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set nat port-forward wan-interface eth0"));
+        assert!(cmds.contains("set nat port-forward lan-interface eth1"));
+        assert!(cmds.contains("set nat port-forward hairpin-nat enable"));
+        assert!(cmds.contains("set nat port-forward rule 1 original-port 443"));
+        assert!(cmds.contains("set nat port-forward rule 1 forward-to address 10.10.1.50"));
+        assert!(cmds.contains("set nat port-forward rule 1 forward-to port 8443"));
+        assert!(cmds.contains("set nat destination rule 10 destination address 203.0.113.5"));
+        assert!(cmds.contains("set nat destination rule 10 hairpin true"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("port-forward {"));
+        assert!(curly.contains("hairpin-nat enable"));
+
+        // Port-forward rule without forward-to address must fail validation.
+        store.set(&tok("nat port-forward rule 2 original-port 80")).unwrap();
+        assert!(store.commit().is_err());
+    }
 }

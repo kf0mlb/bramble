@@ -7,8 +7,8 @@ use bramble_config::FirewallAction;
 use bramble_config::schema::FirewallRule;
 use ipnetwork::IpNetwork;
 use nftnl::expr::{
-    Bitwise, Cmp, CmpOp, Counter, Expression, Immediate, Lookup, Masquerade, Nat, NatType,
-    Payload, Register, States, TransportHeaderField, Verdict,
+    Bitwise, Cmp, CmpOp, ConntrackStatus, Counter, Expression, Immediate, Lookup, Masquerade, Nat,
+    NatType, Payload, Register, States, TransportHeaderField, Verdict,
 };
 use nftnl::set::Set;
 use nftnl::{
@@ -177,6 +177,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
         add_flowtable_offload_rule(&mut batch, &forward_chain)?;
     }
     add_conntrack_rules(&mut batch, &forward_chain)?;
+    add_port_forward_auto_allows(&mut batch, &forward_chain, plan)?;
     if plan.syn_flood_protection {
         add_syn_flood_protection(&mut batch, &forward_chain);
     }
@@ -216,8 +217,8 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
         batch.add(&r, MsgType::Add);
     }
 
-    // NAT chains (if any SNAT or DNAT rules exist).
-    if !plan.snat_rules.is_empty() {
+    // NAT chains (if any SNAT, DNAT, or Hairpin rules exist).
+    if !plan.snat_rules.is_empty() || !plan.hairpin_lan_interfaces.is_empty() {
         let post_name = cstr("postrouting")?;
         let mut post_chain = Chain::new(&post_name, &table);
         post_chain.set_hook(Hook::PostRouting, PRI_NAT_SRC);
@@ -267,6 +268,21 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
             }
             batch.add(&r, MsgType::Add);
         }
+
+        // Hairpin NAT: masquerade DNAT'd traffic egressing back onto a LAN interface.
+        for lan_iface in &plan.hairpin_lan_interfaces {
+            let mut r = Rule::new(&post_chain);
+            r.add_expr(&nft_expr!(meta oifname));
+            r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(lan_iface)?.as_slice()));
+            r.add_expr(&nft_expr!(ct status));
+            r.add_expr(&Bitwise::new(
+                &ConntrackStatus::DST_NAT.bits().to_ne_bytes()[..],
+                &[0u8; 4][..],
+            ));
+            r.add_expr(&Cmp::new(CmpOp::Neq, &[0u8; 4][..]));
+            r.add_expr(&Masquerade);
+            batch.add(&r, MsgType::Add);
+        }
     }
 
     if !plan.dnat_rules.is_empty() {
@@ -278,58 +294,67 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
         batch.add(&pre_chain, MsgType::Add);
 
         for (_id, dnat) in &plan.dnat_rules {
-            let mut r = Rule::new(&pre_chain);
-            if let Some(iif) = &dnat.inbound_interface {
-                r.add_expr(&nft_expr!(meta iifname));
-                r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(iif)?.as_slice()));
-            }
-            if let Some(proto) = &dnat.protocol {
-                let pnum = proto_number(proto)?;
-                r.add_expr(&nft_expr!(meta l4proto));
-                r.add_expr(&Cmp::new(CmpOp::Eq, &[pnum][..]));
-            }
-            if let Some(dp) = &dnat.destination_port {
-                let port: u16 = dp
-                    .parse()
-                    .map_err(|_| DataplaneError::Nftables(format!("invalid dnat port `{dp}`")))?;
-                r.add_expr(&nft_expr!(payload tcp dport));
-                r.add_expr(&Cmp::new(CmpOp::Eq, &port.to_be_bytes()[..]));
-            }
-            if let Some(addr) = &dnat.translation_address {
-                let ip: IpAddr = addr
-                    .parse()
-                    .map_err(|e| DataplaneError::Nftables(format!("dnat ip {addr}: {e}")))?;
-                let port_reg = if let Some(tp) = &dnat.translation_port {
-                    let port: u16 = tp.parse().map_err(|_| {
-                        DataplaneError::Nftables(format!("invalid dnat translation port `{tp}`"))
+            let Some(addr) = &dnat.translation_address else {
+                continue;
+            };
+            let target_ip: IpAddr = addr
+                .parse()
+                .map_err(|e| DataplaneError::Nftables(format!("dnat ip {addr}: {e}")))?;
+
+            for pnum in expand_protocols(dnat.protocol.as_deref())? {
+                // 1. Standard inbound DNAT rule.
+                let mut r = Rule::new(&pre_chain);
+                if let Some(iif) = &dnat.inbound_interface {
+                    r.add_expr(&nft_expr!(meta iifname));
+                    r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(iif)?.as_slice()));
+                }
+                if let Some(da) = &dnat.destination_address {
+                    let da_ip: IpAddr = da.parse().map_err(|e| {
+                        DataplaneError::Nftables(format!("dnat dest ip {da}: {e}"))
                     })?;
-                    r.add_expr(&Immediate::new(&port.to_be_bytes()[..], Register::Reg2));
-                    Some(Register::Reg2)
-                } else {
-                    None
-                };
-                match ip {
-                    IpAddr::V4(v4) => {
-                        r.add_expr(&Immediate::new(&v4.octets()[..], Register::Reg1));
-                        r.add_expr(&Nat {
-                            nat_type: NatType::DNat,
-                            family: ProtoFamily::Ipv4,
-                            ip_register: Register::Reg1,
-                            port_register: port_reg,
-                        });
-                    }
-                    IpAddr::V6(v6) => {
-                        r.add_expr(&Immediate::new(&v6.octets()[..], Register::Reg1));
-                        r.add_expr(&Nat {
-                            nat_type: NatType::DNat,
-                            family: ProtoFamily::Ipv6,
-                            ip_register: Register::Reg1,
-                            port_register: port_reg,
-                        });
+                    add_ip_match(&mut r, da_ip, false);
+                }
+                add_dnat_l4_and_action(
+                    &mut r,
+                    pnum,
+                    dnat.destination_port.as_deref(),
+                    target_ip,
+                    dnat.translation_port.as_deref(),
+                )?;
+                batch.add(&r, MsgType::Add);
+
+                // 2. Hairpin NAT reflection rules on LAN interfaces.
+                if dnat.hairpin && !plan.hairpin_lan_interfaces.is_empty() {
+                    let wan_ips: Vec<IpAddr> = if let Some(da) = &dnat.destination_address {
+                        vec![da.parse().map_err(|e| {
+                            DataplaneError::Nftables(format!("dnat dest ip {da}: {e}"))
+                        })?]
+                    } else if let Some(iif) = &dnat.inbound_interface {
+                        get_interface_ips(iif)
+                    } else {
+                        Vec::new()
+                    };
+                    for lan_iface in &plan.hairpin_lan_interfaces {
+                        for &wan_ip in &wan_ips {
+                            if wan_ip.is_ipv4() != target_ip.is_ipv4() {
+                                continue;
+                            }
+                            let mut hr = Rule::new(&pre_chain);
+                            hr.add_expr(&nft_expr!(meta iifname));
+                            hr.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(lan_iface)?.as_slice()));
+                            add_ip_match(&mut hr, wan_ip, false);
+                            add_dnat_l4_and_action(
+                                &mut hr,
+                                pnum,
+                                dnat.destination_port.as_deref(),
+                                target_ip,
+                                dnat.translation_port.as_deref(),
+                            )?;
+                            batch.add(&hr, MsgType::Add);
+                        }
                     }
                 }
             }
-            batch.add(&r, MsgType::Add);
         }
     }
 
@@ -351,6 +376,164 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     }
 
     Ok(())
+}
+
+fn expand_protocols(proto: Option<&str>) -> Result<Vec<Option<u8>>, DataplaneError> {
+    match proto {
+        None => Ok(vec![None]),
+        Some(p) if p.eq_ignore_ascii_case("tcp_udp") || p.eq_ignore_ascii_case("tcp/udp") => {
+            Ok(vec![Some(6), Some(17)])
+        }
+        Some(p) => Ok(vec![Some(proto_number(p)?)]),
+    }
+}
+
+fn add_ip_match(rule: &mut Rule<'_>, ip: IpAddr, is_src: bool) {
+    let _ = add_cidr_match(rule, &ip.to_string(), is_src);
+}
+
+fn add_l4_dport_match(
+    rule: &mut Rule<'_>,
+    pnum: Option<u8>,
+    port_spec: &str,
+) -> Result<(), DataplaneError> {
+    let push_dport = |r: &mut Rule<'_>| {
+        if pnum == Some(17) {
+            r.add_expr(&nft_expr!(payload udp dport));
+        } else {
+            r.add_expr(&nft_expr!(payload tcp dport));
+        }
+    };
+    if let Some((start_s, end_s)) = port_spec.split_once('-') {
+        let start: u16 = start_s
+            .trim()
+            .parse()
+            .map_err(|_| DataplaneError::Nftables(format!("invalid port range `{port_spec}`")))?;
+        let end: u16 = end_s
+            .trim()
+            .parse()
+            .map_err(|_| DataplaneError::Nftables(format!("invalid port range `{port_spec}`")))?;
+        push_dport(rule);
+        rule.add_expr(&Cmp::new(CmpOp::Gte, &start.to_be_bytes()[..]));
+        push_dport(rule);
+        rule.add_expr(&Cmp::new(CmpOp::Lte, &end.to_be_bytes()[..]));
+    } else {
+        let port: u16 = port_spec
+            .trim()
+            .parse()
+            .map_err(|_| DataplaneError::Nftables(format!("invalid port `{port_spec}`")))?;
+        push_dport(rule);
+        rule.add_expr(&Cmp::new(CmpOp::Eq, &port.to_be_bytes()[..]));
+    }
+    Ok(())
+}
+
+fn add_dnat_l4_and_action(
+    rule: &mut Rule<'_>,
+    pnum: Option<u8>,
+    dest_port: Option<&str>,
+    target_ip: IpAddr,
+    trans_port: Option<&str>,
+) -> Result<(), DataplaneError> {
+    if let Some(p) = pnum {
+        rule.add_expr(&nft_expr!(meta l4proto));
+        rule.add_expr(&Cmp::new(CmpOp::Eq, &[p][..]));
+    }
+    if let Some(dp) = dest_port {
+        add_l4_dport_match(rule, pnum, dp)?;
+    }
+    let port_reg = if let Some(tp) = trans_port {
+        let port: u16 = tp
+            .parse()
+            .map_err(|_| DataplaneError::Nftables(format!("invalid dnat translation port `{tp}`")))?;
+        rule.add_expr(&Immediate::new(&port.to_be_bytes()[..], Register::Reg2));
+        Some(Register::Reg2)
+    } else {
+        None
+    };
+    match target_ip {
+        IpAddr::V4(v4) => {
+            rule.add_expr(&Immediate::new(&v4.octets()[..], Register::Reg1));
+            rule.add_expr(&Nat {
+                nat_type: NatType::DNat,
+                family: ProtoFamily::Ipv4,
+                ip_register: Register::Reg1,
+                port_register: port_reg,
+            });
+        }
+        IpAddr::V6(v6) => {
+            rule.add_expr(&Immediate::new(&v6.octets()[..], Register::Reg1));
+            rule.add_expr(&Nat {
+                nat_type: NatType::DNat,
+                family: ProtoFamily::Ipv6,
+                ip_register: Register::Reg1,
+                port_register: port_reg,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn add_port_forward_auto_allows<'a>(
+    batch: &mut Batch,
+    forward_chain: &'a Chain<'a>,
+    plan: &FirewallPlan,
+) -> Result<(), DataplaneError> {
+    for allow in &plan.port_forward_allows {
+        for pnum in expand_protocols(allow.protocol.as_deref())? {
+            let mut r = Rule::new(forward_chain);
+            if let Some(iif) = &allow.inbound_interface {
+                r.add_expr(&nft_expr!(meta iifname));
+                r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(iif)?.as_slice()));
+            }
+            add_cidr_match(&mut r, &allow.target_address, false)?;
+            if let Some(p) = pnum {
+                r.add_expr(&nft_expr!(meta l4proto));
+                r.add_expr(&Cmp::new(CmpOp::Eq, &[p][..]));
+            }
+            if let Some(tp) = &allow.target_port {
+                add_l4_dport_match(&mut r, pnum, tp)?;
+            }
+            r.add_expr(&Verdict::Accept);
+            batch.add(&r, MsgType::Add);
+        }
+    }
+    Ok(())
+}
+
+fn get_interface_ips(ifname: &str) -> Vec<IpAddr> {
+    let mut ips = Vec::new();
+    let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+    unsafe {
+        if libc::getifaddrs(&mut ifap) != 0 || ifap.is_null() {
+            return ips;
+        }
+        let mut cur = ifap;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            if !ifa.ifa_name.is_null() && !ifa.ifa_addr.is_null() {
+                if let Ok(name) = std::ffi::CStr::from_ptr(ifa.ifa_name).to_str()
+                    && name == ifname
+                {
+                    let family = (*ifa.ifa_addr).sa_family as i32;
+                    if family == libc::AF_INET {
+                        let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                        let octets = sin.sin_addr.s_addr.to_ne_bytes();
+                        ips.push(IpAddr::V4(std::net::Ipv4Addr::from(octets)));
+                    } else if family == libc::AF_INET6 {
+                        let sin6 = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
+                        let ip6 = std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+                        if !ip6.is_unicast_link_local() {
+                            ips.push(IpAddr::V6(ip6));
+                        }
+                    }
+                }
+            }
+            cur = ifa.ifa_next;
+        }
+        libc::freeifaddrs(ifap);
+    }
+    ips
 }
 
 struct NftFlowOffload {
