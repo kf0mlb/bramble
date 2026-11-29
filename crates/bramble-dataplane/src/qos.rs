@@ -148,9 +148,10 @@ async fn apply_cake_qdisc(
     cfg: &QosInterfaceConfig,
     ingress: bool,
 ) -> Result<(), DataplaneError> {
-    use netlink_packet_core::{DefaultNla, NLM_F_CREATE, NLM_F_REPLACE};
+    use netlink_packet_core::{NLM_F_CREATE, NLM_F_REPLACE};
     use netlink_packet_route::RouteNetlinkMessage;
     use netlink_packet_route::tc::{TcAttribute, TcHandle, TcMessage};
+    use netlink_packet_utils::nla::DefaultNla;
 
     let mut msg = TcMessage::with_index(ifindex);
     msg.header.parent = TcHandle::ROOT;
@@ -176,12 +177,13 @@ async fn apply_htb_tree(
     cfg: &QosInterfaceConfig,
     ingress: bool,
 ) -> Result<(), DataplaneError> {
-    use netlink_packet_core::{DefaultNla, NLM_F_CREATE, NLM_F_REPLACE};
+    use netlink_packet_core::{NLM_F_CREATE, NLM_F_REPLACE};
     use netlink_packet_route::RouteNetlinkMessage;
     use netlink_packet_route::tc::{
         TcAttribute, TcFilterU32, TcFilterU32Option, TcHandle, TcMessage, TcOption,
         TcQdiscFqCodel, TcU32Key, TcU32Selector, TcU32SelectorFlag,
     };
+    use netlink_packet_utils::nla::DefaultNla;
 
     const TCA_HTB_PARMS: u16 = 1;
     const TCA_HTB_INIT: u16 = 2;
@@ -310,10 +312,10 @@ async fn apply_htb_tree(
             f.attributes = vec![
                 TcAttribute::Kind(TcFilterU32::KIND.into()),
                 TcAttribute::Options(vec![
-                    TcOption::U32(TcFilterU32Option::ClassId(u32::from(TcHandle {
+                    TcOption::U32(TcFilterU32Option::ClassId(TcHandle {
                         major: 1,
                         minor,
-                    }))),
+                    })),
                     TcOption::U32(TcFilterU32Option::Selector(sel)),
                 ]),
             ];
@@ -358,10 +360,9 @@ async fn ensure_ifb_link(handle: &rtnetlink::Handle, ifb_name: &str) -> Result<u
         msg.attributes.push(LinkAttribute::IfName(ifb_name.to_owned()));
         msg.attributes
             .push(LinkAttribute::LinkInfo(vec![LinkInfo::Kind(InfoKind::Ifb)]));
-        handle
-            .link()
-            .add()
-            .set_message(msg)
+        let mut add_req = handle.link().add();
+        *add_req.message_mut() = msg;
+        add_req
             .execute()
             .await
             .map_err(|e| DataplaneError::Netlink(format!("create ifb {ifb_name}: {e}")))?;
@@ -556,11 +557,11 @@ async fn query_qos_status_async(config: &Config) -> Result<String, DataplaneErro
                 TcAttribute::Stats2(list) => {
                     for s2 in list {
                         match s2 {
-                            TcStats2::StatsBasic(b) => {
+                            TcStats2::Basic(b) => {
                                 bytes = b.bytes;
                                 pkts = b.packets;
                             }
-                            TcStats2::StatsQueue(q) => {
+                            TcStats2::Queue(q) => {
                                 drops = q.drops;
                                 over = q.overlimits;
                             }
