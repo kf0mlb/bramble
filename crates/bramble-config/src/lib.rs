@@ -620,4 +620,38 @@ mod tests {
         store.commit().unwrap();
         assert!(store.running().service.qos["eth1"].host["10.10.1.50"].ceil_upload_mbps.is_none());
     }
+
+    #[test]
+    fn pbr_tables_and_wan_failover_config_render_and_validation() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("routing table 20 route 0.0.0.0/0 next-hop 192.0.2.1")).unwrap();
+        store.set(&tok("routing policy rule 10 source 10.10.2.0/24")).unwrap();
+        store.set(&tok("routing policy rule 10 inbound-interface eth1")).unwrap();
+        store.set(&tok("routing policy rule 10 table 20")).unwrap();
+        store.set(&tok("routing wan-failover enable")).unwrap();
+        store.set(&tok("routing wan-failover interface eth0 next-hop 198.51.100.1")).unwrap();
+        store.set(&tok("routing wan-failover interface eth0 priority 1")).unwrap();
+        store.set(&tok("routing wan-failover interface eth2 next-hop 192.0.2.1")).unwrap();
+        store.set(&tok("routing wan-failover interface eth2 priority 2")).unwrap();
+        store.set(&tok("routing wan-failover interface eth2 probe-mode tcp")).unwrap();
+        store.set(&tok("routing wan-failover interface eth2 probe-port 443")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set routing table 20 route 0.0.0.0/0 next-hop 192.0.2.1"));
+        assert!(cmds.contains("set routing policy rule 10 source 10.10.2.0/24"));
+        assert!(cmds.contains("set routing policy rule 10 table 20"));
+        assert!(cmds.contains("set routing wan-failover enable"));
+        assert!(cmds.contains("set routing wan-failover interface eth0 priority 1"));
+        assert!(cmds.contains("set routing wan-failover interface eth2 probe-mode tcp"));
+
+        // Reserved Linux table ID 254 (main) must fail validation.
+        store.set(&tok("routing table 254 route 10.0.0.0/8 next-hop 192.0.2.1")).unwrap();
+        assert!(store.commit().is_err());
+        store.discard();
+
+        // Policy rule without target table must fail validation.
+        store.set(&tok("routing policy rule 20 source 10.10.3.0/24")).unwrap();
+        assert!(store.commit().is_err());
+    }
 }

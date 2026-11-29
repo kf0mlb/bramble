@@ -497,20 +497,99 @@ pub fn render_curly(config: &Config) -> String {
     }
 
     // routing
-    if !config.routing.r#static.is_empty() {
+    let wf = &config.routing.wan_failover;
+    let has_wf = wf.enable || !wf.flush_conntrack || !wf.interface.is_empty();
+    if !config.routing.r#static.is_empty()
+        || !config.routing.table.is_empty()
+        || !config.routing.policy.is_empty()
+        || has_wf
+    {
         writeln!(out, "routing {{").ok();
-        writeln!(out, "    static {{").ok();
-        for (prefix, r) in &config.routing.r#static {
-            writeln!(out, "        route {prefix} {{").ok();
-            if let Some(nh) = &r.next_hop {
-                writeln!(out, "            next-hop {}", quote(nh)).ok();
+        if !config.routing.r#static.is_empty() {
+            writeln!(out, "    static {{").ok();
+            for (prefix, r) in &config.routing.r#static {
+                writeln!(out, "        route {prefix} {{").ok();
+                if let Some(nh) = &r.next_hop {
+                    writeln!(out, "            next-hop {}", quote(nh)).ok();
+                }
+                if let Some(d) = r.distance {
+                    writeln!(out, "            distance {d}").ok();
+                }
+                writeln!(out, "        }}").ok();
             }
-            if let Some(d) = r.distance {
-                writeln!(out, "            distance {d}").ok();
-            }
-            writeln!(out, "        }}").ok();
+            writeln!(out, "    }}").ok();
         }
-        writeln!(out, "    }}").ok();
+        for (tid, tbl) in &config.routing.table {
+            writeln!(out, "    table {tid} {{").ok();
+            if let Some(desc) = &tbl.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            for (prefix, r) in &tbl.route {
+                writeln!(out, "        route {prefix} {{").ok();
+                if let Some(nh) = &r.next_hop {
+                    writeln!(out, "            next-hop {}", quote(nh)).ok();
+                }
+                if let Some(d) = r.distance {
+                    writeln!(out, "            distance {d}").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        if !config.routing.policy.is_empty() {
+            writeln!(out, "    policy {{").ok();
+            for (rnum, rule) in &config.routing.policy {
+                writeln!(out, "        rule {rnum} {{").ok();
+                if let Some(desc) = &rule.description {
+                    writeln!(out, "            description {}", quote(desc)).ok();
+                }
+                if let Some(src) = &rule.source {
+                    writeln!(out, "            source {}", quote(src)).ok();
+                }
+                if let Some(dst) = &rule.destination {
+                    writeln!(out, "            destination {}", quote(dst)).ok();
+                }
+                if let Some(iif) = &rule.inbound_interface {
+                    writeln!(out, "            inbound-interface {}", quote(iif)).ok();
+                }
+                if let Some(t) = rule.table {
+                    writeln!(out, "            table {t}").ok();
+                }
+                if rule.disable {
+                    writeln!(out, "            disable").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        if has_wf {
+            writeln!(out, "    wan-failover {{").ok();
+            if wf.enable {
+                writeln!(out, "        enable").ok();
+            }
+            if !wf.flush_conntrack {
+                writeln!(out, "        flush-conntrack false").ok();
+            }
+            for (ifname, w) in &wf.interface {
+                writeln!(out, "        interface {ifname} {{").ok();
+                if let Some(nh) = &w.next_hop {
+                    writeln!(out, "            next-hop {}", quote(nh)).ok();
+                }
+                writeln!(out, "            priority {}", w.priority).ok();
+                if let Some(t) = &w.probe_target {
+                    writeln!(out, "            probe-target {}", quote(t)).ok();
+                }
+                writeln!(out, "            probe-mode {}", w.probe_mode.as_str()).ok();
+                if let Some(p) = w.probe_port {
+                    writeln!(out, "            probe-port {p}").ok();
+                }
+                writeln!(out, "            interval {}", w.interval_secs).ok();
+                writeln!(out, "            fall-count {}", w.fall_count).ok();
+                writeln!(out, "            rise-count {}", w.rise_count).ok();
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
         writeln!(out, "}}").ok();
     }
 
@@ -1029,6 +1108,65 @@ pub fn render_commands(config: &Config) -> String {
         if let Some(nh) = &r.next_hop {
             writeln!(out, "set routing static route {prefix} next-hop {}", quote(nh)).ok();
         }
+        if let Some(d) = r.distance {
+            writeln!(out, "set routing static route {prefix} distance {d}").ok();
+        }
+    }
+    for (tid, tbl) in &config.routing.table {
+        if let Some(desc) = &tbl.description {
+            writeln!(out, "set routing table {tid} description {}", quote(desc)).ok();
+        }
+        for (prefix, r) in &tbl.route {
+            if let Some(nh) = &r.next_hop {
+                writeln!(out, "set routing table {tid} route {prefix} next-hop {}", quote(nh)).ok();
+            }
+            if let Some(d) = r.distance {
+                writeln!(out, "set routing table {tid} route {prefix} distance {d}").ok();
+            }
+        }
+    }
+    for (rnum, rule) in &config.routing.policy {
+        if let Some(desc) = &rule.description {
+            writeln!(out, "set routing policy rule {rnum} description {}", quote(desc)).ok();
+        }
+        if let Some(src) = &rule.source {
+            writeln!(out, "set routing policy rule {rnum} source {}", quote(src)).ok();
+        }
+        if let Some(dst) = &rule.destination {
+            writeln!(out, "set routing policy rule {rnum} destination {}", quote(dst)).ok();
+        }
+        if let Some(iif) = &rule.inbound_interface {
+            writeln!(out, "set routing policy rule {rnum} inbound-interface {}", quote(iif)).ok();
+        }
+        if let Some(t) = rule.table {
+            writeln!(out, "set routing policy rule {rnum} table {t}").ok();
+        }
+        if rule.disable {
+            writeln!(out, "set routing policy rule {rnum} disable").ok();
+        }
+    }
+    let wf = &config.routing.wan_failover;
+    if wf.enable {
+        writeln!(out, "set routing wan-failover enable").ok();
+    }
+    if !wf.flush_conntrack {
+        writeln!(out, "set routing wan-failover flush-conntrack false").ok();
+    }
+    for (ifname, w) in &wf.interface {
+        if let Some(nh) = &w.next_hop {
+            writeln!(out, "set routing wan-failover interface {ifname} next-hop {}", quote(nh)).ok();
+        }
+        writeln!(out, "set routing wan-failover interface {ifname} priority {}", w.priority).ok();
+        if let Some(t) = &w.probe_target {
+            writeln!(out, "set routing wan-failover interface {ifname} probe-target {}", quote(t)).ok();
+        }
+        writeln!(out, "set routing wan-failover interface {ifname} probe-mode {}", w.probe_mode.as_str()).ok();
+        if let Some(p) = w.probe_port {
+            writeln!(out, "set routing wan-failover interface {ifname} probe-port {p}").ok();
+        }
+        writeln!(out, "set routing wan-failover interface {ifname} interval {}", w.interval_secs).ok();
+        writeln!(out, "set routing wan-failover interface {ifname} fall-count {}", w.fall_count).ok();
+        writeln!(out, "set routing wan-failover interface {ifname} rise-count {}", w.rise_count).ok();
     }
 
     for (cidr, net) in &config.service.dhcp_server.network {

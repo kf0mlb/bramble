@@ -6,6 +6,7 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod plan;
+pub mod pbr;
 pub mod qos;
 pub mod stats;
 
@@ -104,6 +105,10 @@ pub fn reconcile_firewall(config: &Config) -> Result<(), DataplaneError> {
 /// Reconcile the entire dataplane (interfaces, routes, firewall/NAT, and QoS).
 pub fn reconcile_all(config: &Config) -> Result<(), DataplaneError> {
     reconcile_interfaces_and_routes(config)?;
+    match pbr::reconcile_pbr_rules(config) {
+        Ok(()) | Err(DataplaneError::UnsupportedPlatform) => {}
+        Err(e) => return Err(e),
+    }
     reconcile_firewall(config)?;
     match qos::reconcile_qos(config) {
         Ok(()) | Err(DataplaneError::UnsupportedPlatform) => Ok(()),

@@ -255,6 +255,21 @@ impl Config {
             }
         }
 
+        for (&tid, _) in &self.routing.table {
+            if tid == 0 || tid == 253 || tid == 254 || tid == 255 {
+                return Err(ConfigError::Validation(format!(
+                    "routing table ID `{tid}` is reserved by Linux (use 1-252 or >= 256)"
+                )));
+            }
+        }
+        for (&rnum, rule) in &self.routing.policy {
+            if !rule.disable && rule.table.is_none() {
+                return Err(ConfigError::Validation(format!(
+                    "routing policy rule {rnum} requires a target `table`"
+                )));
+            }
+        }
+
         Ok(())
     }
 
@@ -877,11 +892,14 @@ pub struct DestNatRule {
     pub disable: bool,
 }
 
-/// Static and dynamic routing configuration.
+/// Static, policy-based, and failover routing configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoutingConfig {
     pub r#static: BTreeMap<String, StaticRouteConfig>,
+    pub table: BTreeMap<u32, RoutingTableConfig>,
+    pub policy: BTreeMap<u32, PolicyRouteRule>,
+    pub wan_failover: WanFailoverConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -893,6 +911,87 @@ pub struct StaticRouteConfig {
     pub distance: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+/// Custom routing table (`routing table <id> route <prefix>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoutingTableConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub route: BTreeMap<String, StaticRouteConfig>,
+}
+
+/// Policy-Based Routing rule (`routing policy rule <num>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PolicyRouteRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbound_interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+}
+
+/// Dual-WAN / Multi-WAN failover with per-link health probes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WanFailoverConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub flush_conntrack: bool,
+    pub interface: BTreeMap<String, WanInterfaceConfig>,
+}
+
+impl Default for WanFailoverConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            flush_conntrack: true,
+            interface: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WanInterfaceConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_hop: Option<String>,
+    pub priority: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_target: Option<String>,
+    pub probe_mode: NetwatchMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_port: Option<u16>,
+    pub interval_secs: u64,
+    pub fall_count: u32,
+    pub rise_count: u32,
+}
+
+impl Default for WanInterfaceConfig {
+    fn default() -> Self {
+        Self {
+            description: None,
+            next_hop: None,
+            priority: 10,
+            probe_target: None,
+            probe_mode: NetwatchMode::Icmp,
+            probe_port: None,
+            interval_secs: 5,
+            fall_count: 3,
+            rise_count: 2,
+        }
+    }
 }
 
 /// Built-in network services.
@@ -1100,6 +1199,14 @@ impl NetwatchMode {
         match self {
             Self::Icmp => "icmp",
             Self::Tcp => "tcp",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "icmp" => Some(Self::Icmp),
+            "tcp" => Some(Self::Tcp),
+            _ => None,
         }
     }
 }

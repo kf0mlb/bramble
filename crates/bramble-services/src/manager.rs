@@ -12,6 +12,7 @@ use crate::dhcp::{compile_pools, run_dhcp_server};
 use crate::dhcp_client::run_dhcp_client;
 use crate::dns::{DnsBlocklist, run_blocklist_refresher, run_dns_forwarder};
 use crate::edl::{EdlStatus, GeoIpStatus, run_edl_and_geoip_refresher};
+use crate::failover::{WanFailoverStatus, run_wan_failover};
 use crate::lease::LeaseTable;
 use crate::netflow::{NetflowStatus, run_netflow_exporter};
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
@@ -31,6 +32,7 @@ pub struct ServiceManager {
     geoip_status: GeoIpStatus,
     ddns_status: DdnsStatus,
     netflow_status: NetflowStatus,
+    wan_failover_status: WanFailoverStatus,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -51,6 +53,7 @@ impl ServiceManager {
             geoip_status: GeoIpStatus::new(),
             ddns_status: DdnsStatus::new(),
             netflow_status: NetflowStatus::new(),
+            wan_failover_status: WanFailoverStatus::new(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -74,6 +77,10 @@ impl ServiceManager {
 
     pub fn edl_status(&self) -> &EdlStatus {
         &self.edl_status
+    }
+
+    pub fn wan_failover_status(&self) -> &WanFailoverStatus {
+        &self.wan_failover_status
     }
 
     pub fn geoip_status(&self) -> &GeoIpStatus {
@@ -303,6 +310,17 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_netflow_exporter(nf_cfg, status, logger).await;
+            }));
+        }
+
+        // 10. Dual-WAN failover health probe supervisor
+        self.wan_failover_status.configure(&config.routing.wan_failover);
+        if config.routing.wan_failover.enable && !config.routing.wan_failover.interface.is_empty() {
+            let wf_cfg = config.routing.wan_failover.clone();
+            let status = self.wan_failover_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_wan_failover(wf_cfg, status, logger).await;
             }));
         }
 

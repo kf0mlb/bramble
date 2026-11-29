@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use crate::schema::{
     BondHashPolicy, BondingConfig, BondingMode, BridgeConfig, Config, ConfigError, DestNatRule,
     DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig, FirewallAction, FirewallRule, LacpRate,
-    PolicyConfig, PppoeAuto, PppoeConfig, SourceNatRule, StaticRouteConfig, VlanConfig,
-    WireGuardConfig, WireGuardPeerConfig, ZoneConfig, hash_password, normalize_mac, validate_cidr,
-    validate_interface_address, validate_ip,
+    NetwatchMode, PolicyConfig, PolicyRouteRule, PppoeAuto, PppoeConfig, SourceNatRule,
+    StaticRouteConfig, VlanConfig, WireGuardConfig, WireGuardPeerConfig, ZoneConfig,
+    hash_password, normalize_mac, validate_cidr, validate_interface_address, validate_ip,
 };
 
 /// A single completion or contextual-help entry at a configuration path level.
@@ -1334,53 +1334,235 @@ fn delete_nat(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
     Ok(())
 }
 
-fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
-    if need(path, 0, "routing type")? != "static" || need(path, 1, "route")? != "route" {
-        return Err(ConfigError::InvalidPath("expected `routing static route <cidr> ...`".into()));
+fn set_static_route_map(
+    routes: &mut BTreeMap<String, StaticRouteConfig>,
+    path: &[String],
+) -> Result<(), ConfigError> {
+    if need(path, 0, "route")? != "route" {
+        return Err(ConfigError::InvalidPath("expected `route <cidr> ...`".into()));
     }
-    let prefix = need(path, 2, "route prefix")?.to_owned();
+    let prefix = need(path, 1, "route prefix")?.to_owned();
     validate_cidr("static route", &prefix)?;
-    let route = config
-        .routing
-        .r#static
+    let route = routes
         .entry(prefix)
         .or_insert_with(StaticRouteConfig::default);
-    match need(path, 3, "route property")? {
+    match need(path, 2, "route property")? {
         "next-hop" => {
-            let nh = need(path, 4, "next-hop")?;
+            let nh = need(path, 3, "next-hop")?;
             validate_ip("next-hop", nh)?;
             route.next_hop = Some(nh.to_owned());
         }
         "distance" => {
-            let d = need(path, 4, "distance")?;
+            let d = need(path, 3, "distance")?;
             route.distance = Some(d.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
                 field: "distance".into(),
                 value: d.into(),
                 reason: "expected 0-255".into(),
             })?);
         }
-        "description" => route.description = Some(need(path, 4, "description")?.to_owned()),
+        "description" => route.description = Some(need(path, 3, "description")?.to_owned()),
         other => return Err(ConfigError::InvalidPath(format!("route {other}"))),
     }
     Ok(())
 }
 
-fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
-    if need(path, 0, "routing type")? == "static" && need(path, 1, "route")? == "route" {
-        let prefix = need(path, 2, "route prefix")?;
-        if path.len() == 3 {
-            config.routing.r#static.remove(prefix);
-        } else if let Some(route) = config.routing.r#static.get_mut(prefix) {
-            match path[3].as_str() {
-                "next-hop" => route.next_hop = None,
-                "distance" => route.distance = None,
-                "description" => route.description = None,
-                other => return Err(ConfigError::InvalidPath(format!("route {other}"))),
+fn delete_static_route_map(
+    routes: &mut BTreeMap<String, StaticRouteConfig>,
+    path: &[String],
+) -> Result<(), ConfigError> {
+    if need(path, 0, "route")? != "route" {
+        return Err(ConfigError::InvalidPath("expected `route <prefix>`".into()));
+    }
+    let prefix = need(path, 1, "route prefix")?;
+    if path.len() == 2 {
+        routes.remove(prefix);
+    } else if let Some(route) = routes.get_mut(prefix) {
+        match path[2].as_str() {
+            "next-hop" => route.next_hop = None,
+            "distance" => route.distance = None,
+            "description" => route.description = None,
+            other => return Err(ConfigError::InvalidPath(format!("route {other}"))),
+        }
+    }
+    Ok(())
+}
+
+fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "routing type")? {
+        "static" => set_static_route_map(&mut config.routing.r#static, &path[1..])?,
+        "table" => {
+            let tid = parse_u32("routing table", need(path, 1, "table id")?)?;
+            let tbl = config.routing.table.entry(tid).or_default();
+            match need(path, 2, "table property")? {
+                "description" => tbl.description = Some(need(path, 3, "description")?.to_owned()),
+                "route" => set_static_route_map(&mut tbl.route, &path[2..])?,
+                other => return Err(ConfigError::InvalidPath(format!("routing table {other}"))),
             }
         }
-        return Ok(());
+        "policy" => {
+            if need(path, 1, "rule")? != "rule" {
+                return Err(ConfigError::InvalidPath("expected `routing policy rule <num>`".into()));
+            }
+            let rnum = parse_u32("routing policy rule", need(path, 2, "rule number")?)?;
+            let rule = config
+                .routing
+                .policy
+                .entry(rnum)
+                .or_insert_with(PolicyRouteRule::default);
+            match need(path, 3, "policy rule property")? {
+                "description" => rule.description = Some(need(path, 4, "description")?.to_owned()),
+                "source" => {
+                    let cidr = need(path, 4, "source CIDR")?;
+                    validate_cidr("routing policy source", cidr)?;
+                    rule.source = Some(cidr.to_owned());
+                }
+                "destination" => {
+                    let cidr = need(path, 4, "destination CIDR")?;
+                    validate_cidr("routing policy destination", cidr)?;
+                    rule.destination = Some(cidr.to_owned());
+                }
+                "inbound-interface" => {
+                    rule.inbound_interface = Some(need(path, 4, "inbound-interface")?.to_owned());
+                }
+                "table" => {
+                    rule.table = Some(parse_u32("routing policy table", need(path, 4, "table id")?)?);
+                }
+                "disable" => rule.disable = parse_bool_flag(path, 4, "routing policy disable")?,
+                other => return Err(ConfigError::InvalidPath(format!("routing policy {other}"))),
+            }
+        }
+        "wan-failover" => match need(path, 1, "wan-failover property")? {
+            "enable" => {
+                config.routing.wan_failover.enable =
+                    parse_bool_flag(path, 2, "wan-failover enable")?;
+            }
+            "flush-conntrack" => {
+                config.routing.wan_failover.flush_conntrack =
+                    parse_bool_flag(path, 2, "wan-failover flush-conntrack")?;
+            }
+            "interface" => {
+                let ifname = need(path, 2, "wan interface name")?.to_owned();
+                let wan = config
+                    .routing
+                    .wan_failover
+                    .interface
+                    .entry(ifname)
+                    .or_default();
+                match need(path, 3, "wan interface property")? {
+                    "description" => wan.description = Some(need(path, 4, "description")?.to_owned()),
+                    "next-hop" => {
+                        let nh = need(path, 4, "next-hop")?;
+                        validate_ip("wan-failover next-hop", nh)?;
+                        wan.next_hop = Some(nh.to_owned());
+                    }
+                    "priority" => {
+                        wan.priority = parse_u32("wan-failover priority", need(path, 4, "priority")?)?;
+                    }
+                    "probe-target" => {
+                        wan.probe_target = Some(need(path, 4, "probe-target")?.to_owned());
+                    }
+                    "probe-mode" => {
+                        let m = need(path, 4, "icmp|tcp")?;
+                        wan.probe_mode = NetwatchMode::parse_str(m).ok_or_else(|| {
+                            ConfigError::InvalidValue {
+                                field: "wan-failover probe-mode".into(),
+                                value: m.into(),
+                                reason: "expected icmp or tcp".into(),
+                            }
+                        })?;
+                    }
+                    "probe-port" => {
+                        wan.probe_port = Some(parse_port_u16("probe-port", need(path, 4, "port")?)?);
+                    }
+                    "interval" => {
+                        let iv = parse_u32("wan-failover interval", need(path, 4, "seconds")?)? as u64;
+                        if iv == 0 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "wan-failover interval".into(),
+                                value: "0".into(),
+                                reason: "interval must be >= 1 second".into(),
+                            });
+                        }
+                        wan.interval_secs = iv;
+                    }
+                    "fall-count" => {
+                        wan.fall_count =
+                            parse_u32("wan-failover fall-count", need(path, 4, "count")?)?;
+                    }
+                    "rise-count" => {
+                        wan.rise_count =
+                            parse_u32("wan-failover rise-count", need(path, 4, "count")?)?;
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("wan-failover {other}"))),
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("wan-failover {other}"))),
+        },
+        other => return Err(ConfigError::InvalidPath(format!("routing {other}"))),
     }
-    Err(ConfigError::InvalidPath("expected `routing static route <prefix>`".into()))
+    Ok(())
+}
+
+fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    match need(path, 0, "routing type")? {
+        "static" => delete_static_route_map(&mut config.routing.r#static, &path[1..])?,
+        "table" => {
+            let tid = parse_u32("routing table", need(path, 1, "table id")?)?;
+            if path.len() == 2 {
+                config.routing.table.remove(&tid);
+            } else if let Some(tbl) = config.routing.table.get_mut(&tid) {
+                match path[2].as_str() {
+                    "description" => tbl.description = None,
+                    "route" => delete_static_route_map(&mut tbl.route, &path[2..])?,
+                    other => return Err(ConfigError::InvalidPath(format!("routing table {other}"))),
+                }
+            }
+        }
+        "policy" => {
+            if need(path, 1, "rule")? == "rule" {
+                let rnum = parse_u32("rule", need(path, 2, "rule number")?)?;
+                if path.len() == 3 {
+                    config.routing.policy.remove(&rnum);
+                } else if let Some(rule) = config.routing.policy.get_mut(&rnum) {
+                    match path[3].as_str() {
+                        "description" => rule.description = None,
+                        "source" => rule.source = None,
+                        "destination" => rule.destination = None,
+                        "inbound-interface" => rule.inbound_interface = None,
+                        "table" => rule.table = None,
+                        "disable" => rule.disable = false,
+                        other => return Err(ConfigError::InvalidPath(format!("routing policy {other}"))),
+                    }
+                }
+            }
+        }
+        "wan-failover" => match need(path, 1, "wan-failover property")? {
+            "enable" => config.routing.wan_failover.enable = false,
+            "flush-conntrack" => config.routing.wan_failover.flush_conntrack = true,
+            "interface" => {
+                let ifname = need(path, 2, "wan interface name")?;
+                if path.len() == 3 {
+                    config.routing.wan_failover.interface.remove(ifname);
+                } else if let Some(wan) = config.routing.wan_failover.interface.get_mut(ifname) {
+                    match path[3].as_str() {
+                        "description" => wan.description = None,
+                        "next-hop" => wan.next_hop = None,
+                        "priority" => wan.priority = 10,
+                        "probe-target" => wan.probe_target = None,
+                        "probe-mode" => wan.probe_mode = NetwatchMode::Icmp,
+                        "probe-port" => wan.probe_port = None,
+                        "interval" => wan.interval_secs = 5,
+                        "fall-count" => wan.fall_count = 3,
+                        "rise-count" => wan.rise_count = 2,
+                        other => return Err(ConfigError::InvalidPath(format!("wan-failover {other}"))),
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("wan-failover {other}"))),
+        },
+        other => return Err(ConfigError::InvalidPath(format!("routing {other}"))),
+    }
+    Ok(())
 }
 
 fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
@@ -2549,18 +2731,65 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("address", "Internal target IP address"),
             PathOption::new("port", "Internal target port"),
         ],
-        ["routing"] => vec![PathOption::new("static", "Static routes")],
+        ["routing"] => vec![
+            PathOption::new("static", "Static routes (main table)"),
+            PathOption::new("table", "Custom routing tables for Policy-Based Routing"),
+            PathOption::new("policy", "Policy-Based Routing (PBR) rules"),
+            PathOption::new("wan-failover", "Dual-WAN failover with link health probes"),
+        ],
         ["routing", "static"] => vec![PathOption::new("route", "Destination CIDR prefix")],
-        ["routing", "static", "route"] => config
+        ["routing", "table", _, "route"] | ["routing", "static", "route"] => config
             .routing
             .r#static
             .keys()
             .map(|k| PathOption::new(k, "Configured static route"))
             .collect(),
-        ["routing", "static", "route", _] => vec![
+        ["routing", "table", _, "route", _] | ["routing", "static", "route", _] => vec![
             PathOption::new("next-hop", "Next-hop gateway IP address"),
             PathOption::new("distance", "Administrative distance (0-255)"),
             PathOption::new("description", "Route description"),
+        ],
+        ["routing", "table", _] => vec![
+            PathOption::new("description", "Table description"),
+            PathOption::new("route", "Static route inside this table"),
+        ],
+        ["routing", "policy"] => vec![PathOption::new("rule", "Numbered PBR rule")],
+        ["routing", "policy", "rule"] => config
+            .routing
+            .policy
+            .keys()
+            .map(|r| PathOption::new(r.to_string(), "Configured PBR rule"))
+            .collect(),
+        ["routing", "policy", "rule", _] => vec![
+            PathOption::new("description", "Rule description"),
+            PathOption::new("source", "Source CIDR to match"),
+            PathOption::new("destination", "Destination CIDR to match"),
+            PathOption::new("inbound-interface", "Ingress interface to match"),
+            PathOption::new("table", "Target routing table ID"),
+            PathOption::new("disable", "Disable this PBR rule"),
+        ],
+        ["routing", "wan-failover"] => vec![
+            PathOption::new("enable", "Enable Dual-WAN failover supervisor"),
+            PathOption::new("flush-conntrack", "Flush conntrack on failover (true | false)"),
+            PathOption::new("interface", "WAN interface health probe & priority"),
+        ],
+        ["routing", "wan-failover", "interface"] => config
+            .routing
+            .wan_failover
+            .interface
+            .keys()
+            .map(|k| PathOption::new(k, "Configured WAN failover interface"))
+            .collect(),
+        ["routing", "wan-failover", "interface", _] => vec![
+            PathOption::new("description", "WAN link description"),
+            PathOption::new("next-hop", "Gateway IP for default route on this WAN"),
+            PathOption::new("priority", "Preference order (lower = higher priority)"),
+            PathOption::new("probe-target", "Health probe target IP/host (default 1.1.1.1)"),
+            PathOption::new("probe-mode", "Health probe mode (icmp | tcp)"),
+            PathOption::new("probe-port", "TCP port when probe-mode is tcp"),
+            PathOption::new("interval", "Probe interval in seconds (default 5)"),
+            PathOption::new("fall-count", "Consecutive failures to mark down (default 3)"),
+            PathOption::new("rise-count", "Consecutive successes to mark up (default 2)"),
         ],
         ["service"] => vec![
             PathOption::new("dhcp-server", "Built-in DHCPv4 server"),

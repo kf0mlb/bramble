@@ -68,7 +68,7 @@
 - [x] PPPoE client support on WAN / VIF interfaces
 - [x] Port forwarding (DNAT) & Hairpin NAT
 - [x] Per-interface / per-host bandwidth accounting & traffic shaping (`tc` HTB/FQ-CoDel)
-- [ ] Dual-WAN failover & Policy-Based Routing (PBR) with link health probes
+- [x] Dual-WAN failover & Policy-Based Routing (PBR) with link health probes
 - [ ] VRRP active/passive high availability
 
 ## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Telemetry

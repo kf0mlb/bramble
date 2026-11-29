@@ -5,6 +5,7 @@ pub mod dhcp;
 pub mod dhcp_client;
 pub mod dns;
 pub mod edl;
+pub mod failover;
 pub mod lease;
 pub mod manager;
 pub mod netflow;

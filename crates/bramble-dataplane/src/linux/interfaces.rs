@@ -662,51 +662,72 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
         }
     }
 
-    // 4. Reconcile static routes.
+    // 4. Reconcile static routes (main table) and custom routing tables (PBR).
     for (prefix_str, route_cfg) in &config.routing.r#static {
-        let Some(nh_str) = &route_cfg.next_hop else {
-            continue;
-        };
-        let prefix: IpNetwork = prefix_str
-            .parse()
-            .map_err(|e| DataplaneError::Netlink(format!("invalid prefix {prefix_str}: {e}")))?;
-        let nh: IpAddr = nh_str
-            .parse()
-            .map_err(|e| DataplaneError::Netlink(format!("invalid next-hop {nh_str}: {e}")))?;
-
-        match (prefix, nh) {
-            (IpNetwork::V4(net), IpAddr::V4(gw)) => {
-                handle
-                    .route()
-                    .add()
-                    .v4()
-                    .destination_prefix(net.ip(), net.prefix())
-                    .gateway(gw)
-                    .replace()
-                    .execute()
-                    .await
-                    .map_err(|e| DataplaneError::Netlink(format!("route {prefix_str}: {e}")))?;
-            }
-            (IpNetwork::V6(net), IpAddr::V6(gw)) => {
-                handle
-                    .route()
-                    .add()
-                    .v6()
-                    .destination_prefix(net.ip(), net.prefix())
-                    .gateway(gw)
-                    .replace()
-                    .execute()
-                    .await
-                    .map_err(|e| DataplaneError::Netlink(format!("route {prefix_str}: {e}")))?;
-            }
-            _ => {
-                return Err(DataplaneError::Netlink(format!(
-                    "address family mismatch between `{prefix_str}` and `{nh_str}`"
-                )));
-            }
+        apply_static_route(&handle, prefix_str, route_cfg, None).await?;
+    }
+    for (&table_id, tbl) in &config.routing.table {
+        for (prefix_str, route_cfg) in &tbl.route {
+            apply_static_route(&handle, prefix_str, route_cfg, Some(table_id)).await?;
         }
     }
 
+    Ok(())
+}
+
+async fn apply_static_route(
+    handle: &Handle,
+    prefix_str: &str,
+    route_cfg: &bramble_config::schema::StaticRouteConfig,
+    table_id: Option<u32>,
+) -> Result<(), DataplaneError> {
+    let Some(nh_str) = &route_cfg.next_hop else {
+        return Ok(());
+    };
+    let prefix: IpNetwork = prefix_str
+        .parse()
+        .map_err(|e| DataplaneError::Netlink(format!("invalid prefix {prefix_str}: {e}")))?;
+    let nh: IpAddr = nh_str
+        .parse()
+        .map_err(|e| DataplaneError::Netlink(format!("invalid next-hop {nh_str}: {e}")))?;
+
+    match (prefix, nh) {
+        (IpNetwork::V4(net), IpAddr::V4(gw)) => {
+            let mut req = handle
+                .route()
+                .add()
+                .v4()
+                .destination_prefix(net.ip(), net.prefix())
+                .gateway(gw)
+                .replace();
+            if let Some(tid) = table_id {
+                req = req.table_id(tid);
+            }
+            req.execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("route {prefix_str}: {e}")))?;
+        }
+        (IpNetwork::V6(net), IpAddr::V6(gw)) => {
+            let mut req = handle
+                .route()
+                .add()
+                .v6()
+                .destination_prefix(net.ip(), net.prefix())
+                .gateway(gw)
+                .replace();
+            if let Some(tid) = table_id {
+                req = req.table_id(tid);
+            }
+            req.execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("route {prefix_str}: {e}")))?;
+        }
+        _ => {
+            return Err(DataplaneError::Netlink(format!(
+                "address family mismatch between `{prefix_str}` and `{nh_str}`"
+            )));
+        }
+    }
     Ok(())
 }
 

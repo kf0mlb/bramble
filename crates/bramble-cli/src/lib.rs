@@ -805,6 +805,37 @@ impl ShellState {
                 };
                 bramble_dataplane::qos::query_bandwidth_report(section).map_err(|e| e.to_string())
             }
+            Some("wan-failover") => {
+                let Some(svc) = self.services.as_deref() else {
+                    return Ok("WAN failover status unavailable (no service manager).\n".into());
+                };
+                let rows = svc.wan_failover_status().snapshot();
+                if rows.is_empty() {
+                    return Ok("WAN failover is not enabled or has no interfaces configured.\n".into());
+                }
+                let mut out = String::from("WAN Failover Status:\n");
+                out.push_str(&format!(
+                    "  {:<12} {:>4} {:<8} {:<8} {:<16} {:>8} {:<16}\n",
+                    "Interface", "Prio", "State", "Active", "Probe Target", "RTT", "Next-Hop"
+                ));
+                for r in rows {
+                    let rtt = r
+                        .last_rtt_ms
+                        .map(|ms| format!("{ms} ms"))
+                        .unwrap_or_else(|| "-".into());
+                    out.push_str(&format!(
+                        "  {:<12} {:>4} {:<8} {:<8} {:<16} {:>8} {:<16}\n",
+                        r.interface,
+                        r.priority,
+                        r.state.as_str(),
+                        if r.active { "*" } else { "-" },
+                        r.probe_target,
+                        rtt,
+                        r.next_hop.as_deref().unwrap_or("dev")
+                    ));
+                }
+                Ok(out)
+            }
             Some("dns") if matches!(args.get(1).map(String::as_str), Some("blocklist")) => {
                 let guard = self.store.lock().expect("config store lock");
                 let tz = guard.running().system.time_zone.clone();
@@ -1365,6 +1396,7 @@ impl Completer for BrambleHelper {
                 "netflow",
                 "qos",
                 "bandwidth",
+                "wan-failover",
                 "dns",
                 "system",
                 "interfaces",
