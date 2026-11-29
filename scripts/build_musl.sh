@@ -35,12 +35,26 @@ if ! command -v "$CC_BIN" >/dev/null 2>&1; then
     exit 1
 fi
 
-rustup target add "$TARGET" >/dev/null 2>&1 || true
+rustup target add "$TARGET" || true
+
+# Ensure Linux kernel UAPI headers (linux/types.h, asm/types.h) are visible to musl-gcc.
+mkdir -p "$SYSROOT/src" "$SYSROOT/include" "$SYSROOT/lib/pkgconfig"
+if [[ -d /usr/include/linux ]] && [[ ! -e "$SYSROOT/include/linux" ]]; then
+    ln -s /usr/include/linux "$SYSROOT/include/linux"
+fi
+if [[ -d /usr/include/asm-generic ]] && [[ ! -e "$SYSROOT/include/asm-generic" ]]; then
+    ln -s /usr/include/asm-generic "$SYSROOT/include/asm-generic"
+fi
+for asm_dir in /usr/include/"${HOST_TRIPLE%%-*}"-linux-gnu/asm /usr/include/asm; do
+    if [[ -d "$asm_dir" ]] && [[ ! -e "$SYSROOT/include/asm" ]]; then
+        ln -s "$asm_dir" "$SYSROOT/include/asm"
+        break
+    fi
+done
 
 # Build static libmnl.a + libnftnl.a once per target so nftnl-sys / mnl-sys link statically.
 LIBMNL_VER="1.0.5"
 LIBNFTNL_VER="1.2.6"
-mkdir -p "$SYSROOT/src" "$SYSROOT/lib/pkgconfig"
 
 if [[ ! -f "$SYSROOT/lib/libmnl.a" ]]; then
     echo "[musl] Building static libmnl-$LIBMNL_VER for $TARGET..."
@@ -48,7 +62,7 @@ if [[ ! -f "$SYSROOT/lib/libmnl.a" ]]; then
     tar -xjf "$SYSROOT/src/libmnl.tar.bz2" -C "$SYSROOT/src"
     (
         cd "$SYSROOT/src/libmnl-${LIBMNL_VER}"
-        CC="$CC_BIN" ./configure --host="$HOST_TRIPLE" --prefix="$SYSROOT" --enable-static --disable-shared
+        CC="$CC_BIN" CFLAGS="-O2 -I$SYSROOT/include" ./configure --host="$HOST_TRIPLE" --prefix="$SYSROOT" --enable-static --disable-shared
         make -j"$(nproc)" && make install
     )
 fi
@@ -62,12 +76,13 @@ if [[ ! -f "$SYSROOT/lib/libnftnl.a" ]]; then
         PKG_CONFIG_PATH="$SYSROOT/lib/pkgconfig" \
         LIBMNL_CFLAGS="-I$SYSROOT/include" \
         LIBMNL_LIBS="-L$SYSROOT/lib -lmnl" \
-        CC="$CC_BIN" ./configure --host="$HOST_TRIPLE" --prefix="$SYSROOT" --enable-static --disable-shared
+        CC="$CC_BIN" CFLAGS="-O2 -I$SYSROOT/include" ./configure --host="$HOST_TRIPLE" --prefix="$SYSROOT" --enable-static --disable-shared
         make -j"$(nproc)" && make install
     )
 fi
 
 export CC="$CC_BIN"
+export CFLAGS="-I$SYSROOT/include ${CFLAGS:-}"
 export PKG_CONFIG_ALLOW_CROSS=1
 export PKG_CONFIG_PATH="$SYSROOT/lib/pkgconfig"
 export LIBMNL_LIB_DIR="$SYSROOT/lib"
