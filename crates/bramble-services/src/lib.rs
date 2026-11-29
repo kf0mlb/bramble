@@ -16,6 +16,7 @@ pub mod netwatch;
 pub mod ntp;
 pub mod pppoe;
 pub mod reflector;
+pub mod routing_proto;
 pub mod snmp;
 pub mod syslog;
 pub mod upgrade;

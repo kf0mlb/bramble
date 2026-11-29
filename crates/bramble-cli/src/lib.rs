@@ -224,6 +224,18 @@ impl ShellState {
                         description: "Show SSDP relay interfaces and relayed packets",
                     },
                     PathOption {
+                        name: "bgp".into(),
+                        description: "Show BGP-4 neighbor summary",
+                    },
+                    PathOption {
+                        name: "ospf".into(),
+                        description: "Show OSPFv2 neighbor table",
+                    },
+                    PathOption {
+                        name: "ecmp".into(),
+                        description: "Show ECMP weighted multipath next-hops",
+                    },
+                    PathOption {
                         name: "system".into(),
                         description: "Show system status, image, or commit history",
                     },
@@ -916,6 +928,41 @@ impl ShellState {
                     r.interface.join(", ")
                 ))
             }
+            Some("bgp") => {
+                let guard = self.store.lock().expect("config store lock");
+                let Some(svc) = self.services.as_deref() else {
+                    return Ok("BGP status unavailable (no service manager).\n".into());
+                };
+                Ok(bramble_services::routing_proto::format_bgp_summary(
+                    guard.running(),
+                    svc.routing_status(),
+                ))
+            }
+            Some("ospf") => {
+                let guard = self.store.lock().expect("config store lock");
+                let Some(svc) = self.services.as_deref() else {
+                    return Ok("OSPF status unavailable (no service manager).\n".into());
+                };
+                Ok(bramble_services::routing_proto::format_ospf_neighbors(
+                    guard.running(),
+                    svc.routing_status(),
+                ))
+            }
+            Some("ecmp") => {
+                let guard = self.store.lock().expect("config store lock");
+                let hops = bramble_dataplane::pbr::collect_ecmp_nexthops(guard.running());
+                if hops.is_empty() {
+                    return Ok("ECMP multipath is disabled or has no active next-hops.\n".into());
+                }
+                let mut out = String::from("ECMP Multipath Default Route Next-Hops:\n");
+                for (gw, w, iface) in hops {
+                    out.push_str(&format!(
+                        "  via {gw} weight {w}{}\n",
+                        iface.map(|i| format!(" dev {i}")).unwrap_or_default()
+                    ));
+                }
+                Ok(out)
+            }
             Some("bandwidth") => {
                 let section = match args.get(1).map(String::as_str) {
                     None => None,
@@ -1563,6 +1610,9 @@ impl Completer for BrambleHelper {
                 "metrics",
                 "mdns",
                 "ssdp",
+                "bgp",
+                "ospf",
+                "ecmp",
                 "bandwidth",
                 "wan-failover",
                 "vrrp",

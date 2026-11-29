@@ -24,6 +24,9 @@ use crate::reflector::{
     MDNS_MCAST_ADDR, MDNS_PORT, ReflectorStatus, SSDP_MCAST_ADDR, SSDP_PORT,
     run_multicast_reflector,
 };
+use crate::routing_proto::{
+    DynamicRoutingStatus, run_bgp_daemon, run_ipv6_services, run_ospf_daemon,
+};
 use crate::snmp::{SnmpStatus, run_snmp_agent};
 use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
 use crate::vrrp::{VrrpStatus, run_vrrp_group};
@@ -45,6 +48,7 @@ pub struct ServiceManager {
     ipsec_status: IpsecStatus,
     snmp_status: SnmpStatus,
     reflector_status: ReflectorStatus,
+    routing_status: DynamicRoutingStatus,
     started_at: std::time::Instant,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -71,6 +75,7 @@ impl ServiceManager {
             ipsec_status: IpsecStatus::new(),
             snmp_status: SnmpStatus::new(),
             reflector_status: ReflectorStatus::new(),
+            routing_status: DynamicRoutingStatus::new(),
             started_at: std::time::Instant::now(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
@@ -135,6 +140,10 @@ impl ServiceManager {
 
     pub fn reflector_status(&self) -> &ReflectorStatus {
         &self.reflector_status
+    }
+
+    pub fn routing_status(&self) -> &DynamicRoutingStatus {
+        &self.routing_status
     }
 
     /// Stop previous service tasks and start tasks for the newly committed `config`.
@@ -476,6 +485,32 @@ impl ServiceManager {
                     logger,
                 )
                 .await;
+            }));
+        }
+
+        // 16. Dynamic routing (BGP-4, OSPFv2) and IPv6 RA / DHCPv6-PD
+        if !config.routing.bgp.is_empty() {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_bgp_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if !config.routing.ospf.area.is_empty() || config.routing.ospf.router_id.is_some() {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_ospf_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if !config.routing.ipv6.ra.is_empty() || !config.routing.ipv6.dhcpv6_pd.is_empty() {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_ipv6_services(cfg_clone, st, log).await;
             }));
         }
 

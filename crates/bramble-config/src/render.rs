@@ -511,10 +511,18 @@ pub fn render_curly(config: &Config) -> String {
     // routing
     let wf = &config.routing.wan_failover;
     let has_wf = wf.enable || !wf.flush_conntrack || !wf.interface.is_empty();
+    let has_dyn = !config.routing.bgp.is_empty()
+        || config.routing.ospf.router_id.is_some()
+        || !config.routing.ospf.area.is_empty()
+        || config.routing.ecmp.enable
+        || !config.routing.ecmp.nexthop.is_empty()
+        || !config.routing.ipv6.ra.is_empty()
+        || !config.routing.ipv6.dhcpv6_pd.is_empty();
     if !config.routing.r#static.is_empty()
         || !config.routing.table.is_empty()
         || !config.routing.policy.is_empty()
         || has_wf
+        || has_dyn
     {
         writeln!(out, "routing {{").ok();
         if !config.routing.r#static.is_empty() {
@@ -598,6 +606,111 @@ pub fn render_curly(config: &Config) -> String {
                 writeln!(out, "            interval {}", w.interval_secs).ok();
                 writeln!(out, "            fall-count {}", w.fall_count).ok();
                 writeln!(out, "            rise-count {}", w.rise_count).ok();
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        for (&asn, bgp) in &config.routing.bgp {
+            writeln!(out, "    bgp {asn} {{").ok();
+            if let Some(rid) = &bgp.router_id {
+                writeln!(out, "        router-id {}", quote(rid)).ok();
+            }
+            for net in &bgp.network {
+                writeln!(out, "        network {}", quote(net)).ok();
+            }
+            for (nip, nbr) in &bgp.neighbor {
+                writeln!(out, "        neighbor {nip} {{").ok();
+                if let Some(ras) = nbr.remote_as {
+                    writeln!(out, "            remote-as {ras}").ok();
+                }
+                if let Some(d) = &nbr.description {
+                    writeln!(out, "            description {}", quote(d)).ok();
+                }
+                if let Some(mh) = nbr.ebgp_multihop {
+                    writeln!(out, "            ebgp-multihop {mh}").ok();
+                }
+                if nbr.disable {
+                    writeln!(out, "            disable").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let ospf = &config.routing.ospf;
+        if ospf.router_id.is_some()
+            || !ospf.area.is_empty()
+            || !ospf.passive_interface.is_empty()
+            || ospf.default_information_originate
+        {
+            writeln!(out, "    ospf {{").ok();
+            if let Some(rid) = &ospf.router_id {
+                writeln!(out, "        router-id {}", quote(rid)).ok();
+            }
+            for (aid, area) in &ospf.area {
+                writeln!(out, "        area {aid} {{").ok();
+                for net in &area.network {
+                    writeln!(out, "            network {}", quote(net)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            for iface in &ospf.passive_interface {
+                writeln!(out, "        passive-interface {}", quote(iface)).ok();
+            }
+            if ospf.default_information_originate {
+                writeln!(out, "        default-information originate").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let ecmp = &config.routing.ecmp;
+        if ecmp.enable || !ecmp.nexthop.is_empty() {
+            writeln!(out, "    ecmp {{").ok();
+            if ecmp.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            for (nh_ip, nh) in &ecmp.nexthop {
+                writeln!(out, "        next-hop {nh_ip} {{").ok();
+                writeln!(out, "            weight {}", nh.weight).ok();
+                if let Some(i) = &nh.interface {
+                    writeln!(out, "            interface {}", quote(i)).ok();
+                }
+                if nh.disable {
+                    writeln!(out, "            disable").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let v6 = &config.routing.ipv6;
+        if !v6.ra.is_empty() || !v6.dhcpv6_pd.is_empty() {
+            writeln!(out, "    ipv6 {{").ok();
+            for (iface, ra) in &v6.ra {
+                writeln!(out, "        ra {iface} {{").ok();
+                for p in &ra.prefix {
+                    writeln!(out, "            prefix {}", quote(p)).ok();
+                }
+                if ra.managed {
+                    writeln!(out, "            managed true").ok();
+                }
+                if ra.other_config {
+                    writeln!(out, "            other-config true").ok();
+                }
+                for r in &ra.rdnss {
+                    writeln!(out, "            rdnss {}", quote(r)).ok();
+                }
+                if ra.disable {
+                    writeln!(out, "            disable").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            for (wan, pd) in &v6.dhcpv6_pd {
+                writeln!(out, "        dhcpv6-pd {wan} {{").ok();
+                writeln!(out, "            prefix-length {}", pd.prefix_len).ok();
+                for (lan, sla) in &pd.delegate_to {
+                    writeln!(out, "            interface {lan} sla-id {sla}").ok();
+                }
+                if pd.disable {
+                    writeln!(out, "            disable").ok();
+                }
                 writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();
@@ -1455,6 +1568,82 @@ pub fn render_commands(config: &Config) -> String {
         writeln!(out, "set routing wan-failover interface {ifname} interval {}", w.interval_secs).ok();
         writeln!(out, "set routing wan-failover interface {ifname} fall-count {}", w.fall_count).ok();
         writeln!(out, "set routing wan-failover interface {ifname} rise-count {}", w.rise_count).ok();
+    }
+    for (&asn, bgp) in &config.routing.bgp {
+        if let Some(rid) = &bgp.router_id {
+            writeln!(out, "set routing bgp {asn} router-id {}", quote(rid)).ok();
+        }
+        for net in &bgp.network {
+            writeln!(out, "set routing bgp {asn} network {}", quote(net)).ok();
+        }
+        for (nip, nbr) in &bgp.neighbor {
+            if let Some(ras) = nbr.remote_as {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} remote-as {ras}").ok();
+            }
+            if let Some(d) = &nbr.description {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} description {}", quote(d)).ok();
+            }
+            if let Some(mh) = nbr.ebgp_multihop {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} ebgp-multihop {mh}").ok();
+            }
+            if nbr.disable {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} disable").ok();
+            }
+        }
+    }
+    let ospf = &config.routing.ospf;
+    if let Some(rid) = &ospf.router_id {
+        writeln!(out, "set routing ospf router-id {}", quote(rid)).ok();
+    }
+    for (aid, area) in &ospf.area {
+        for net in &area.network {
+            writeln!(out, "set routing ospf area {aid} network {}", quote(net)).ok();
+        }
+    }
+    for iface in &ospf.passive_interface {
+        writeln!(out, "set routing ospf passive-interface {}", quote(iface)).ok();
+    }
+    if ospf.default_information_originate {
+        writeln!(out, "set routing ospf default-information originate").ok();
+    }
+    let ecmp = &config.routing.ecmp;
+    if ecmp.enable {
+        writeln!(out, "set routing ecmp enable true").ok();
+    }
+    for (nh_ip, nh) in &ecmp.nexthop {
+        writeln!(out, "set routing ecmp next-hop {nh_ip} weight {}", nh.weight).ok();
+        if let Some(i) = &nh.interface {
+            writeln!(out, "set routing ecmp next-hop {nh_ip} interface {}", quote(i)).ok();
+        }
+        if nh.disable {
+            writeln!(out, "set routing ecmp next-hop {nh_ip} disable").ok();
+        }
+    }
+    for (iface, ra) in &config.routing.ipv6.ra {
+        for p in &ra.prefix {
+            writeln!(out, "set routing ipv6 ra {iface} prefix {}", quote(p)).ok();
+        }
+        if ra.managed {
+            writeln!(out, "set routing ipv6 ra {iface} managed true").ok();
+        }
+        if ra.other_config {
+            writeln!(out, "set routing ipv6 ra {iface} other-config true").ok();
+        }
+        for r in &ra.rdnss {
+            writeln!(out, "set routing ipv6 ra {iface} rdnss {}", quote(r)).ok();
+        }
+        if ra.disable {
+            writeln!(out, "set routing ipv6 ra {iface} disable").ok();
+        }
+    }
+    for (wan, pd) in &config.routing.ipv6.dhcpv6_pd {
+        writeln!(out, "set routing ipv6 dhcpv6-pd {wan} prefix-length {}", pd.prefix_len).ok();
+        for (lan, sla) in &pd.delegate_to {
+            writeln!(out, "set routing ipv6 dhcpv6-pd {wan} interface {lan} sla-id {sla}").ok();
+        }
+        if pd.disable {
+            writeln!(out, "set routing ipv6 dhcpv6-pd {wan} disable").ok();
+        }
     }
 
     let d = &config.service.dhcp_server;

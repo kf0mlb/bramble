@@ -34,6 +34,21 @@ pub fn build_pbr_rule_args(rule_num: u32, rule: &PolicyRouteRule) -> Option<Vec<
     Some(args)
 }
 
+/// Collect active weighted ECMP next-hops `(gateway, weight, interface)` from config.
+pub fn collect_ecmp_nexthops(config: &Config) -> Vec<(String, u8, Option<String>)> {
+    if !config.routing.ecmp.enable {
+        return Vec::new();
+    }
+    config
+        .routing
+        .ecmp
+        .nexthop
+        .iter()
+        .filter(|(_, nh)| !nh.disable)
+        .map(|(ip, nh)| (ip.clone(), nh.weight, nh.interface.clone()))
+        .collect()
+}
+
 /// Select the highest-priority (lowest `priority` value) healthy WAN interface.
 /// Falls back to the lowest `priority` interface if all WANs are currently down.
 pub fn select_active_wan(candidates: &[(String, u32, bool)]) -> Option<String> {

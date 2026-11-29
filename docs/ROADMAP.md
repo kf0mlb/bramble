@@ -74,7 +74,7 @@
 ## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Telemetry
 - [x] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
 - [x] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
-- [ ] Dynamic routing (OSPF / BGP), ECMP / weighted multipath WAN load balancing, and IPv6 RA / DHCPv6-PD
+- [x] Dynamic routing (OSPF / BGP), ECMP / weighted multipath WAN load balancing, and IPv6 RA / DHCPv6-PD
 - [x] mDNS / SSDP reflector across VLANs/zones
 - [x] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint
 

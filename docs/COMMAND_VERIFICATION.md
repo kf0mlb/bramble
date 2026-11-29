@@ -83,3 +83,4 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [ ] IPsec (`set vpn ipsec ...`, `show vpn ipsec sa`, `show vpn ipsec status`)
 - [ ] SNMPv2c/v3 & Prometheus (`set service snmp ...`, `set service metrics enable true`, `show snmp`, `show metrics`)
 - [ ] mDNS / SSDP reflector (`set service mdns repeater interface ...`, `set service ssdp-relay interface ...`, `show mdns`, `show ssdp`)
+- [ ] Dynamic routing, ECMP & IPv6 (`set routing bgp ...`, `set routing ospf ...`, `set routing ecmp ...`, `set routing ipv6 ...`, `show bgp`, `show ospf`, `show ecmp`)

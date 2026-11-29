@@ -1528,6 +1528,185 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             }
             other => return Err(ConfigError::InvalidPath(format!("wan-failover {other}"))),
         },
+        "bgp" => {
+            let asn = parse_u32("bgp asn", need(path, 1, "bgp ASN")?)?;
+            let bgp = config.routing.bgp.entry(asn).or_default();
+            if path.len() <= 2 {
+                return Ok(());
+            }
+            match need(path, 2, "bgp field")? {
+                "router-id" => {
+                    let ip = need(path, 3, "router-id")?;
+                    ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                        field: "router-id".into(),
+                        value: ip.into(),
+                        reason: "expected IPv4 router-id".into(),
+                    })?;
+                    bgp.router_id = Some(ip.to_owned());
+                }
+                "network" => {
+                    let cidr = need(path, 3, "network")?;
+                    validate_cidr("bgp network", cidr)?;
+                    push_unique(&mut bgp.network, cidr);
+                }
+                "neighbor" => {
+                    let nip = need(path, 3, "neighbor IP")?;
+                    nip.parse::<std::net::IpAddr>().map_err(|_| ConfigError::InvalidValue {
+                        field: "neighbor".into(),
+                        value: nip.into(),
+                        reason: "expected neighbor IP address".into(),
+                    })?;
+                    let nbr = bgp.neighbor.entry(nip.to_owned()).or_default();
+                    if path.len() <= 4 {
+                        return Ok(());
+                    }
+                    match need(path, 4, "neighbor field")? {
+                        "remote-as" => {
+                            nbr.remote_as = Some(parse_u32("remote-as", need(path, 5, "remote-as")?)?);
+                        }
+                        "description" => {
+                            nbr.description = Some(need(path, 5, "description")?.to_owned());
+                        }
+                        "ebgp-multihop" => {
+                            let s = need(path, 5, "ebgp-multihop")?;
+                            nbr.ebgp_multihop = Some(s.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                field: "ebgp-multihop".into(),
+                                value: s.into(),
+                                reason: "expected TTL 1-255".into(),
+                            })?);
+                        }
+                        "disable" => nbr.disable = parse_bool_flag(path, 5, "bgp neighbor disable")?,
+                        other => return Err(ConfigError::InvalidPath(format!("bgp neighbor {other}"))),
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("bgp {other}"))),
+            }
+        }
+        "ospf" => match need(path, 1, "ospf field")? {
+            "router-id" => {
+                let ip = need(path, 2, "router-id")?;
+                ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "router-id".into(),
+                    value: ip.into(),
+                    reason: "expected IPv4 router-id".into(),
+                })?;
+                config.routing.ospf.router_id = Some(ip.to_owned());
+            }
+            "area" => {
+                let area_id = need(path, 2, "area id")?.to_owned();
+                let area = config.routing.ospf.area.entry(area_id).or_default();
+                if path.len() > 3 {
+                    if need(path, 3, "area field")? != "network" {
+                        return Err(ConfigError::InvalidPath(format!("ospf area {}", path[3])));
+                    }
+                    let cidr = need(path, 4, "network")?;
+                    validate_cidr("ospf network", cidr)?;
+                    push_unique(&mut area.network, cidr);
+                }
+            }
+            "passive-interface" => {
+                let iface = need(path, 2, "passive-interface")?;
+                push_unique(&mut config.routing.ospf.passive_interface, iface);
+            }
+            "default-information" => {
+                if need(path, 2, "default-information")? != "originate" {
+                    return Err(ConfigError::InvalidPath(format!("ospf default-information {}", path[2])));
+                }
+                config.routing.ospf.default_information_originate = true;
+            }
+            other => return Err(ConfigError::InvalidPath(format!("ospf {other}"))),
+        },
+        "ecmp" => match need(path, 1, "ecmp field")? {
+            "enable" => config.routing.ecmp.enable = parse_bool_flag(path, 2, "ecmp enable")?,
+            "next-hop" => {
+                let nh_ip = need(path, 2, "next-hop IP")?;
+                nh_ip.parse::<std::net::IpAddr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "next-hop".into(),
+                    value: nh_ip.into(),
+                    reason: "expected IP address".into(),
+                })?;
+                let nh = config.routing.ecmp.nexthop.entry(nh_ip.to_owned()).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "next-hop field")? {
+                        "weight" => {
+                            let s = need(path, 4, "weight")?;
+                            nh.weight = s.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                field: "weight".into(),
+                                value: s.into(),
+                                reason: "expected weight 1-255".into(),
+                            })?;
+                        }
+                        "interface" => {
+                            nh.interface = Some(need(path, 4, "interface")?.to_owned());
+                        }
+                        "disable" => nh.disable = parse_bool_flag(path, 4, "ecmp next-hop disable")?,
+                        other => return Err(ConfigError::InvalidPath(format!("ecmp next-hop {other}"))),
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("ecmp {other}"))),
+        },
+        "ipv6" => match need(path, 1, "ipv6 field")? {
+            "ra" => {
+                let iface = need(path, 2, "interface")?.to_owned();
+                let ra = config.routing.ipv6.ra.entry(iface).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "ra field")? {
+                        "prefix" => {
+                            let pfx = need(path, 4, "prefix")?;
+                            validate_cidr("ipv6 ra prefix", pfx)?;
+                            push_unique(&mut ra.prefix, pfx);
+                        }
+                        "managed" => ra.managed = parse_bool_flag(path, 4, "ra managed")?,
+                        "other-config" => ra.other_config = parse_bool_flag(path, 4, "ra other-config")?,
+                        "rdnss" => {
+                            let ip = need(path, 4, "rdnss")?;
+                            ip.parse::<std::net::Ipv6Addr>().map_err(|_| ConfigError::InvalidValue {
+                                field: "rdnss".into(),
+                                value: ip.into(),
+                                reason: "expected IPv6 address".into(),
+                            })?;
+                            push_unique(&mut ra.rdnss, ip);
+                        }
+                        "disable" => ra.disable = parse_bool_flag(path, 4, "ra disable")?,
+                        other => return Err(ConfigError::InvalidPath(format!("ipv6 ra {other}"))),
+                    }
+                }
+            }
+            "dhcpv6-pd" => {
+                let wan = need(path, 2, "wan interface")?.to_owned();
+                let pd = config.routing.ipv6.dhcpv6_pd.entry(wan).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "dhcpv6-pd field")? {
+                        "prefix-length" => {
+                            let s = need(path, 4, "prefix-length")?;
+                            pd.prefix_len = s.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                field: "prefix-length".into(),
+                                value: s.into(),
+                                reason: "expected 48-64".into(),
+                            })?;
+                        }
+                        "interface" => {
+                            let lan = need(path, 4, "lan interface")?.to_owned();
+                            let sla = if path.get(5).map(String::as_str) == Some("sla-id") {
+                                let s = need(path, 6, "sla-id")?;
+                                s.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "sla-id".into(),
+                                    value: s.into(),
+                                    reason: "expected integer 0-255".into(),
+                                })?
+                            } else {
+                                0
+                            };
+                            pd.delegate_to.insert(lan, sla);
+                        }
+                        "disable" => pd.disable = parse_bool_flag(path, 4, "dhcpv6-pd disable")?,
+                        other => return Err(ConfigError::InvalidPath(format!("ipv6 dhcpv6-pd {other}"))),
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("ipv6 {other}"))),
+        },
         other => return Err(ConfigError::InvalidPath(format!("routing {other}"))),
     }
     Ok(())
@@ -1590,6 +1769,110 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
             }
             other => return Err(ConfigError::InvalidPath(format!("wan-failover {other}"))),
         },
+        "bgp" => {
+            if let Some(asn_s) = path.get(1) {
+                let asn = parse_u32("bgp asn", asn_s)?;
+                if path.len() == 2 {
+                    config.routing.bgp.remove(&asn);
+                } else if let Some(bgp) = config.routing.bgp.get_mut(&asn) {
+                    match path[2].as_str() {
+                        "router-id" => bgp.router_id = None,
+                        "network" => {
+                            if let Some(n) = path.get(3) {
+                                bgp.network.retain(|x| x != n);
+                            } else {
+                                bgp.network.clear();
+                            }
+                        }
+                        "neighbor" => {
+                            if let Some(nip) = path.get(3) {
+                                if path.len() == 4 {
+                                    bgp.neighbor.remove(nip);
+                                } else if let Some(nbr) = bgp.neighbor.get_mut(nip) {
+                                    match path[4].as_str() {
+                                        "remote-as" => nbr.remote_as = None,
+                                        "description" => nbr.description = None,
+                                        "ebgp-multihop" => nbr.ebgp_multihop = None,
+                                        "disable" => nbr.disable = false,
+                                        other => return Err(ConfigError::InvalidPath(format!("bgp neighbor {other}"))),
+                                    }
+                                }
+                            } else {
+                                bgp.neighbor.clear();
+                            }
+                        }
+                        other => return Err(ConfigError::InvalidPath(format!("bgp {other}"))),
+                    }
+                }
+            } else {
+                config.routing.bgp.clear();
+            }
+        }
+        "ospf" => {
+            if path.len() == 1 {
+                config.routing.ospf = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "router-id" => config.routing.ospf.router_id = None,
+                    "area" => {
+                        if let Some(a) = path.get(2) {
+                            config.routing.ospf.area.remove(a);
+                        } else {
+                            config.routing.ospf.area.clear();
+                        }
+                    }
+                    "passive-interface" => {
+                        if let Some(i) = path.get(2) {
+                            config.routing.ospf.passive_interface.retain(|x| x != i);
+                        } else {
+                            config.routing.ospf.passive_interface.clear();
+                        }
+                    }
+                    "default-information" => config.routing.ospf.default_information_originate = false,
+                    other => return Err(ConfigError::InvalidPath(format!("ospf {other}"))),
+                }
+            }
+        }
+        "ecmp" => {
+            if path.len() == 1 {
+                config.routing.ecmp = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.ecmp.enable = false,
+                    "next-hop" => {
+                        if let Some(nh) = path.get(2) {
+                            config.routing.ecmp.nexthop.remove(nh);
+                        } else {
+                            config.routing.ecmp.nexthop.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("ecmp {other}"))),
+                }
+            }
+        }
+        "ipv6" => {
+            if path.len() == 1 {
+                config.routing.ipv6 = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "ra" => {
+                        if let Some(i) = path.get(2) {
+                            config.routing.ipv6.ra.remove(i);
+                        } else {
+                            config.routing.ipv6.ra.clear();
+                        }
+                    }
+                    "dhcpv6-pd" => {
+                        if let Some(w) = path.get(2) {
+                            config.routing.ipv6.dhcpv6_pd.remove(w);
+                        } else {
+                            config.routing.ipv6.dhcpv6_pd.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("ipv6 {other}"))),
+                }
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("routing {other}"))),
     }
     Ok(())
@@ -3582,6 +3865,40 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("table", "Custom routing tables for Policy-Based Routing"),
             PathOption::new("policy", "Policy-Based Routing (PBR) rules"),
             PathOption::new("wan-failover", "Dual-WAN failover with link health probes"),
+            PathOption::new("bgp", "BGP-4 dynamic routing (AS number)"),
+            PathOption::new("ospf", "OSPFv2 dynamic routing"),
+            PathOption::new("ecmp", "ECMP weighted multipath WAN load balancing"),
+            PathOption::new("ipv6", "IPv6 Router Advertisement (RA) & DHCPv6-PD"),
+        ],
+        ["routing", "bgp", _] => vec![
+            PathOption::new("router-id", "BGP IPv4 router-id"),
+            PathOption::new("network", "Originate IPv4/IPv6 CIDR prefix"),
+            PathOption::new("neighbor", "BGP peer IP address"),
+        ],
+        ["routing", "bgp", _, "neighbor", _] => vec![
+            PathOption::new("remote-as", "Peer autonomous system number"),
+            PathOption::new("description", "Neighbor description"),
+            PathOption::new("ebgp-multihop", "eBGP multihop TTL"),
+            PathOption::new("disable", "Administratively shut down neighbor"),
+        ],
+        ["routing", "ospf"] => vec![
+            PathOption::new("router-id", "OSPF IPv4 router-id"),
+            PathOption::new("area", "OSPF area ID (e.g. 0.0.0.0)"),
+            PathOption::new("passive-interface", "Suppress OSPF Hellos on interface"),
+            PathOption::new("default-information", "Originate default route"),
+        ],
+        ["routing", "ecmp"] => vec![
+            PathOption::new("enable", "Enable weighted ECMP multipath default route"),
+            PathOption::new("next-hop", "Multipath gateway IP address"),
+        ],
+        ["routing", "ecmp", "next-hop", _] => vec![
+            PathOption::new("weight", "Relative traffic weight (1-255)"),
+            PathOption::new("interface", "Egress WAN interface"),
+            PathOption::new("disable", "Exclude next-hop from multipath"),
+        ],
+        ["routing", "ipv6"] => vec![
+            PathOption::new("ra", "IPv6 Router Advertisement (SLAAC/RDNSS) per interface"),
+            PathOption::new("dhcpv6-pd", "DHCPv6 Prefix Delegation client on WAN interface"),
         ],
         ["routing", "static"] => vec![PathOption::new("route", "Destination CIDR prefix")],
         ["routing", "table", _, "route"] | ["routing", "static", "route"] => config

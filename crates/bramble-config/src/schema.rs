@@ -342,6 +342,33 @@ impl Config {
             }
         }
 
+        for (&asn, bgp) in &self.routing.bgp {
+            if asn == 0 {
+                return Err(ConfigError::Validation("routing bgp ASN cannot be 0".into()));
+            }
+            for (nbr_ip, nbr) in &bgp.neighbor {
+                if !nbr.disable && nbr.remote_as.is_none() {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bgp {asn} neighbor `{nbr_ip}` requires `remote-as`"
+                    )));
+                }
+            }
+        }
+        for (nh_ip, nh) in &self.routing.ecmp.nexthop {
+            if !nh.disable && nh.weight == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "routing ecmp next-hop `{nh_ip}` weight must be >= 1"
+                )));
+            }
+        }
+        for (wan_if, pd) in &self.routing.ipv6.dhcpv6_pd {
+            if !pd.disable && !(48..=64).contains(&pd.prefix_len) {
+                return Err(ConfigError::Validation(format!(
+                    "routing ipv6 dhcpv6-pd `{wan_if}` prefix-length must be 48-64"
+                )));
+            }
+        }
+
         for (peer_addr, peer) in &self.vpn.ipsec.site_to_site.peer {
             if peer.disable {
                 continue;
@@ -1012,6 +1039,10 @@ pub struct RoutingConfig {
     pub table: BTreeMap<u32, RoutingTableConfig>,
     pub policy: BTreeMap<u32, PolicyRouteRule>,
     pub wan_failover: WanFailoverConfig,
+    pub bgp: BTreeMap<u32, BgpAsConfig>,
+    pub ospf: OspfConfig,
+    pub ecmp: EcmpConfig,
+    pub ipv6: Ipv6RoutingConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1645,6 +1676,116 @@ pub struct SsdpRelayConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disable: bool,
     pub interface: Vec<String>,
+}
+
+/// BGP-4 autonomous system configuration (`routing bgp <asn>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BgpAsConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_id: Option<String>,
+    pub network: Vec<String>,
+    pub neighbor: BTreeMap<String, BgpNeighborConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BgpNeighborConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_as: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ebgp_multihop: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+}
+
+/// OSPFv2 dynamic routing configuration (`routing ospf`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OspfConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_id: Option<String>,
+    pub area: BTreeMap<String, OspfAreaConfig>,
+    pub passive_interface: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_information_originate: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OspfAreaConfig {
+    pub network: Vec<String>,
+}
+
+/// ECMP / weighted multipath WAN load-balancing configuration (`routing ecmp`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EcmpConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub nexthop: BTreeMap<String, EcmpNexthopConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EcmpNexthopConfig {
+    pub weight: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+}
+
+impl Default for EcmpNexthopConfig {
+    fn default() -> Self {
+        Self {
+            weight: 1,
+            interface: None,
+            disable: false,
+        }
+    }
+}
+
+/// IPv6 Router Advertisement (SLAAC/RDNSS) and DHCPv6-PD configuration (`routing ipv6`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ipv6RoutingConfig {
+    pub ra: BTreeMap<String, Ipv6RaConfig>,
+    pub dhcpv6_pd: BTreeMap<String, Dhcpv6PdConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ipv6RaConfig {
+    pub prefix: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_config: bool,
+    pub rdnss: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dhcpv6PdConfig {
+    pub prefix_len: u8,
+    pub delegate_to: BTreeMap<String, u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+}
+
+impl Default for Dhcpv6PdConfig {
+    fn default() -> Self {
+        Self {
+            prefix_len: 56,
+            delegate_to: BTreeMap::new(),
+            disable: false,
+        }
+    }
 }
 
 /// Top-level VPN configuration.

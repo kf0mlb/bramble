@@ -740,6 +740,61 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
         }
     }
 
+    // 5. Reconcile ECMP weighted multipath default route if enabled.
+    if config.routing.ecmp.enable && !config.routing.ecmp.nexthop.is_empty() {
+        apply_ecmp_default_route(&handle, config).await?;
+    }
+
+    Ok(())
+}
+
+async fn apply_ecmp_default_route(
+    handle: &Handle,
+    config: &Config,
+) -> Result<(), DataplaneError> {
+    use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteNextHop};
+
+    let links = get_all_links(handle).await?;
+    let mut hops = Vec::new();
+    for (nh_str, nh_cfg) in &config.routing.ecmp.nexthop {
+        if nh_cfg.disable {
+            continue;
+        }
+        let Ok(IpAddr::V4(gw)) = nh_str.parse::<IpAddr>() else {
+            continue;
+        };
+        let ifindex = nh_cfg
+            .interface
+            .as_deref()
+            .and_then(|name| {
+                links
+                    .iter()
+                    .find(|l| link_name(l).as_deref() == Some(name))
+                    .map(|l| l.header.index)
+            })
+            .unwrap_or(0);
+        hops.push(RouteNextHop {
+            flags: Vec::new(),
+            hops: nh_cfg.weight.saturating_sub(1),
+            interface_index: ifindex,
+            attributes: vec![RouteAttribute::Gateway(RouteAddress::Inet(gw))],
+        });
+    }
+    if hops.is_empty() {
+        return Ok(());
+    }
+    let mut req = handle
+        .route()
+        .add()
+        .v4()
+        .destination_prefix(std::net::Ipv4Addr::UNSPECIFIED, 0)
+        .replace();
+    req.message_mut()
+        .attributes
+        .push(RouteAttribute::MultiPath(hops));
+    req.execute()
+        .await
+        .map_err(|e| DataplaneError::Netlink(format!("ecmp default route: {e}")))?;
     Ok(())
 }
 

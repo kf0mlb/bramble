@@ -824,4 +824,38 @@ mod tests {
         assert!(curly.contains("mdns {"));
         assert!(curly.contains("ssdp-relay {"));
     }
+
+    #[test]
+    fn dynamic_routing_ecmp_and_ipv6_config_render() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("routing bgp 65001 router-id 10.0.0.1")).unwrap();
+        store.set(&tok("routing bgp 65001 network 10.10.1.0/24")).unwrap();
+        store.set(&tok("routing bgp 65001 neighbor 192.0.2.2 remote-as 65002")).unwrap();
+        store.set(&tok("routing ospf router-id 10.0.0.1")).unwrap();
+        store.set(&tok("routing ospf area 0.0.0.0 network 10.10.1.0/24")).unwrap();
+        store.set(&tok("routing ecmp enable true")).unwrap();
+        store.set(&tok("routing ecmp next-hop 192.0.2.1 weight 3")).unwrap();
+        store.set(&tok("routing ecmp next-hop 198.51.100.1 weight 1")).unwrap();
+        store.set(&tok("routing ipv6 ra eth1 prefix 2001:db8:1::/64")).unwrap();
+        store.set(&tok("routing ipv6 ra eth1 other-config true")).unwrap();
+        store.set(&tok("routing ipv6 dhcpv6-pd eth0 prefix-length 56")).unwrap();
+        store.set(&tok("routing ipv6 dhcpv6-pd eth0 interface eth1 sla-id 1")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set routing bgp 65001 neighbor 192.0.2.2 remote-as 65002"));
+        assert!(cmds.contains("set routing ospf area 0.0.0.0 network 10.10.1.0/24"));
+        assert!(cmds.contains("set routing ecmp next-hop 192.0.2.1 weight 3"));
+        assert!(cmds.contains("set routing ipv6 ra eth1 prefix 2001:db8:1::/64"));
+        assert!(cmds.contains("set routing ipv6 dhcpv6-pd eth0 prefix-length 56"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("bgp 65001 {"));
+        assert!(curly.contains("ecmp {"));
+        assert!(curly.contains("dhcpv6-pd eth0 {"));
+
+        // Invalid DHCPv6-PD prefix-length must fail validation.
+        store.set(&tok("routing ipv6 dhcpv6-pd eth0 prefix-length 32")).unwrap();
+        assert!(store.commit().is_err());
+    }
 }
