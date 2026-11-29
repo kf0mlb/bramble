@@ -87,7 +87,7 @@ export PKG_CONFIG_ALLOW_CROSS=1
 export PKG_CONFIG_PATH="$SYSROOT/lib/pkgconfig"
 export LIBMNL_LIB_DIR="$SYSROOT/lib"
 export LIBNFTNL_LIB_DIR="$SYSROOT/lib"
-export RUSTFLAGS="-C target-feature=+crt-static ${RUSTFLAGS:-}"
+export RUSTFLAGS="-C target-feature=+crt-static -L native=$SYSROOT/lib -C link-arg=-Wl,--start-group -C link-arg=$SYSROOT/lib/libnftnl.a -C link-arg=$SYSROOT/lib/libmnl.a -C link-arg=-Wl,--end-group ${RUSTFLAGS:-}"
 
 echo "[musl] Building brambled for $TARGET..."
 cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml" --target "$TARGET" -p brambled
