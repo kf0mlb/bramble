@@ -334,9 +334,10 @@ async fn reconcile_vifs(
 pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<(), DataplaneError> {
     let handle = connect().await?;
 
-    // Enable IPv4/IPv6 forwarding.
+    // Enable IPv4/IPv6 forwarding and conntrack byte/packet accounting.
     let _ = std::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n");
     let _ = std::fs::write("/proc/sys/net/ipv6/conf/all/forwarding", b"1\n");
+    let _ = std::fs::write("/proc/sys/net/netfilter/nf_conntrack_acct", b"1\n");
 
     let bond_members: HashSet<&str> = config
         .interfaces

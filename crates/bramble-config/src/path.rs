@@ -1763,6 +1763,34 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                         }
                     };
                 }
+                "host" => {
+                    let host_ip = need(path, 4, "host IP or CIDR")?.to_owned();
+                    let h = entry.host.entry(host_ip).or_default();
+                    let prop = need(path, 5, "qos host property")?;
+                    match prop {
+                        "description" => {
+                            h.description = Some(need(path, 6, "description")?.to_owned())
+                        }
+                        "download" | "upload" | "ceil-download" | "ceil-upload" => {
+                            let mbps = parse_u32(&format!("qos host {prop}"), need(path, 6, "mbps")?)?;
+                            if mbps == 0 {
+                                return Err(ConfigError::InvalidValue {
+                                    field: format!("service qos host {prop}"),
+                                    value: "0".into(),
+                                    reason: "bandwidth must be >= 1 Mbps".into(),
+                                });
+                            }
+                            match prop {
+                                "download" => h.download_mbps = Some(mbps),
+                                "upload" => h.upload_mbps = Some(mbps),
+                                "ceil-download" => h.ceil_download_mbps = Some(mbps),
+                                "ceil-upload" => h.ceil_upload_mbps = Some(mbps),
+                                _ => unreachable!(),
+                            }
+                        }
+                        other => return Err(ConfigError::InvalidPath(format!("qos host {other}"))),
+                    }
+                }
                 other => return Err(ConfigError::InvalidPath(format!("qos {other}"))),
             }
         }
@@ -1963,6 +1991,25 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                             "upload" => q.upload_mbps = None,
                             "overhead" => q.overhead = None,
                             "ack-filter" => q.ack_filter = false,
+                            "host" => {
+                                let host_ip = need(path, 4, "host IP or CIDR")?;
+                                if path.len() == 5 {
+                                    q.host.remove(host_ip);
+                                } else if let Some(h) = q.host.get_mut(host_ip) {
+                                    match path[5].as_str() {
+                                        "description" => h.description = None,
+                                        "download" => h.download_mbps = None,
+                                        "upload" => h.upload_mbps = None,
+                                        "ceil-download" => h.ceil_download_mbps = None,
+                                        "ceil-upload" => h.ceil_upload_mbps = None,
+                                        other => {
+                                            return Err(ConfigError::InvalidPath(format!(
+                                                "qos host {other}"
+                                            )));
+                                        }
+                                    }
+                                }
+                            }
                             other => return Err(ConfigError::InvalidPath(format!("qos {other}"))),
                         }
                     }
@@ -2531,10 +2578,29 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             .map(|k| PathOption::new(k, "Configured ethernet interface"))
             .collect(),
         ["service", "qos", "interface", _] => vec![
-            PathOption::new("download", "Ingress CAKE bandwidth limit in Mbps"),
-            PathOption::new("upload", "Egress CAKE bandwidth limit in Mbps"),
+            PathOption::new("download", "Ingress CAKE/HTB bandwidth limit in Mbps"),
+            PathOption::new("upload", "Egress CAKE/HTB bandwidth limit in Mbps"),
             PathOption::new("overhead", "Link framing overhead in bytes (e.g. 18 or 44)"),
             PathOption::new("ack-filter", "enable | disable CAKE TCP ACK filtering"),
+            PathOption::new("host", "Per-host HTB + FQ-CoDel rate limit by IP/CIDR"),
+        ],
+        ["service", "qos", "interface", ifname, "host"] => config
+            .service
+            .qos
+            .get(*ifname)
+            .map(|q| {
+                q.host
+                    .keys()
+                    .map(|h| PathOption::new(h, "Configured QoS host IP/CIDR"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["service", "qos", "interface", _, "host", _] => vec![
+            PathOption::new("description", "Host description"),
+            PathOption::new("download", "Guaranteed download rate in Mbps"),
+            PathOption::new("upload", "Guaranteed upload rate in Mbps"),
+            PathOption::new("ceil-download", "Maximum burst download ceiling in Mbps"),
+            PathOption::new("ceil-upload", "Maximum burst upload ceiling in Mbps"),
         ],
         ["service", "qos", "interface", _, "download" | "upload"] => {
             vec![PathOption::new("<mbps>", "Bandwidth limit in Mbps (e.g. 300)")]

@@ -670,6 +670,25 @@ pub fn render_curly(config: &Config) -> String {
                 if q.ack_filter {
                     writeln!(out, "            ack-filter enable").ok();
                 }
+                for (ip, h) in &q.host {
+                    writeln!(out, "            host {ip} {{").ok();
+                    if let Some(desc) = &h.description {
+                        writeln!(out, "                description {}", quote(desc)).ok();
+                    }
+                    if let Some(dl) = h.download_mbps {
+                        writeln!(out, "                download {dl}").ok();
+                    }
+                    if let Some(ul) = h.upload_mbps {
+                        writeln!(out, "                upload {ul}").ok();
+                    }
+                    if let Some(cdl) = h.ceil_download_mbps {
+                        writeln!(out, "                ceil-download {cdl}").ok();
+                    }
+                    if let Some(cul) = h.ceil_upload_mbps {
+                        writeln!(out, "                ceil-upload {cul}").ok();
+                    }
+                    writeln!(out, "            }}").ok();
+                }
                 writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();
@@ -1202,6 +1221,36 @@ pub fn render_commands(config: &Config) -> String {
         }
         if q.ack_filter {
             writeln!(out, "set service qos interface {ifname} ack-filter enable").ok();
+        }
+        for (ip, h) in &q.host {
+            if let Some(desc) = &h.description {
+                writeln!(
+                    out,
+                    "set service qos interface {ifname} host {ip} description {}",
+                    quote(desc)
+                )
+                .ok();
+            }
+            if let Some(dl) = h.download_mbps {
+                writeln!(out, "set service qos interface {ifname} host {ip} download {dl}").ok();
+            }
+            if let Some(ul) = h.upload_mbps {
+                writeln!(out, "set service qos interface {ifname} host {ip} upload {ul}").ok();
+            }
+            if let Some(cdl) = h.ceil_download_mbps {
+                writeln!(
+                    out,
+                    "set service qos interface {ifname} host {ip} ceil-download {cdl}"
+                )
+                .ok();
+            }
+            if let Some(cul) = h.ceil_upload_mbps {
+                writeln!(
+                    out,
+                    "set service qos interface {ifname} host {ip} ceil-upload {cul}"
+                )
+                .ok();
+            }
         }
     }
 

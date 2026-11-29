@@ -593,4 +593,31 @@ mod tests {
         assert!(curly.contains("destination {"));
         assert!(curly.contains("hairpin true"));
     }
+
+    #[test]
+    fn qos_per_host_htb_config_render_and_delete() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("service qos interface eth1 download 500")).unwrap();
+        store.set(&tok("service qos interface eth1 upload 100")).unwrap();
+        store.set(&tok("service qos interface eth1 host 10.10.1.50 description NAS")).unwrap();
+        store.set(&tok("service qos interface eth1 host 10.10.1.50 download 50")).unwrap();
+        store.set(&tok("service qos interface eth1 host 10.10.1.50 upload 25")).unwrap();
+        store.set(&tok("service qos interface eth1 host 10.10.1.50 ceil-download 100")).unwrap();
+        store.set(&tok("service qos interface eth1 host 10.10.1.50 ceil-upload 40")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service qos interface eth1 host 10.10.1.50 download 50"));
+        assert!(cmds.contains("set service qos interface eth1 host 10.10.1.50 upload 25"));
+        assert!(cmds.contains("set service qos interface eth1 host 10.10.1.50 ceil-download 100"));
+        assert!(cmds.contains("set service qos interface eth1 host 10.10.1.50 ceil-upload 40"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("host 10.10.1.50 {"));
+        assert!(curly.contains("ceil-download 100"));
+
+        store.delete(&tok("service qos interface eth1 host 10.10.1.50 ceil-upload")).unwrap();
+        store.commit().unwrap();
+        assert!(store.running().service.qos["eth1"].host["10.10.1.50"].ceil_upload_mbps.is_none());
+    }
 }

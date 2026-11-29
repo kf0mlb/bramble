@@ -917,6 +917,23 @@ pub struct QosInterfaceConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overhead: Option<u16>,
     pub ack_filter: bool,
+    pub host: BTreeMap<String, QosHostConfig>,
+}
+
+/// Per-host HTB + FQ-CoDel bandwidth shaping rule under `service qos interface <if> host <ip>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QosHostConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_mbps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload_mbps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ceil_download_mbps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ceil_upload_mbps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

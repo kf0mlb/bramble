@@ -795,6 +795,16 @@ impl ShellState {
                 let guard = self.store.lock().expect("config store lock");
                 bramble_dataplane::qos::query_qos_status(guard.running()).map_err(|e| e.to_string())
             }
+            Some("bandwidth") => {
+                let section = match args.get(1).map(String::as_str) {
+                    None => None,
+                    Some("interfaces" | "hosts") => args.get(1).map(String::as_str),
+                    Some(other) => {
+                        return Err(format!("unknown bandwidth section `{other}`; expected `interfaces` or `hosts`"));
+                    }
+                };
+                bramble_dataplane::qos::query_bandwidth_report(section).map_err(|e| e.to_string())
+            }
             Some("dns") if matches!(args.get(1).map(String::as_str), Some("blocklist")) => {
                 let guard = self.store.lock().expect("config store lock");
                 let tz = guard.running().system.time_zone.clone();
@@ -1320,6 +1330,7 @@ impl Completer for BrambleHelper {
             (Mode::Operational, Some("clear")) if eff_parts.len() == 2 => {
                 match eff_parts[1].as_str() {
                     "dhcp" => vec!["leases".into()],
+                "bandwidth" => vec!["interfaces".into(), "hosts".into()],
                     "firewall" | "fw" => vec!["statistics".into()],
                     _ => Vec::new(),
                 }
@@ -1353,6 +1364,7 @@ impl Completer for BrambleHelper {
                 "ddns",
                 "netflow",
                 "qos",
+                "bandwidth",
                 "dns",
                 "system",
                 "interfaces",
@@ -1372,6 +1384,7 @@ impl Completer for BrambleHelper {
                     "firewall" | "fw" => vec!["statistics".into(), "edl".into(), "geoip".into()],
                     "dns" => vec!["blocklist".into()],
                     "dhcp" => vec!["leases".into()],
+                "bandwidth" => vec!["interfaces".into(), "hosts".into()],
                     "ip" => vec!["address".into(), "route".into()],
                     "configuration" | "config" | "conf" => {
                         vec!["commands".into(), "json".into()]

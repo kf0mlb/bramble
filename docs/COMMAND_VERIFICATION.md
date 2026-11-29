@@ -74,3 +74,4 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [ ] Layer-2 bridging (`set interfaces bridge br0 stp true` + `member` + `address`)
 - [ ] PPPoE client (`set interfaces ethernet eth0 vif 201 pppoe 0 user-id ... password ...`)
 - [ ] DNAT & Hairpin NAT (`set nat destination rule ... hairpin true` + `set firewall policy from wan to lan ...`)
+- [ ] Per-host HTB/FQ-CoDel & bandwidth accounting (`set service qos interface eth1 host ...` + `show bandwidth`)
