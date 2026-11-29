@@ -736,6 +736,7 @@ async fn sync_addresses(
     ifindex: u32,
     desired: &[String],
 ) -> Result<(), DataplaneError> {
+    let has_dhcp = desired.iter().any(|s| s == "dhcp");
     let desired_nets: Vec<IpNetwork> = desired
         .iter()
         .filter(|s| s.as_str() != "dhcp")
@@ -774,8 +775,11 @@ async fn sync_addresses(
         }
     }
 
-    // Remove stale addresses.
+    // Remove stale addresses (preserve dynamic DHCPv4 leases when `dhcp` is configured).
     for (net, msg) in &existing_nets {
+        if has_dhcp && net.is_ipv4() {
+            continue;
+        }
         if !desired_nets.contains(net) {
             handle
                 .address()
