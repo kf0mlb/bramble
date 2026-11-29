@@ -10,6 +10,7 @@ pub mod manager;
 pub mod netflow;
 pub mod netwatch;
 pub mod ntp;
+pub mod pppoe;
 pub mod syslog;
 pub mod upgrade;
 pub mod wireguard;

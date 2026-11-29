@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use crate::schema::{
     BondHashPolicy, BondingConfig, BondingMode, BridgeConfig, Config, ConfigError, DestNatRule,
     DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig, FirewallAction, FirewallRule, LacpRate,
-    PolicyConfig, SourceNatRule, StaticRouteConfig, VlanConfig, WireGuardConfig,
-    WireGuardPeerConfig, ZoneConfig, hash_password, normalize_mac, validate_cidr,
+    PolicyConfig, PppoeAuto, PppoeConfig, SourceNatRule, StaticRouteConfig, VlanConfig,
+    WireGuardConfig, WireGuardPeerConfig, ZoneConfig, hash_password, normalize_mac, validate_cidr,
     validate_interface_address, validate_ip,
 };
 
@@ -316,6 +316,77 @@ fn parse_bool_flag(path: &[String], idx: usize, field: &str) -> Result<bool, Con
     }
 }
 
+fn set_pppoe(pppoe_map: &mut BTreeMap<u16, PppoeConfig>, path: &[String]) -> Result<(), ConfigError> {
+    let unit_str = need(path, 0, "pppoe unit")?;
+    let unit: u16 = unit_str.parse().map_err(|_| ConfigError::InvalidValue {
+        field: "pppoe".into(),
+        value: unit_str.into(),
+        reason: "expected PPPoE unit number (0-65535)".into(),
+    })?;
+    let pppoe = pppoe_map.entry(unit).or_insert_with(PppoeConfig::default);
+    match need(path, 1, "pppoe property")? {
+        "description" => pppoe.description = Some(need(path, 2, "description")?.to_owned()),
+        "user-id" => pppoe.user_id = Some(need(path, 2, "user-id")?.to_owned()),
+        "password" => pppoe.password = Some(need(path, 2, "password")?.to_owned()),
+        "service-name" => pppoe.service_name = Some(need(path, 2, "service-name")?.to_owned()),
+        "mtu" => {
+            let val = need(path, 2, "mtu")?;
+            let mtu: u32 = val.parse().map_err(|_| ConfigError::InvalidValue {
+                field: "pppoe mtu".into(),
+                value: val.into(),
+                reason: "expected integer MTU (68-1492)".into(),
+            })?;
+            if !(68..=1492).contains(&mtu) {
+                return Err(ConfigError::InvalidValue {
+                    field: "pppoe mtu".into(),
+                    value: val.into(),
+                    reason: "PPPoE MTU must be between 68 and 1492".into(),
+                });
+            }
+            pppoe.mtu = Some(mtu);
+        }
+        "default-route" => {
+            let val = need(path, 2, "auto|none")?;
+            pppoe.default_route = PppoeAuto::parse_str(val).ok_or_else(|| ConfigError::InvalidValue {
+                field: "pppoe default-route".into(),
+                value: val.into(),
+                reason: "expected auto or none".into(),
+            })?;
+        }
+        "name-server" => {
+            let val = need(path, 2, "auto|none")?;
+            pppoe.name_server = PppoeAuto::parse_str(val).ok_or_else(|| ConfigError::InvalidValue {
+                field: "pppoe name-server".into(),
+                value: val.into(),
+                reason: "expected auto or none".into(),
+            })?;
+        }
+        "disable" => pppoe.disable = parse_bool_flag(path, 2, "pppoe disable")?,
+        other => return Err(ConfigError::InvalidPath(format!("pppoe {other}"))),
+    }
+    Ok(())
+}
+
+fn delete_pppoe(pppoe_map: &mut BTreeMap<u16, PppoeConfig>, path: &[String]) -> Result<(), ConfigError> {
+    let unit: u16 = parse_port_u16("pppoe", need(path, 0, "pppoe unit")?)?;
+    if path.len() == 1 {
+        pppoe_map.remove(&unit);
+    } else if let Some(pppoe) = pppoe_map.get_mut(&unit) {
+        match path[1].as_str() {
+            "description" => pppoe.description = None,
+            "user-id" => pppoe.user_id = None,
+            "password" => pppoe.password = None,
+            "service-name" => pppoe.service_name = None,
+            "mtu" => pppoe.mtu = None,
+            "default-route" => pppoe.default_route = PppoeAuto::Auto,
+            "name-server" => pppoe.name_server = PppoeAuto::Auto,
+            "disable" => pppoe.disable = false,
+            other => return Err(ConfigError::InvalidPath(format!("pppoe {other}"))),
+        }
+    }
+    Ok(())
+}
+
 fn set_vif(vif_map: &mut BTreeMap<u16, VlanConfig>, path: &[String]) -> Result<(), ConfigError> {
     let vid_str = need(path, 0, "vlan id")?;
     let vid: u16 = vid_str.parse().map_err(|_| ConfigError::InvalidValue {
@@ -340,6 +411,7 @@ fn set_vif(vif_map: &mut BTreeMap<u16, VlanConfig>, path: &[String]) -> Result<(
             validate_interface_address("vif address", addr)?;
             push_unique(&mut vlan.address, addr);
         }
+        "pppoe" => set_pppoe(&mut vlan.pppoe, &path[2..])?,
         other => return Err(ConfigError::InvalidPath(format!("vif {other}"))),
     }
     Ok(())
@@ -361,6 +433,7 @@ fn delete_vif(vif_map: &mut BTreeMap<u16, VlanConfig>, path: &[String]) -> Resul
                     vlan.address.clear();
                 }
             }
+            "pppoe" => delete_pppoe(&mut vlan.pppoe, &path[2..])?,
             other => return Err(ConfigError::InvalidPath(format!("vif {other}"))),
         }
     }
@@ -394,6 +467,7 @@ fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     push_unique(&mut eth.address, addr);
                 }
                 "vif" => set_vif(&mut eth.vif, &path[3..])?,
+                "pppoe" => set_pppoe(&mut eth.pppoe, &path[3..])?,
                 other => return Err(ConfigError::InvalidPath(format!("ethernet {other}"))),
             }
         }
@@ -464,6 +538,7 @@ fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     push_unique(&mut bond.address, addr);
                 }
                 "vif" => set_vif(&mut bond.vif, &path[3..])?,
+                "pppoe" => set_pppoe(&mut bond.pppoe, &path[3..])?,
                 other => return Err(ConfigError::InvalidPath(format!("bonding {other}"))),
             }
         }
@@ -572,6 +647,7 @@ fn delete_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigE
                     }
                 }
                 "vif" => delete_vif(&mut eth.vif, &path[3..])?,
+                "pppoe" => delete_pppoe(&mut eth.pppoe, &path[3..])?,
                 other => return Err(ConfigError::InvalidPath(format!("ethernet {other}"))),
             }
         }
@@ -613,6 +689,7 @@ fn delete_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigE
                     }
                 }
                 "vif" => delete_vif(&mut bond.vif, &path[3..])?,
+                "pppoe" => delete_pppoe(&mut bond.pppoe, &path[3..])?,
                 other => return Err(ConfigError::InvalidPath(format!("bonding {other}"))),
             }
         }
@@ -1987,6 +2064,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("disable", "Administratively disable interface"),
             PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
             PathOption::new("vif", "802.1Q VLAN sub-interface (1-4094)"),
+            PathOption::new("pppoe", "PPPoE client interface (e.g. pppoe 0)"),
         ],
         ["interfaces", "ethernet", _, "address"] => {
             vec![PathOption::new("<cidr|dhcp>", "IPv4/IPv6 CIDR (e.g. 10.10.1.1/24) or `dhcp`")]
@@ -2017,7 +2095,26 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("mtu", "VLAN MTU in bytes (68-9216)"),
             PathOption::new("disable", "Administratively disable VLAN sub-interface"),
             PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
+            PathOption::new("pppoe", "PPPoE client over VLAN (e.g. pppoe 0)"),
         ],
+        ["interfaces", "ethernet" | "bonding", _, "pppoe", _]
+        | ["interfaces", "ethernet" | "bonding", _, "vif", _, "pppoe", _] => vec![
+            PathOption::new("description", "PPPoE interface description"),
+            PathOption::new("user-id", "PPPoE authentication username"),
+            PathOption::new("password", "PPPoE authentication password"),
+            PathOption::new("service-name", "Optional PPPoE AC/service name"),
+            PathOption::new("mtu", "PPPoE MTU in bytes (68-1492, default 1492)"),
+            PathOption::new("default-route", "Install default route via PPPoE (auto | none)"),
+            PathOption::new("name-server", "Use peer DNS servers (auto | none)"),
+            PathOption::new("disable", "Administratively disable PPPoE session"),
+        ],
+        ["interfaces", "ethernet" | "bonding", _, "pppoe", _, "default-route" | "name-server"]
+        | ["interfaces", "ethernet" | "bonding", _, "vif", _, "pppoe", _, "default-route" | "name-server"] => {
+            vec![
+                PathOption::new("auto", "Automatically install from PPPoE peer (default)"),
+                PathOption::new("none", "Do not install automatically"),
+            ]
+        }
         ["interfaces", "bonding"] => config
             .interfaces
             .bonding
@@ -2036,6 +2133,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("member", "Member interface to enslave"),
             PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
             PathOption::new("vif", "802.1Q VLAN sub-interface (1-4094)"),
+            PathOption::new("pppoe", "PPPoE client interface (e.g. pppoe 0)"),
         ],
         ["interfaces", "bonding", _, "mode"] => vec![
             PathOption::new("802.3ad", "IEEE 802.3ad Dynamic Link Aggregation (LACP)"),

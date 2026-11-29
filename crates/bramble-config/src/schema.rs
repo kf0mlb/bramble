@@ -214,6 +214,47 @@ impl Config {
             }
         }
 
+        // Validate PPPoE instances (unique unit numbers across all interfaces, MTU <= 1492).
+        let mut pppoe_units: HashMap<u16, String> = HashMap::new();
+        let mut check_pppoe = |parent: &str, map: &BTreeMap<u16, PppoeConfig>| -> Result<(), ConfigError> {
+            for (&unit, pppoe) in map {
+                if let Some(prev) = pppoe_units.insert(unit, parent.to_owned()) {
+                    return Err(ConfigError::Validation(format!(
+                        "pppoe unit `pppoe{unit}` is defined on both {prev} and {parent}"
+                    )));
+                }
+                if let Some(m) = pppoe.mtu
+                    && !(68..=1492).contains(&m)
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "pppoe{unit} on {parent} mtu `{m}` must be between 68 and 1492"
+                    )));
+                }
+                if !pppoe.disable
+                    && (pppoe.user_id.as_deref().unwrap_or("").is_empty()
+                        || pppoe.password.as_deref().unwrap_or("").is_empty())
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "pppoe{unit} on {parent} requires both `user-id` and `password`"
+                    )));
+                }
+            }
+            Ok(())
+        };
+
+        for (ifname, eth) in &self.interfaces.ethernet {
+            check_pppoe(&format!("ethernet `{ifname}`"), &eth.pppoe)?;
+            for (vid, vlan) in &eth.vif {
+                check_pppoe(&format!("ethernet `{ifname}` vif {vid}"), &vlan.pppoe)?;
+            }
+        }
+        for (bond_name, bond) in &self.interfaces.bonding {
+            check_pppoe(&format!("bonding `{bond_name}`"), &bond.pppoe)?;
+            for (vid, vlan) in &bond.vif {
+                check_pppoe(&format!("bonding `{bond_name}` vif {vid}"), &vlan.pppoe)?;
+            }
+        }
+
         Ok(())
     }
 
@@ -388,6 +429,7 @@ pub struct EthernetConfig {
     pub disable: bool,
     pub address: Vec<String>,
     pub vif: BTreeMap<u16, VlanConfig>,
+    pub pppoe: BTreeMap<u16, PppoeConfig>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -400,6 +442,68 @@ pub struct VlanConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disable: bool,
     pub address: Vec<String>,
+    pub pppoe: BTreeMap<u16, PppoeConfig>,
+}
+
+/// Auto/none toggle for PPPoE default-route and name-server installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PppoeAuto {
+    #[default]
+    Auto,
+    None,
+}
+
+impl PppoeAuto {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "auto" | "enable" | "true" => Some(Self::Auto),
+            "none" | "disable" | "false" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+/// PPPoE client (`pppoe <unit>`) configuration on an Ethernet, VLAN, or Bonding interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PppoeConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+    pub default_route: PppoeAuto,
+    pub name_server: PppoeAuto,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+}
+
+impl Default for PppoeConfig {
+    fn default() -> Self {
+        Self {
+            description: None,
+            user_id: None,
+            password: None,
+            service_name: None,
+            mtu: None,
+            default_route: PppoeAuto::Auto,
+            name_server: PppoeAuto::Auto,
+            disable: false,
+        }
+    }
 }
 
 /// Linux bonding mode (defaults to `802.3ad` LACP).
@@ -536,6 +640,7 @@ pub struct BondingConfig {
     pub member: Vec<String>,
     pub address: Vec<String>,
     pub vif: BTreeMap<u16, VlanConfig>,
+    pub pppoe: BTreeMap<u16, PppoeConfig>,
 }
 
 /// Layer-2 Ethernet bridge (`interfaces bridge <brX>`) configuration.

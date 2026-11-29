@@ -16,6 +16,7 @@ use crate::lease::LeaseTable;
 use crate::netflow::{NetflowStatus, run_netflow_exporter};
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
+use crate::pppoe::{collect_pppoe_sessions, run_pppoe_session};
 use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
 use crate::wireguard::{reconcile_wireguard, validate_wireguard};
 
@@ -184,6 +185,16 @@ impl ServiceManager {
             tasks.push(self.runtime.spawn(async move {
                 if let Err(err) = run_dhcp_client(name, mac).await {
                     eprintln!("dhcp-client error: {err}");
+                }
+            }));
+        }
+
+        // 2b. PPPoE client sessions (`pppd` + `rp-pppoe.so`)
+        for session in collect_pppoe_sessions(config) {
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                if let Err(err) = run_pppoe_session(session, Some(logger.clone())).await {
+                    logger.error("pppoe", format!("session error: {err}"));
                 }
             }));
         }

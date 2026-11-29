@@ -72,3 +72,4 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [ ] 802.1Q VLANs (`set interfaces ethernet eth0 vif 201 address dhcp`)
 - [ ] LACP bonding (`set interfaces bonding bond0 mode 802.3ad` + `member` + `lacp-rate` + `vif`)
 - [ ] Layer-2 bridging (`set interfaces bridge br0 stp true` + `member` + `address`)
+- [ ] PPPoE client (`set interfaces ethernet eth0 vif 201 pppoe 0 user-id ... password ...`)

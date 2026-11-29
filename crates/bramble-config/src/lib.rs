@@ -536,4 +536,36 @@ mod tests {
         assert!(!store.running().interfaces.ethernet["eth5"].disable);
         assert_eq!(store.running().interfaces.bridge["br0"].member, vec!["eth3"]);
     }
+
+    #[test]
+    fn pppoe_on_ethernet_and_vlan_config_render_and_validation() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("interfaces ethernet eth0 vif 201 pppoe 0 user-id fiber@isp.net")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 vif 201 pppoe 0 password s3cr3t")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 vif 201 pppoe 0 mtu 1492")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 vif 201 pppoe 0 default-route auto")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 vif 201 pppoe 0 name-server none")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set interfaces ethernet eth0 vif 201 pppoe 0 user-id \"fiber@isp.net\""));
+        assert!(cmds.contains("set interfaces ethernet eth0 vif 201 pppoe 0 password s3cr3t"));
+        assert!(cmds.contains("set interfaces ethernet eth0 vif 201 pppoe 0 mtu 1492"));
+        assert!(cmds.contains("set interfaces ethernet eth0 vif 201 pppoe 0 name-server none"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("pppoe 0 {"));
+        assert!(curly.contains("password \"********\""));
+        assert!(!curly.contains("s3cr3t"));
+
+        // Duplicate PPPoE unit across interfaces must fail validation.
+        store.set(&tok("interfaces ethernet eth1 pppoe 0 user-id other")).unwrap();
+        store.set(&tok("interfaces ethernet eth1 pppoe 0 password pw")).unwrap();
+        assert!(store.commit().is_err());
+        store.discard();
+
+        // Missing password on enabled PPPoE must fail validation.
+        store.set(&tok("interfaces ethernet eth1 pppoe 1 user-id onlyuser")).unwrap();
+        assert!(store.commit().is_err());
+    }
 }

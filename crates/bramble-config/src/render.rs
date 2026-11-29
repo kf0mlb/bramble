@@ -3,13 +3,83 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::schema::{Config, ConfigError, VlanConfig};
+use crate::schema::{Config, ConfigError, PppoeAuto, PppoeConfig, VlanConfig};
 
 fn quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c)) && !s.is_empty() {
         s.to_owned()
     } else {
         format!("\"{}\"", s.replace('\"', "\\\""))
+    }
+}
+
+fn render_pppoe_curly(out: &mut String, indent: &str, pppoe: &BTreeMap<u16, PppoeConfig>) {
+    for (unit, p) in pppoe {
+        writeln!(out, "{indent}pppoe {unit} {{").ok();
+        if let Some(desc) = &p.description {
+            writeln!(out, "{indent}    description {}", quote(desc)).ok();
+        }
+        if let Some(uid) = &p.user_id {
+            writeln!(out, "{indent}    user-id {}", quote(uid)).ok();
+        }
+        if p.password.is_some() {
+            writeln!(out, "{indent}    password \"********\"").ok();
+        }
+        if let Some(svc) = &p.service_name {
+            writeln!(out, "{indent}    service-name {}", quote(svc)).ok();
+        }
+        if let Some(mtu) = p.mtu {
+            writeln!(out, "{indent}    mtu {mtu}").ok();
+        }
+        if p.default_route != PppoeAuto::Auto {
+            writeln!(out, "{indent}    default-route {}", p.default_route.as_str()).ok();
+        }
+        if p.name_server != PppoeAuto::Auto {
+            writeln!(out, "{indent}    name-server {}", p.name_server.as_str()).ok();
+        }
+        if p.disable {
+            writeln!(out, "{indent}    disable").ok();
+        }
+        writeln!(out, "{indent}}}").ok();
+    }
+}
+
+fn render_pppoe_commands(out: &mut String, prefix: &str, pppoe: &BTreeMap<u16, PppoeConfig>) {
+    for (unit, p) in pppoe {
+        if let Some(desc) = &p.description {
+            writeln!(out, "set {prefix} pppoe {unit} description {}", quote(desc)).ok();
+        }
+        if let Some(uid) = &p.user_id {
+            writeln!(out, "set {prefix} pppoe {unit} user-id {}", quote(uid)).ok();
+        }
+        if let Some(pw) = &p.password {
+            writeln!(out, "set {prefix} pppoe {unit} password {}", quote(pw)).ok();
+        }
+        if let Some(svc) = &p.service_name {
+            writeln!(out, "set {prefix} pppoe {unit} service-name {}", quote(svc)).ok();
+        }
+        if let Some(mtu) = p.mtu {
+            writeln!(out, "set {prefix} pppoe {unit} mtu {mtu}").ok();
+        }
+        if p.default_route != PppoeAuto::Auto {
+            writeln!(
+                out,
+                "set {prefix} pppoe {unit} default-route {}",
+                p.default_route.as_str()
+            )
+            .ok();
+        }
+        if p.name_server != PppoeAuto::Auto {
+            writeln!(
+                out,
+                "set {prefix} pppoe {unit} name-server {}",
+                p.name_server.as_str()
+            )
+            .ok();
+        }
+        if p.disable {
+            writeln!(out, "set {prefix} pppoe {unit} disable").ok();
+        }
     }
 }
 
@@ -28,6 +98,7 @@ fn render_vif_curly(out: &mut String, vif: &BTreeMap<u16, VlanConfig>) {
         for addr in &vlan.address {
             writeln!(out, "            address {}", quote(addr)).ok();
         }
+        render_pppoe_curly(out, "            ", &vlan.pppoe);
         writeln!(out, "        }}").ok();
     }
 }
@@ -46,6 +117,7 @@ fn render_vif_commands(out: &mut String, prefix: &str, vif: &BTreeMap<u16, VlanC
         for addr in &vlan.address {
             writeln!(out, "set {prefix} vif {vid} address {}", quote(addr)).ok();
         }
+        render_pppoe_commands(out, &format!("{prefix} vif {vid}"), &vlan.pppoe);
     }
 }
 
@@ -144,6 +216,7 @@ pub fn render_curly(config: &Config) -> String {
                 writeln!(out, "        address {}", quote(addr)).ok();
             }
             render_vif_curly(&mut out, &eth.vif);
+            render_pppoe_curly(&mut out, "        ", &eth.pppoe);
             writeln!(out, "    }}").ok();
         }
         for (name, bond) in &config.interfaces.bonding {
@@ -177,6 +250,7 @@ pub fn render_curly(config: &Config) -> String {
                 writeln!(out, "        address {}", quote(addr)).ok();
             }
             render_vif_curly(&mut out, &bond.vif);
+            render_pppoe_curly(&mut out, "        ", &bond.pppoe);
             writeln!(out, "    }}").ok();
         }
         for (name, br) in &config.interfaces.bridge {
@@ -675,6 +749,7 @@ pub fn render_commands(config: &Config) -> String {
             writeln!(out, "set interfaces ethernet {name} address {}", quote(addr)).ok();
         }
         render_vif_commands(&mut out, &format!("interfaces ethernet {name}"), &eth.vif);
+        render_pppoe_commands(&mut out, &format!("interfaces ethernet {name}"), &eth.pppoe);
     }
     for (name, bond) in &config.interfaces.bonding {
         if let Some(desc) = &bond.description {
@@ -706,6 +781,7 @@ pub fn render_commands(config: &Config) -> String {
             writeln!(out, "set interfaces bonding {name} address {}", quote(addr)).ok();
         }
         render_vif_commands(&mut out, &format!("interfaces bonding {name}"), &bond.vif);
+        render_pppoe_commands(&mut out, &format!("interfaces bonding {name}"), &bond.pppoe);
     }
     for (name, br) in &config.interfaces.bridge {
         if let Some(desc) = &br.description {

@@ -65,7 +65,7 @@
 ## Milestone 7 (0.7.0) — Performance & Multi-WAN
 - [x] `nf_tables` hardware flowtable offloading & SQM/CAKE QoS traffic shaping
 - [x] 802.1Q VLANs / VIFs (WAN & LAN, e.g. `eth0 vif 201`), Link Aggregation (LACP / 802.3ad), and bridging (`interfaces bonding`, `interfaces bridge`)
-- [ ] PPPoE client support on WAN / VIF interfaces
+- [x] PPPoE client support on WAN / VIF interfaces
 - [ ] Port forwarding (DNAT) & Hairpin NAT
 - [ ] Per-interface / per-host bandwidth accounting & traffic shaping (`tc` HTB/FQ-CoDel)
 - [ ] Dual-WAN failover & Policy-Based Routing (PBR) with link health probes

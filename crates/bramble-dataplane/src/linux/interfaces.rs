@@ -83,6 +83,7 @@ fn is_virtual_link(msg: &LinkMessage, name: &str) -> bool {
         || name.starts_with("wg")
         || name.starts_with("bond")
         || name.starts_with("br")
+        || name.starts_with("ppp")
     {
         return true;
     }
