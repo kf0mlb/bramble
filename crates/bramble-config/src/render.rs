@@ -829,6 +829,109 @@ pub fn render_curly(config: &Config) -> String {
         writeln!(out, "}}").ok();
     }
 
+    // vpn
+    let ipsec = &config.vpn.ipsec;
+    if !ipsec.ike_group.is_empty()
+        || !ipsec.esp_group.is_empty()
+        || !ipsec.site_to_site.peer.is_empty()
+    {
+        writeln!(out, "vpn {{").ok();
+        writeln!(out, "    ipsec {{").ok();
+        for (gname, grp) in &ipsec.ike_group {
+            writeln!(out, "        ike-group {gname} {{").ok();
+            writeln!(out, "            lifetime {}", grp.lifetime).ok();
+            writeln!(out, "            key-exchange {}", grp.key_exchange.as_str()).ok();
+            for (pid, prop) in &grp.proposal {
+                writeln!(out, "            proposal {pid} {{").ok();
+                writeln!(out, "                encryption {}", prop.encryption).ok();
+                writeln!(out, "                hash {}", prop.hash).ok();
+                writeln!(out, "                dh-group {}", prop.dh_group).ok();
+                writeln!(out, "            }}").ok();
+            }
+            writeln!(out, "        }}").ok();
+        }
+        for (gname, grp) in &ipsec.esp_group {
+            writeln!(out, "        esp-group {gname} {{").ok();
+            writeln!(out, "            lifetime {}", grp.lifetime).ok();
+            writeln!(out, "            pfs {}", grp.pfs).ok();
+            for (pid, prop) in &grp.proposal {
+                writeln!(out, "            proposal {pid} {{").ok();
+                writeln!(out, "                encryption {}", prop.encryption).ok();
+                writeln!(out, "                hash {}", prop.hash).ok();
+                writeln!(out, "            }}").ok();
+            }
+            writeln!(out, "        }}").ok();
+        }
+        if !ipsec.site_to_site.peer.is_empty() {
+            writeln!(out, "        site-to-site {{").ok();
+            for (paddr, peer) in &ipsec.site_to_site.peer {
+                writeln!(out, "            peer {paddr} {{").ok();
+                if let Some(desc) = &peer.description {
+                    writeln!(out, "                description {}", quote(desc)).ok();
+                }
+                if peer.disable {
+                    writeln!(out, "                disable").ok();
+                }
+                if let Some(la) = &peer.local_address {
+                    writeln!(out, "                local-address {}", quote(la)).ok();
+                }
+                writeln!(
+                    out,
+                    "                connection-type {}",
+                    peer.connection_type.as_str()
+                )
+                .ok();
+                if let Some(ike) = &peer.ike_group {
+                    writeln!(out, "                ike-group {}", quote(ike)).ok();
+                }
+                if let Some(esp) = &peer.default_esp_group {
+                    writeln!(out, "                default-esp-group {}", quote(esp)).ok();
+                }
+                if peer.authentication.pre_shared_secret.is_some()
+                    || peer.authentication.id.is_some()
+                    || peer.authentication.remote_id.is_some()
+                {
+                    writeln!(out, "                authentication {{").ok();
+                    writeln!(out, "                    mode {}", peer.authentication.mode).ok();
+                    if peer.authentication.pre_shared_secret.is_some() {
+                        writeln!(out, "                    pre-shared-secret \"********\"").ok();
+                    }
+                    if let Some(id) = &peer.authentication.id {
+                        writeln!(out, "                    id {}", quote(id)).ok();
+                    }
+                    if let Some(rid) = &peer.authentication.remote_id {
+                        writeln!(out, "                    remote-id {}", quote(rid)).ok();
+                    }
+                    writeln!(out, "                }}").ok();
+                }
+                for (tid, tun) in &peer.tunnel {
+                    writeln!(out, "                tunnel {tid} {{").ok();
+                    if let Some(lp) = &tun.local_prefix {
+                        writeln!(out, "                    local {{").ok();
+                        writeln!(out, "                        prefix {}", quote(lp)).ok();
+                        writeln!(out, "                    }}").ok();
+                    }
+                    if let Some(rp) = &tun.remote_prefix {
+                        writeln!(out, "                    remote {{").ok();
+                        writeln!(out, "                        prefix {}", quote(rp)).ok();
+                        writeln!(out, "                    }}").ok();
+                    }
+                    if let Some(esp) = &tun.esp_group {
+                        writeln!(out, "                    esp-group {}", quote(esp)).ok();
+                    }
+                    if tun.disable {
+                        writeln!(out, "                    disable").ok();
+                    }
+                    writeln!(out, "                }}").ok();
+                }
+                writeln!(out, "            }}").ok();
+            }
+            writeln!(out, "        }}").ok();
+        }
+        writeln!(out, "    }}").ok();
+        writeln!(out, "}}").ok();
+    }
+
     out
 }
 
@@ -1530,6 +1633,160 @@ pub fn render_commands(config: &Config) -> String {
         }
         if grp.disable {
             writeln!(out, "set service vrrp group {gname} disable").ok();
+        }
+    }
+
+    for (gname, grp) in &config.vpn.ipsec.ike_group {
+        writeln!(out, "set vpn ipsec ike-group {gname} lifetime {}", grp.lifetime).ok();
+        writeln!(
+            out,
+            "set vpn ipsec ike-group {gname} key-exchange {}",
+            grp.key_exchange.as_str()
+        )
+        .ok();
+        for (pid, prop) in &grp.proposal {
+            writeln!(
+                out,
+                "set vpn ipsec ike-group {gname} proposal {pid} encryption {}",
+                prop.encryption
+            )
+            .ok();
+            writeln!(
+                out,
+                "set vpn ipsec ike-group {gname} proposal {pid} hash {}",
+                prop.hash
+            )
+            .ok();
+            writeln!(
+                out,
+                "set vpn ipsec ike-group {gname} proposal {pid} dh-group {}",
+                prop.dh_group
+            )
+            .ok();
+        }
+    }
+    for (gname, grp) in &config.vpn.ipsec.esp_group {
+        writeln!(out, "set vpn ipsec esp-group {gname} lifetime {}", grp.lifetime).ok();
+        writeln!(out, "set vpn ipsec esp-group {gname} pfs {}", grp.pfs).ok();
+        for (pid, prop) in &grp.proposal {
+            writeln!(
+                out,
+                "set vpn ipsec esp-group {gname} proposal {pid} encryption {}",
+                prop.encryption
+            )
+            .ok();
+            writeln!(
+                out,
+                "set vpn ipsec esp-group {gname} proposal {pid} hash {}",
+                prop.hash
+            )
+            .ok();
+        }
+    }
+    for (paddr, peer) in &config.vpn.ipsec.site_to_site.peer {
+        if let Some(desc) = &peer.description {
+            writeln!(
+                out,
+                "set vpn ipsec site-to-site peer {paddr} description {}",
+                quote(desc)
+            )
+            .ok();
+        }
+        if peer.disable {
+            writeln!(out, "set vpn ipsec site-to-site peer {paddr} disable").ok();
+        }
+        if let Some(la) = &peer.local_address {
+            writeln!(
+                out,
+                "set vpn ipsec site-to-site peer {paddr} local-address {}",
+                quote(la)
+            )
+            .ok();
+        }
+        writeln!(
+            out,
+            "set vpn ipsec site-to-site peer {paddr} connection-type {}",
+            peer.connection_type.as_str()
+        )
+        .ok();
+        if let Some(ike) = &peer.ike_group {
+            writeln!(
+                out,
+                "set vpn ipsec site-to-site peer {paddr} ike-group {}",
+                quote(ike)
+            )
+            .ok();
+        }
+        if let Some(esp) = &peer.default_esp_group {
+            writeln!(
+                out,
+                "set vpn ipsec site-to-site peer {paddr} default-esp-group {}",
+                quote(esp)
+            )
+            .ok();
+        }
+        writeln!(
+            out,
+            "set vpn ipsec site-to-site peer {paddr} authentication mode {}",
+            peer.authentication.mode
+        )
+        .ok();
+        if let Some(psk) = &peer.authentication.pre_shared_secret {
+            writeln!(
+                out,
+                "set vpn ipsec site-to-site peer {paddr} authentication pre-shared-secret {}",
+                quote(psk)
+            )
+            .ok();
+        }
+        if let Some(id) = &peer.authentication.id {
+            writeln!(
+                out,
+                "set vpn ipsec site-to-site peer {paddr} authentication id {}",
+                quote(id)
+            )
+            .ok();
+        }
+        if let Some(rid) = &peer.authentication.remote_id {
+            writeln!(
+                out,
+                "set vpn ipsec site-to-site peer {paddr} authentication remote-id {}",
+                quote(rid)
+            )
+            .ok();
+        }
+        for (tid, tun) in &peer.tunnel {
+            if let Some(lp) = &tun.local_prefix {
+                writeln!(
+                    out,
+                    "set vpn ipsec site-to-site peer {paddr} tunnel {tid} local prefix {}",
+                    quote(lp)
+                )
+                .ok();
+            }
+            if let Some(rp) = &tun.remote_prefix {
+                writeln!(
+                    out,
+                    "set vpn ipsec site-to-site peer {paddr} tunnel {tid} remote prefix {}",
+                    quote(rp)
+                )
+                .ok();
+            }
+            if let Some(esp) = &tun.esp_group {
+                writeln!(
+                    out,
+                    "set vpn ipsec site-to-site peer {paddr} tunnel {tid} esp-group {}",
+                    quote(esp)
+                )
+                .ok();
+            }
+            if tun.disable {
+                writeln!(
+                    out,
+                    "set vpn ipsec site-to-site peer {paddr} tunnel {tid} disable"
+                )
+                .ok();
+            }
         }
     }
 

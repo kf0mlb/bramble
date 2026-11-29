@@ -45,6 +45,7 @@ pub struct Config {
     pub nat: NatConfig,
     pub routing: RoutingConfig,
     pub service: ServiceConfig,
+    pub vpn: VpnConfig,
 }
 
 impl Config {
@@ -321,6 +322,38 @@ impl Config {
                 return Err(ConfigError::Validation(format!(
                     "service dhcp-server network `{cidr}` vrrp-group `{vg}` references unknown VRRP group"
                 )));
+            }
+        }
+
+        for (peer_addr, peer) in &self.vpn.ipsec.site_to_site.peer {
+            if peer.disable {
+                continue;
+            }
+            if let Some(ike) = &peer.ike_group
+                && !self.vpn.ipsec.ike_group.contains_key(ike)
+            {
+                return Err(ConfigError::Validation(format!(
+                    "vpn ipsec site-to-site peer `{peer_addr}` references unknown ike-group `{ike}`"
+                )));
+            }
+            if let Some(esp) = &peer.default_esp_group
+                && !self.vpn.ipsec.esp_group.contains_key(esp)
+            {
+                return Err(ConfigError::Validation(format!(
+                    "vpn ipsec site-to-site peer `{peer_addr}` references unknown default-esp-group `{esp}`"
+                )));
+            }
+            for (&tid, tun) in &peer.tunnel {
+                if tun.disable {
+                    continue;
+                }
+                if let Some(esp) = &tun.esp_group
+                    && !self.vpn.ipsec.esp_group.contains_key(esp)
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "vpn ipsec site-to-site peer `{peer_addr}` tunnel {tid} references unknown esp-group `{esp}`"
+                    )));
+                }
             }
         }
 
@@ -1468,6 +1501,201 @@ pub(crate) fn normalize_mac(field: &str, value: &str) -> Result<String, ConfigEr
         std::str::from_utf8(&bytes[8..10]).unwrap(),
         std::str::from_utf8(&bytes[10..12]).unwrap(),
     ))
+}
+
+/// Top-level VPN configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VpnConfig {
+    pub ipsec: IpsecConfig,
+}
+
+/// IPsec IKEv1 / IKEv2 site-to-site VPN configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IpsecConfig {
+    pub ike_group: BTreeMap<String, IkeGroupConfig>,
+    pub esp_group: BTreeMap<String, EspGroupConfig>,
+    pub site_to_site: IpsecSiteToSiteConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IkeVersion {
+    Ikev1,
+    #[default]
+    Ikev2,
+}
+
+impl IkeVersion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ikev1 => "ikev1",
+            Self::Ikev2 => "ikev2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IkeGroupConfig {
+    pub lifetime: u32,
+    pub key_exchange: IkeVersion,
+    pub proposal: BTreeMap<u16, IkeProposalConfig>,
+}
+
+impl Default for IkeGroupConfig {
+    fn default() -> Self {
+        Self {
+            lifetime: 28800,
+            key_exchange: IkeVersion::Ikev2,
+            proposal: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IkeProposalConfig {
+    pub encryption: String,
+    pub hash: String,
+    pub dh_group: u16,
+}
+
+impl Default for IkeProposalConfig {
+    fn default() -> Self {
+        Self {
+            encryption: "aes256".into(),
+            hash: "sha256".into(),
+            dh_group: 14,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EspGroupConfig {
+    pub lifetime: u32,
+    pub pfs: String,
+    pub proposal: BTreeMap<u16, EspProposalConfig>,
+}
+
+impl Default for EspGroupConfig {
+    fn default() -> Self {
+        Self {
+            lifetime: 3600,
+            pfs: "dh-group14".into(),
+            proposal: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EspProposalConfig {
+    pub encryption: String,
+    pub hash: String,
+}
+
+impl Default for EspProposalConfig {
+    fn default() -> Self {
+        Self {
+            encryption: "aes256".into(),
+            hash: "sha256".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IpsecSiteToSiteConfig {
+    pub peer: BTreeMap<String, IpsecPeerConfig>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IpsecConnectionType {
+    #[default]
+    Initiate,
+    Respond,
+}
+
+impl IpsecConnectionType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Initiate => "initiate",
+            Self::Respond => "respond",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IpsecAuthConfig {
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pre_shared_secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
+}
+
+impl Default for IpsecAuthConfig {
+    fn default() -> Self {
+        Self {
+            mode: "pre-shared-secret".into(),
+            pre_shared_secret: None,
+            id: None,
+            remote_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IpsecPeerConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+    pub authentication: IpsecAuthConfig,
+    pub connection_type: IpsecConnectionType,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_esp_group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ike_group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_address: Option<String>,
+    pub tunnel: BTreeMap<u16, IpsecTunnelConfig>,
+}
+
+impl Default for IpsecPeerConfig {
+    fn default() -> Self {
+        Self {
+            description: None,
+            disable: false,
+            authentication: IpsecAuthConfig::default(),
+            connection_type: IpsecConnectionType::Initiate,
+            default_esp_group: None,
+            ike_group: None,
+            local_address: None,
+            tunnel: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IpsecTunnelConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub esp_group: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
 }
 
 /// Hash a plaintext password with Argon2id (PHC string format).

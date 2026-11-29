@@ -80,3 +80,4 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 
 ## 10. Milestone 8 (`0.8.0`) — VPN, Dynamic Routing & Telemetry
 - [ ] WireGuard (`generate wireguard keypair`, `set interfaces wireguard wg0 ...`, `show wireguard`)
+- [ ] IPsec (`set vpn ipsec ...`, `show vpn ipsec sa`, `show vpn ipsec status`)

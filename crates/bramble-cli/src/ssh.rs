@@ -156,6 +156,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "netwatch",
             "qos",
             "wireguard",
+            "vpn",
             "bandwidth",
             "wan-failover",
             "vrrp",
@@ -180,9 +181,15 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
                 "dhcp" => vec!["leases".into()],
                 "bandwidth" => vec!["interfaces".into(), "hosts".into()],
                 "ip" => vec!["address".into(), "route".into()],
+                "vpn" => vec!["ipsec".into()],
                 "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],
                 _ => Vec::new(),
             }
+        }
+        (Mode::Operational, Some("show" | "sh"))
+            if eff_parts.len() == 3 && eff_parts[1] == "vpn" && eff_parts[2] == "ipsec" =>
+        {
+            vec!["sa".into(), "status".into()]
         }
         (Mode::Configuration, None) => [
             "set",

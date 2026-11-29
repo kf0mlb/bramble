@@ -204,6 +204,10 @@ impl ShellState {
                         description: "Show WireGuard interface and peer status",
                     },
                     PathOption {
+                        name: "vpn".into(),
+                        description: "Show IPsec VPN status and security associations",
+                    },
+                    PathOption {
                         name: "system".into(),
                         description: "Show system status, image, or commit history",
                     },
@@ -804,6 +808,23 @@ impl ShellState {
                 let guard = self.store.lock().expect("config store lock");
                 bramble_services::wireguard::query_wireguard_status(guard.running())
                     .map_err(|e| e.to_string())
+            }
+            Some("vpn") => {
+                let sub = args.get(1).map(String::as_str);
+                let leaf = args.get(2).map(String::as_str);
+                match (sub, leaf) {
+                    (Some("ipsec"), None | Some("sa") | Some("status")) => {
+                        let guard = self.store.lock().expect("config store lock");
+                        let Some(svc) = self.services.as_deref() else {
+                            return Ok("IPsec status unavailable (no service manager).\n".into());
+                        };
+                        Ok(bramble_services::ipsec::format_ipsec_status(
+                            guard.running(),
+                            svc.ipsec_status(),
+                        ))
+                    }
+                    _ => Err("usage: show vpn ipsec [sa|status]".into()),
+                }
             }
             Some("bandwidth") => {
                 let section = match args.get(1).map(String::as_str) {
@@ -1447,6 +1468,7 @@ impl Completer for BrambleHelper {
                 "netflow",
                 "qos",
                 "wireguard",
+                "vpn",
                 "bandwidth",
                 "wan-failover",
                 "vrrp",
@@ -1471,11 +1493,17 @@ impl Completer for BrambleHelper {
                     "dhcp" => vec!["leases".into()],
                 "bandwidth" => vec!["interfaces".into(), "hosts".into()],
                     "ip" => vec!["address".into(), "route".into()],
+                    "vpn" => vec!["ipsec".into()],
                     "configuration" | "config" | "conf" => {
                         vec!["commands".into(), "json".into()]
                     }
                     _ => Vec::new(),
                 }
+            }
+            (Mode::Operational, Some("show" | "sh"))
+                if eff_parts.len() == 3 && eff_parts[1] == "vpn" && eff_parts[2] == "ipsec" =>
+            {
+                vec!["sa".into(), "status".into()]
             }
             (Mode::Configuration, None) => [
                 "set",
@@ -2361,7 +2389,7 @@ fn exec_generate_operational(args: &[String]) -> Result<String, String> {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show wireguard                  Show WireGuard interface and peer status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {

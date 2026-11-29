@@ -232,16 +232,22 @@ dependencies = [
 name = "bramble-services"
 version = "0.7.0"
 dependencies = [
+ "aes",
+ "aes-gcm",
  "base64",
  "bramble-config",
  "bramble-dataplane",
+ "cbc",
  "chrono",
  "chrono-tz",
  "flate2",
+ "hmac",
  "libc",
+ "ring",
  "rtnetlink",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "socket2 0.5.10",
  "tar",

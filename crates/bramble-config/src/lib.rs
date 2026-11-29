@@ -746,4 +746,33 @@ mod tests {
         assert!(wg.disable);
         assert!(wg.peer["remote"].persistent_keepalive.is_none());
     }
+
+    #[test]
+    fn vpn_ipsec_config_render_and_validation() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("vpn ipsec ike-group IKE1 key-exchange ikev2")).unwrap();
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 1 encryption aes256")).unwrap();
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 1 hash sha256")).unwrap();
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 1 dh-group 19")).unwrap();
+        store.set(&tok("vpn ipsec esp-group ESP1 proposal 1 encryption aes256gcm16")).unwrap();
+        store.set(&tok("vpn ipsec site-to-site peer 198.51.100.2 local-address 192.0.2.1")).unwrap();
+        store.set(&tok("vpn ipsec site-to-site peer 198.51.100.2 ike-group IKE1")).unwrap();
+        store.set(&tok("vpn ipsec site-to-site peer 198.51.100.2 default-esp-group ESP1")).unwrap();
+        store.set(&tok("vpn ipsec site-to-site peer 198.51.100.2 authentication pre-shared-secret mysecret")).unwrap();
+        store.set(&tok("vpn ipsec site-to-site peer 198.51.100.2 tunnel 1 local prefix 10.10.1.0/24")).unwrap();
+        store.set(&tok("vpn ipsec site-to-site peer 198.51.100.2 tunnel 1 remote prefix 10.20.1.0/24")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set vpn ipsec ike-group IKE1 key-exchange ikev2"));
+        assert!(cmds.contains("set vpn ipsec esp-group ESP1 proposal 1 encryption aes256gcm16"));
+        assert!(cmds.contains("set vpn ipsec site-to-site peer 198.51.100.2 tunnel 1 local prefix 10.10.1.0/24"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("pre-shared-secret \"********\""));
+
+        // Unknown ike-group must fail validation.
+        store.set(&tok("vpn ipsec site-to-site peer 198.51.100.2 ike-group MISSING")).unwrap();
+        assert!(store.commit().is_err());
+    }
 }

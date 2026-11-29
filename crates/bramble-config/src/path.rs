@@ -81,6 +81,7 @@ pub fn apply_set(config: &mut Config, path: &[String]) -> Result<(), ConfigError
         "nat" => set_nat(config, &path[1..]),
         "routing" => set_routing(config, &path[1..]),
         "service" => set_service(config, &path[1..]),
+        "vpn" => set_vpn(config, &path[1..]),
         other => Err(ConfigError::InvalidPath(other.to_owned())),
     }
 }
@@ -95,6 +96,7 @@ pub fn apply_delete(config: &mut Config, path: &[String]) -> Result<(), ConfigEr
         "nat" => delete_nat(config, &path[1..]),
         "routing" => delete_routing(config, &path[1..]),
         "service" => delete_service(config, &path[1..]),
+        "vpn" => delete_vpn(config, &path[1..]),
         other => Err(ConfigError::InvalidPath(other.to_owned())),
     }
 }
@@ -2352,6 +2354,421 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
     Ok(())
 }
 
+fn set_vpn(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    if need(path, 0, "vpn subsection")? != "ipsec" {
+        return Err(ConfigError::InvalidPath(format!("vpn {}", path[0])));
+    }
+    match need(path, 1, "ipsec section")? {
+        "ike-group" => {
+            let gname = need(path, 2, "ike-group name")?.to_owned();
+            let grp = config.vpn.ipsec.ike_group.entry(gname).or_default();
+            if path.len() <= 3 {
+                return Ok(());
+            }
+            match need(path, 3, "ike-group field")? {
+                "lifetime" => {
+                    let s = need(path, 4, "lifetime")?;
+                    grp.lifetime = s.parse::<u32>().map_err(|_| ConfigError::InvalidValue {
+                        field: "lifetime".into(),
+                        value: s.into(),
+                        reason: "expected positive integer seconds".into(),
+                    })?;
+                }
+                "key-exchange" => {
+                    let v = need(path, 4, "key-exchange")?;
+                    grp.key_exchange = match v {
+                        "ikev2" => crate::schema::IkeVersion::Ikev2,
+                        "ikev1" => crate::schema::IkeVersion::Ikev1,
+                        other => {
+                            return Err(ConfigError::InvalidValue {
+                                field: "key-exchange".into(),
+                                value: other.into(),
+                                reason: "expected `ikev2` or `ikev1`".into(),
+                            });
+                        }
+                    };
+                }
+                "proposal" => {
+                    let id_s = need(path, 4, "proposal id")?;
+                    let id = id_s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                        field: "proposal".into(),
+                        value: id_s.into(),
+                        reason: "expected integer 1..65535".into(),
+                    })?;
+                    let prop = grp.proposal.entry(id).or_default();
+                    if path.len() <= 5 {
+                        return Ok(());
+                    }
+                    match need(path, 5, "proposal field")? {
+                        "encryption" => {
+                            let val = need(path, 6, "encryption")?;
+                            if !matches!(val, "aes256" | "aes128" | "aes256gcm16") {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "encryption".into(),
+                                    value: val.into(),
+                                    reason: "expected aes256, aes128, or aes256gcm16".into(),
+                                });
+                            }
+                            prop.encryption = val.to_owned();
+                        }
+                        "hash" => {
+                            let val = need(path, 6, "hash")?;
+                            if !matches!(val, "sha256" | "sha512" | "sha1") {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "hash".into(),
+                                    value: val.into(),
+                                    reason: "expected sha256, sha512, or sha1".into(),
+                                });
+                            }
+                            prop.hash = val.to_owned();
+                        }
+                        "dh-group" => {
+                            let val = need(path, 6, "dh-group")?;
+                            let dg = val.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                                field: "dh-group".into(),
+                                value: val.into(),
+                                reason: "expected 14 or 19".into(),
+                            })?;
+                            if !matches!(dg, 14 | 19) {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "dh-group".into(),
+                                    value: val.into(),
+                                    reason: "supported DH groups: 14 (modp2048), 19 (ecp256)".into(),
+                                });
+                            }
+                            prop.dh_group = dg;
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("ike proposal {other}")));
+                        }
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("ike-group {other}"))),
+            }
+        }
+        "esp-group" => {
+            let gname = need(path, 2, "esp-group name")?.to_owned();
+            let grp = config.vpn.ipsec.esp_group.entry(gname).or_default();
+            if path.len() <= 3 {
+                return Ok(());
+            }
+            match need(path, 3, "esp-group field")? {
+                "lifetime" => {
+                    let s = need(path, 4, "lifetime")?;
+                    grp.lifetime = s.parse::<u32>().map_err(|_| ConfigError::InvalidValue {
+                        field: "lifetime".into(),
+                        value: s.into(),
+                        reason: "expected positive integer seconds".into(),
+                    })?;
+                }
+                "pfs" => {
+                    let val = need(path, 4, "pfs")?;
+                    if !matches!(val, "enable" | "disable" | "dh-group14" | "dh-group19") {
+                        return Err(ConfigError::InvalidValue {
+                            field: "pfs".into(),
+                            value: val.into(),
+                            reason: "expected enable, disable, dh-group14, or dh-group19".into(),
+                        });
+                    }
+                    grp.pfs = val.to_owned();
+                }
+                "proposal" => {
+                    let id_s = need(path, 4, "proposal id")?;
+                    let id = id_s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                        field: "proposal".into(),
+                        value: id_s.into(),
+                        reason: "expected integer 1..65535".into(),
+                    })?;
+                    let prop = grp.proposal.entry(id).or_default();
+                    if path.len() <= 5 {
+                        return Ok(());
+                    }
+                    match need(path, 5, "proposal field")? {
+                        "encryption" => {
+                            let val = need(path, 6, "encryption")?;
+                            if !matches!(val, "aes256" | "aes128" | "aes256gcm16") {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "encryption".into(),
+                                    value: val.into(),
+                                    reason: "expected aes256, aes128, or aes256gcm16".into(),
+                                });
+                            }
+                            prop.encryption = val.to_owned();
+                        }
+                        "hash" => {
+                            let val = need(path, 6, "hash")?;
+                            if !matches!(val, "sha256" | "sha512" | "sha1") {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "hash".into(),
+                                    value: val.into(),
+                                    reason: "expected sha256, sha512, or sha1".into(),
+                                });
+                            }
+                            prop.hash = val.to_owned();
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("esp proposal {other}")));
+                        }
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("esp-group {other}"))),
+            }
+        }
+        "site-to-site" => {
+            if need(path, 2, "site-to-site field")? != "peer" {
+                return Err(ConfigError::InvalidPath(format!("site-to-site {}", path[2])));
+            }
+            let paddr = need(path, 3, "peer address")?.to_owned();
+            let peer = config.vpn.ipsec.site_to_site.peer.entry(paddr).or_default();
+            if path.len() <= 4 {
+                return Ok(());
+            }
+            match need(path, 4, "peer field")? {
+                "description" => {
+                    peer.description = Some(need(path, 5, "description")?.to_owned());
+                }
+                "disable" => peer.disable = true,
+                "local-address" => {
+                    let ip = need(path, 5, "local-address")?;
+                    ip.parse::<std::net::IpAddr>().map_err(|_| ConfigError::InvalidValue {
+                        field: "local-address".into(),
+                        value: ip.into(),
+                        reason: "expected IP address".into(),
+                    })?;
+                    peer.local_address = Some(ip.to_owned());
+                }
+                "connection-type" => {
+                    let ct = need(path, 5, "connection-type")?;
+                    peer.connection_type = match ct {
+                        "initiate" => crate::schema::IpsecConnectionType::Initiate,
+                        "respond" => crate::schema::IpsecConnectionType::Respond,
+                        other => {
+                            return Err(ConfigError::InvalidValue {
+                                field: "connection-type".into(),
+                                value: other.into(),
+                                reason: "expected `initiate` or `respond`".into(),
+                            });
+                        }
+                    };
+                }
+                "ike-group" => {
+                    peer.ike_group = Some(need(path, 5, "ike-group")?.to_owned());
+                }
+                "default-esp-group" => {
+                    peer.default_esp_group = Some(need(path, 5, "default-esp-group")?.to_owned());
+                }
+                "authentication" => match need(path, 5, "authentication field")? {
+                    "mode" => {
+                        let m = need(path, 6, "mode")?;
+                        if m != "pre-shared-secret" {
+                            return Err(ConfigError::InvalidValue {
+                                field: "mode".into(),
+                                value: m.into(),
+                                reason: "supported mode: pre-shared-secret".into(),
+                            });
+                        }
+                        peer.authentication.mode = m.to_owned();
+                    }
+                    "pre-shared-secret" => {
+                        peer.authentication.pre_shared_secret =
+                            Some(need(path, 6, "pre-shared-secret")?.to_owned());
+                    }
+                    "id" => peer.authentication.id = Some(need(path, 6, "id")?.to_owned()),
+                    "remote-id" => {
+                        peer.authentication.remote_id = Some(need(path, 6, "remote-id")?.to_owned());
+                    }
+                    other => {
+                        return Err(ConfigError::InvalidPath(format!("authentication {other}")));
+                    }
+                },
+                "tunnel" => {
+                    let tid_s = need(path, 5, "tunnel id")?;
+                    let tid = tid_s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                        field: "tunnel".into(),
+                        value: tid_s.into(),
+                        reason: "expected tunnel integer ID".into(),
+                    })?;
+                    let tun = peer.tunnel.entry(tid).or_default();
+                    if path.len() <= 6 {
+                        return Ok(());
+                    }
+                    match need(path, 6, "tunnel field")? {
+                        "local" => {
+                            if need(path, 7, "local field")? != "prefix" {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "tunnel local {}",
+                                    path[7]
+                                )));
+                            }
+                            let pfx = need(path, 8, "prefix")?;
+                            validate_cidr("local prefix", pfx)?;
+                            tun.local_prefix = Some(pfx.to_owned());
+                        }
+                        "remote" => {
+                            if need(path, 7, "remote field")? != "prefix" {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "tunnel remote {}",
+                                    path[7]
+                                )));
+                            }
+                            let pfx = need(path, 8, "prefix")?;
+                            validate_cidr("remote prefix", pfx)?;
+                            tun.remote_prefix = Some(pfx.to_owned());
+                        }
+                        "esp-group" => {
+                            tun.esp_group = Some(need(path, 7, "esp-group")?.to_owned());
+                        }
+                        "disable" => tun.disable = true,
+                        other => return Err(ConfigError::InvalidPath(format!("tunnel {other}"))),
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("peer {other}"))),
+            }
+        }
+        other => return Err(ConfigError::InvalidPath(format!("ipsec {other}"))),
+    }
+    Ok(())
+}
+
+fn delete_vpn(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
+    if path.is_empty() {
+        config.vpn = Default::default();
+        return Ok(());
+    }
+    if path[0] != "ipsec" {
+        return Err(ConfigError::InvalidPath(format!("vpn {}", path[0])));
+    }
+    if path.len() == 1 {
+        config.vpn.ipsec = Default::default();
+        return Ok(());
+    }
+    match path[1].as_str() {
+        "ike-group" => {
+            if let Some(gname) = path.get(2) {
+                if path.len() == 3 {
+                    config.vpn.ipsec.ike_group.remove(gname);
+                } else if let Some(grp) = config.vpn.ipsec.ike_group.get_mut(gname) {
+                    match path[3].as_str() {
+                        "proposal" => {
+                            if let Some(id_s) = path.get(4) {
+                                if let Ok(id) = id_s.parse::<u16>() {
+                                    grp.proposal.remove(&id);
+                                }
+                            } else {
+                                grp.proposal.clear();
+                            }
+                        }
+                        "lifetime" => grp.lifetime = 28800,
+                        "key-exchange" => grp.key_exchange = crate::schema::IkeVersion::Ikev2,
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("ike-group {other}")));
+                        }
+                    }
+                }
+            } else {
+                config.vpn.ipsec.ike_group.clear();
+            }
+        }
+        "esp-group" => {
+            if let Some(gname) = path.get(2) {
+                if path.len() == 3 {
+                    config.vpn.ipsec.esp_group.remove(gname);
+                } else if let Some(grp) = config.vpn.ipsec.esp_group.get_mut(gname) {
+                    match path[3].as_str() {
+                        "proposal" => {
+                            if let Some(id_s) = path.get(4) {
+                                if let Ok(id) = id_s.parse::<u16>() {
+                                    grp.proposal.remove(&id);
+                                }
+                            } else {
+                                grp.proposal.clear();
+                            }
+                        }
+                        "lifetime" => grp.lifetime = 3600,
+                        "pfs" => grp.pfs = "dh-group14".into(),
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("esp-group {other}")));
+                        }
+                    }
+                }
+            } else {
+                config.vpn.ipsec.esp_group.clear();
+            }
+        }
+        "site-to-site" => {
+            if path.len() == 2 {
+                config.vpn.ipsec.site_to_site = Default::default();
+                return Ok(());
+            }
+            if path[2] != "peer" {
+                return Err(ConfigError::InvalidPath(format!("site-to-site {}", path[2])));
+            }
+            if let Some(paddr) = path.get(3) {
+                if path.len() == 4 {
+                    config.vpn.ipsec.site_to_site.peer.remove(paddr);
+                } else if let Some(peer) = config.vpn.ipsec.site_to_site.peer.get_mut(paddr) {
+                    match path[4].as_str() {
+                        "description" => peer.description = None,
+                        "disable" => peer.disable = false,
+                        "local-address" => peer.local_address = None,
+                        "connection-type" => {
+                            peer.connection_type = crate::schema::IpsecConnectionType::Initiate;
+                        }
+                        "ike-group" => peer.ike_group = None,
+                        "default-esp-group" => peer.default_esp_group = None,
+                        "authentication" => {
+                            if let Some(sub) = path.get(5) {
+                                match sub.as_str() {
+                                    "pre-shared-secret" => {
+                                        peer.authentication.pre_shared_secret = None;
+                                    }
+                                    "id" => peer.authentication.id = None,
+                                    "remote-id" => peer.authentication.remote_id = None,
+                                    other => {
+                                        return Err(ConfigError::InvalidPath(format!(
+                                            "authentication {other}"
+                                        )));
+                                    }
+                                }
+                            } else {
+                                peer.authentication = Default::default();
+                            }
+                        }
+                        "tunnel" => {
+                            if let Some(tid_s) = path.get(5) {
+                                if let Ok(tid) = tid_s.parse::<u16>() {
+                                    if path.len() == 6 {
+                                        peer.tunnel.remove(&tid);
+                                    } else if let Some(tun) = peer.tunnel.get_mut(&tid) {
+                                        match path[6].as_str() {
+                                            "local" => tun.local_prefix = None,
+                                            "remote" => tun.remote_prefix = None,
+                                            "esp-group" => tun.esp_group = None,
+                                            "disable" => tun.disable = false,
+                                            other => {
+                                                return Err(ConfigError::InvalidPath(format!(
+                                                    "tunnel {other}"
+                                                )));
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                peer.tunnel.clear();
+                            }
+                        }
+                        other => return Err(ConfigError::InvalidPath(format!("peer {other}"))),
+                    }
+                }
+            } else {
+                config.vpn.ipsec.site_to_site.peer.clear();
+            }
+        }
+        other => return Err(ConfigError::InvalidPath(format!("ipsec {other}"))),
+    }
+    Ok(())
+}
+
 /// Suggest valid next path tokens (with descriptions) given `prefix` tokens.
 pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOption> {
     let strs: Vec<&str> = prefix.iter().map(String::as_str).collect();
@@ -2363,6 +2780,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("nat", "Source (masquerade/SNAT) and destination (port-forward) NAT"),
             PathOption::new("routing", "Static and dynamic routing tables"),
             PathOption::new("service", "Built-in services (DHCP server, DNS forwarder)"),
+            PathOption::new("vpn", "Site-to-site IPsec (IKEv1/IKEv2) VPN"),
         ],
         ["system"] => vec![
             PathOption::new("host-name", "Router hostname"),
@@ -3153,6 +3571,147 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("true", "Register DHCP hostnames in DNS"),
             PathOption::new("false", "Do not register DHCP hostnames"),
         ],
+        ["vpn"] => vec![PathOption::new("ipsec", "IPsec IKEv1/IKEv2 site-to-site VPN")],
+        ["vpn", "ipsec"] => vec![
+            PathOption::new("ike-group", "IKE Phase 1 (ISAKMP/IKEv2) profile"),
+            PathOption::new("esp-group", "ESP Phase 2 (IPsec) profile"),
+            PathOption::new("site-to-site", "Site-to-site IPsec peer configuration"),
+        ],
+        ["vpn", "ipsec", "ike-group"] => config
+            .vpn
+            .ipsec
+            .ike_group
+            .keys()
+            .map(|k| PathOption::new(k, "Configured IKE group"))
+            .collect(),
+        ["vpn", "ipsec", "ike-group", _] => vec![
+            PathOption::new("lifetime", "IKE SA lifetime in seconds (default 28800)"),
+            PathOption::new("key-exchange", "IKE version (ikev2 | ikev1)"),
+            PathOption::new("proposal", "IKE proposal number (1..65535)"),
+        ],
+        ["vpn", "ipsec", "ike-group", _, "key-exchange"] => vec![
+            PathOption::new("ikev2", "Use IKEv2 (RFC 7296)"),
+            PathOption::new("ikev1", "Use IKEv1 Main/Quick mode (RFC 2409)"),
+        ],
+        ["vpn", "ipsec", "ike-group", g, "proposal"] => config
+            .vpn
+            .ipsec
+            .ike_group
+            .get(*g)
+            .map(|grp| {
+                grp.proposal
+                    .keys()
+                    .map(|id| PathOption::new(id.to_string(), "IKE proposal ID"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["vpn", "ipsec", "ike-group", _, "proposal", _] => vec![
+            PathOption::new("encryption", "Cipher (aes256 | aes128 | aes256gcm16)"),
+            PathOption::new("hash", "Integrity/PRF hash (sha256 | sha512 | sha1)"),
+            PathOption::new("dh-group", "Diffie-Hellman group (14 | 19)"),
+        ],
+        ["vpn", "ipsec", "esp-group"] => config
+            .vpn
+            .ipsec
+            .esp_group
+            .keys()
+            .map(|k| PathOption::new(k, "Configured ESP group"))
+            .collect(),
+        ["vpn", "ipsec", "esp-group", _] => vec![
+            PathOption::new("lifetime", "ESP SA lifetime in seconds (default 3600)"),
+            PathOption::new("pfs", "Perfect Forward Secrecy (dh-group14 | dh-group19 | disable)"),
+            PathOption::new("proposal", "ESP proposal number (1..65535)"),
+        ],
+        ["vpn", "ipsec", "esp-group", g, "proposal"] => config
+            .vpn
+            .ipsec
+            .esp_group
+            .get(*g)
+            .map(|grp| {
+                grp.proposal
+                    .keys()
+                    .map(|id| PathOption::new(id.to_string(), "ESP proposal ID"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["vpn", "ipsec", "esp-group", _, "proposal", _] => vec![
+            PathOption::new("encryption", "Cipher (aes256 | aes128 | aes256gcm16)"),
+            PathOption::new("hash", "Integrity hash (sha256 | sha512 | sha1)"),
+        ],
+        ["vpn", "ipsec", "site-to-site"] => {
+            vec![PathOption::new("peer", "Remote IPsec peer IP or hostname")]
+        }
+        ["vpn", "ipsec", "site-to-site", "peer"] => config
+            .vpn
+            .ipsec
+            .site_to_site
+            .peer
+            .keys()
+            .map(|k| PathOption::new(k, "Configured IPsec peer"))
+            .collect(),
+        ["vpn", "ipsec", "site-to-site", "peer", _] => vec![
+            PathOption::new("description", "Peer description"),
+            PathOption::new("disable", "Administratively disable this peer"),
+            PathOption::new("local-address", "Local WAN IP address for IKE/ESP"),
+            PathOption::new("connection-type", "initiate | respond"),
+            PathOption::new("ike-group", "IKE group profile name"),
+            PathOption::new("default-esp-group", "Default ESP group profile name"),
+            PathOption::new("authentication", "Peer authentication settings"),
+            PathOption::new("tunnel", "Traffic-selector tunnel ID"),
+        ],
+        ["vpn", "ipsec", "site-to-site", "peer", _, "connection-type"] => vec![
+            PathOption::new("initiate", "Actively initiate IKE SA"),
+            PathOption::new("respond", "Wait passively for remote peer to initiate"),
+        ],
+        ["vpn", "ipsec", "site-to-site", "peer", _, "ike-group"] => config
+            .vpn
+            .ipsec
+            .ike_group
+            .keys()
+            .map(|k| PathOption::new(k, "IKE group"))
+            .collect(),
+        ["vpn", "ipsec", "site-to-site", "peer", _, "default-esp-group"] => config
+            .vpn
+            .ipsec
+            .esp_group
+            .keys()
+            .map(|k| PathOption::new(k, "ESP group"))
+            .collect(),
+        ["vpn", "ipsec", "site-to-site", "peer", _, "authentication"] => vec![
+            PathOption::new("mode", "Authentication mode (pre-shared-secret)"),
+            PathOption::new("pre-shared-secret", "Pre-shared key string"),
+            PathOption::new("id", "Local IKE identity"),
+            PathOption::new("remote-id", "Remote IKE identity"),
+        ],
+        ["vpn", "ipsec", "site-to-site", "peer", p, "tunnel"] => config
+            .vpn
+            .ipsec
+            .site_to_site
+            .peer
+            .get(*p)
+            .map(|peer| {
+                peer.tunnel
+                    .keys()
+                    .map(|id| PathOption::new(id.to_string(), "Tunnel ID"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["vpn", "ipsec", "site-to-site", "peer", _, "tunnel", _] => vec![
+            PathOption::new("local", "Local protected subnet"),
+            PathOption::new("remote", "Remote protected subnet"),
+            PathOption::new("esp-group", "Override ESP group for this tunnel"),
+            PathOption::new("disable", "Disable this tunnel"),
+        ],
+        ["vpn", "ipsec", "site-to-site", "peer", _, "tunnel", _, "local" | "remote"] => {
+            vec![PathOption::new("prefix", "CIDR prefix (e.g. 10.10.1.0/24)")]
+        }
+        ["vpn", "ipsec", "site-to-site", "peer", _, "tunnel", _, "esp-group"] => config
+            .vpn
+            .ipsec
+            .esp_group
+            .keys()
+            .map(|k| PathOption::new(k, "ESP group"))
+            .collect(),
         _ => Vec::new(),
     }
 }

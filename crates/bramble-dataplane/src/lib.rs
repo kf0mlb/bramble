@@ -9,6 +9,7 @@ pub mod plan;
 pub mod pbr;
 pub mod qos;
 pub mod stats;
+pub mod xfrm;
 
 use bramble_config::Config;
 use thiserror::Error;

@@ -13,6 +13,7 @@ use crate::dhcp_client::run_dhcp_client;
 use crate::dns::{DnsBlocklist, run_blocklist_refresher, run_dns_forwarder};
 use crate::edl::{EdlStatus, GeoIpStatus, run_edl_and_geoip_refresher};
 use crate::failover::{WanFailoverStatus, run_wan_failover};
+use crate::ipsec::{IpsecStatus, run_ipsec_daemon};
 use crate::lease::LeaseTable;
 use crate::netflow::{NetflowStatus, run_netflow_exporter};
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
@@ -35,6 +36,7 @@ pub struct ServiceManager {
     netflow_status: NetflowStatus,
     wan_failover_status: WanFailoverStatus,
     vrrp_status: VrrpStatus,
+    ipsec_status: IpsecStatus,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -57,6 +59,7 @@ impl ServiceManager {
             netflow_status: NetflowStatus::new(),
             wan_failover_status: WanFailoverStatus::new(),
             vrrp_status: VrrpStatus::new(),
+            ipsec_status: IpsecStatus::new(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -108,6 +111,10 @@ impl ServiceManager {
 
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
+    }
+
+    pub fn ipsec_status(&self) -> &IpsecStatus {
+        &self.ipsec_status
     }
 
     /// Stop previous service tasks and start tasks for the newly committed `config`.
@@ -372,6 +379,16 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_vrrp_group(name, cfg, status, logger).await;
+            }));
+        }
+
+        // 12. IPsec IKEv2 / IKEv1 site-to-site VPN daemon
+        if !config.vpn.ipsec.site_to_site.peer.is_empty() {
+            let ipsec_cfg = config.clone();
+            let status = self.ipsec_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_ipsec_daemon(ipsec_cfg, status, logger).await;
             }));
         }
 
