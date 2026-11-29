@@ -143,6 +143,7 @@ pub struct SubnetPool {
     pub lease_secs: u32,
     pub router: Option<Ipv4Addr>,
     pub domain_name: Option<String>,
+    pub vrrp_group: Option<String>,
     pub dns_servers: Vec<Ipv4Addr>,
     pub ntp_servers: Vec<Ipv4Addr>,
     pub custom_options: Vec<(u8, Vec<u8>)>,
@@ -337,6 +338,10 @@ pub fn compile_pools(config: &Config) -> Vec<SubnetPool> {
             lease_secs: net.lease.unwrap_or(DEFAULT_LEASE_SECS),
             router,
             domain_name: net.domain_name.clone(),
+            vrrp_group: net
+                .vrrp_group
+                .clone()
+                .or_else(|| config.service.dhcp_server.vrrp_group.clone()),
             dns_servers,
             ntp_servers,
             custom_options,
@@ -539,13 +544,25 @@ async fn serve_dhcp_socket(
 
     loop {
         let (len, src) = sock.recv_from(&mut buf).await?;
-        if let (Some(vg), Some(vrrp_st)) = (&ha.vrrp_group, &ha.vrrp_status)
-            && !vrrp_st.is_master(vg)
-        {
+        let active_pools: Vec<SubnetPool> = if let Some(vrrp_st) = &ha.vrrp_status {
+            pools
+                .iter()
+                .filter(|p| {
+                    p.vrrp_group
+                        .as_ref()
+                        .or(ha.vrrp_group.as_ref())
+                        .is_none_or(|vg| vrrp_st.is_master(vg))
+                })
+                .cloned()
+                .collect()
+        } else {
+            pools.clone()
+        };
+        if active_pools.is_empty() {
             continue;
         }
         if let Some(req) = DhcpPacket::parse(&buf[..len])
-            && let Some(reply) = handle_dhcp_packet(&req, &pools, &leases)
+            && let Some(reply) = handle_dhcp_packet(&req, &active_pools, &leases)
         {
             let dst = if req.ciaddr != Ipv4Addr::UNSPECIFIED {
                 SocketAddr::V4(SocketAddrV4::new(req.ciaddr, 68))

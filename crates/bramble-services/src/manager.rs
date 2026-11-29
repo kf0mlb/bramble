@@ -224,14 +224,11 @@ impl ServiceManager {
         if !pools.is_empty() {
             let leases = self.leases.clone();
             let logger = self.logger.clone();
+            let any_vrrp = config.service.dhcp_server.vrrp_group.is_some()
+                || pools.iter().any(|p| p.vrrp_group.is_some());
             let ha = DhcpHaOptions {
                 vrrp_group: config.service.dhcp_server.vrrp_group.clone(),
-                vrrp_status: config
-                    .service
-                    .dhcp_server
-                    .vrrp_group
-                    .as_ref()
-                    .map(|_| self.vrrp_status.clone()),
+                vrrp_status: any_vrrp.then(|| self.vrrp_status.clone()),
                 sync_target: sync_peer_addr,
             };
             tasks.push(self.runtime.spawn(async move {

@@ -633,6 +633,9 @@ pub fn render_curly(config: &Config) -> String {
                 if let Some(domain) = &net.domain_name {
                     writeln!(out, "            domain-name {}", quote(domain)).ok();
                 }
+                if let Some(vg) = &net.vrrp_group {
+                    writeln!(out, "            vrrp-group {}", quote(vg)).ok();
+                }
                 for dns in &net.dns_server {
                     writeln!(out, "            dns-server {}", quote(dns)).ok();
                 }
@@ -1241,6 +1244,14 @@ pub fn render_commands(config: &Config) -> String {
                 out,
                 "set service dhcp-server network {cidr} domain-name {}",
                 quote(domain)
+            )
+            .ok();
+        }
+        if let Some(vg) = &net.vrrp_group {
+            writeln!(
+                out,
+                "set service dhcp-server network {cidr} vrrp-group {}",
+                quote(vg)
             )
             .ok();
         }

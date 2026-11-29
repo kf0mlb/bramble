@@ -1616,6 +1616,9 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 "domain-name" => {
                     net.domain_name = Some(need(path, 4, "domain-name")?.to_owned());
                 }
+                "vrrp-group" => {
+                    net.vrrp_group = Some(need(path, 4, "vrrp group name")?.to_owned());
+                }
                 "dns-server" => {
                     let ip = need(path, 4, "dns-server")?;
                     validate_ip("dns-server", ip)?;
@@ -2087,6 +2090,7 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                         "default-router" => net.default_router = None,
                         "lease" => net.lease = None,
                         "domain-name" => net.domain_name = None,
+                        "vrrp-group" => net.vrrp_group = None,
                         "dns-server" => {
                             if let Some(ip) = path.get(4) {
                                 remove_item(&mut net.dns_server, ip);
@@ -3030,7 +3034,8 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("sync-peer", "Peer router IP for live DHCP lease synchronization"),
             PathOption::new("sync-port", "UDP port for DHCP lease sync (default 6470)"),
         ],
-        ["service", "dhcp-server", "vrrp-group"] => config
+        ["service", "dhcp-server", "vrrp-group"]
+        | ["service", "dhcp-server", "network", _, "vrrp-group"] => config
             .service
             .vrrp
             .group
@@ -3049,6 +3054,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("default-router", "Gateway IP handed to clients"),
             PathOption::new("lease", "Lease duration in seconds (default 3600)"),
             PathOption::new("domain-name", "Domain name (DHCP option 15)"),
+            PathOption::new("vrrp-group", "Only serve this subnet when VRRP group is Master"),
             PathOption::new("dns-server", "DNS server IP handed to clients"),
             PathOption::new("ntp-server", "NTP server IP (DHCP option 42)"),
             PathOption::new("option", "Custom DHCP option by code (1-254)"),

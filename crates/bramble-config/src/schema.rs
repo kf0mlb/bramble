@@ -310,6 +310,15 @@ impl Config {
                 "service dhcp-server vrrp-group `{vg}` references unknown VRRP group"
             )));
         }
+        for (cidr, net) in &self.service.dhcp_server.network {
+            if let Some(vg) = &net.vrrp_group
+                && !self.service.vrrp.group.contains_key(vg)
+            {
+                return Err(ConfigError::Validation(format!(
+                    "service dhcp-server network `{cidr}` vrrp-group `{vg}` references unknown VRRP group"
+                )));
+            }
+        }
 
         Ok(())
     }
@@ -1238,6 +1247,8 @@ pub struct DhcpNetworkConfig {
     pub lease: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vrrp_group: Option<String>,
     pub dns_server: Vec<String>,
     pub ntp_server: Vec<String>,
     pub option: BTreeMap<u8, String>,
