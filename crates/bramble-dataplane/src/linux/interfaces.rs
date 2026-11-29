@@ -773,12 +773,11 @@ async fn apply_ecmp_default_route(
                     .map(|l| l.header.index)
             })
             .unwrap_or(0);
-        hops.push(RouteNextHop {
-            flags: Vec::new(),
-            hops: nh_cfg.weight.saturating_sub(1),
-            interface_index: ifindex,
-            attributes: vec![RouteAttribute::Gateway(RouteAddress::Inet(gw))],
-        });
+        let mut hop = RouteNextHop::default();
+        hop.hops = nh_cfg.weight.saturating_sub(1);
+        hop.interface_index = ifindex;
+        hop.attributes = vec![RouteAttribute::Gateway(RouteAddress::Inet(gw))];
+        hops.push(hop);
     }
     if hops.is_empty() {
         return Ok(());
