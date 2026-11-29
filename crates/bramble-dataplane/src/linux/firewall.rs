@@ -628,7 +628,7 @@ fn create_flowtable(devices: &[&str], hw_offload: bool) -> Result<(), DataplaneE
 
     let sock = open_netfilter_socket()?;
     let portid = sock.portid();
-    sock.send_all(&batch_buf)
+    sock.send(&batch_buf)
         .map_err(|e| DataplaneError::Nftables(format!("send NEWFLOWTABLE batch: {e}")))?;
     let mut buf = vec![0u8; 4096];
     while let Some(len) = sock.recv(&mut buf).ok().filter(|&n| n > 0) {
