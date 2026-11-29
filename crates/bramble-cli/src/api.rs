@@ -20,6 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 type HmacSha256 = Hmac<Sha256>;
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+pub const WEBUI_HTML: &str = include_str!("webui.html");
 
 #[derive(Deserialize)]
 struct LoginReq {
@@ -232,6 +233,16 @@ async fn handle_http_client(
     let cors_ref = cors.as_deref();
     if method == "OPTIONS" {
         let _ = stream.write_all(&json_resp("204 No Content", "", cors_ref)).await;
+        return;
+    }
+
+    if method == "GET" && (path == "/" || path == "/index.html") {
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            WEBUI_HTML.len(),
+            WEBUI_HTML
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
         return;
     }
 
@@ -621,5 +632,11 @@ mod tests {
         );
         let frame = encode_ws_text_frame("hello");
         assert_eq!(frame, vec![0x81, 5, b'h', b'e', b'l', b'l', b'o']);
+    }
+
+    #[test]
+    fn webui_html_is_embedded() {
+        assert!(WEBUI_HTML.contains("<title>Bramble</title>"));
+        assert!(WEBUI_HTML.contains("/api/v1/ws"));
     }
 }
