@@ -32,7 +32,7 @@ if [[ "$BRAMBLE_TARGET" == "host" ]]; then
     cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml" -p brambled
     BIN="$ROOT_DIR/target/release/brambled"
 else
-    "$ROOT_DIR/scripts/build_musl.sh" "$BRAMBLE_TARGET"
+    bash "$ROOT_DIR/scripts/build_musl.sh" "$BRAMBLE_TARGET"
     BIN="$ROOT_DIR/target/$BRAMBLE_TARGET/release/brambled"
 fi
 
