@@ -60,6 +60,40 @@ impl Server for BrambleSshServer {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum EscState {
+    #[default]
+    Normal,
+    Esc,
+    Ss3,
+    Csi(Vec<u8>),
+}
+
+fn word_left_pos(buf: &str, cur: usize) -> usize {
+    let bytes = buf.as_bytes();
+    let mut i = cur.min(bytes.len());
+    while i > 0 && bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    while i > 0 && !bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    i
+}
+
+fn word_right_pos(buf: &str, cur: usize) -> usize {
+    let bytes = buf.as_bytes();
+    let len = bytes.len();
+    let mut i = cur.min(len);
+    while i < len && !bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    while i < len && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
 struct BrambleSshHandler {
     store: Arc<Mutex<ConfigStore>>,
     config_path: Option<PathBuf>,
@@ -69,7 +103,7 @@ struct BrambleSshHandler {
     shells: HashMap<ChannelId, Arc<Mutex<ShellState>>>,
     histories: HashMap<ChannelId, Vec<String>>,
     history_idx: HashMap<ChannelId, Option<usize>>,
-    esc_state: HashMap<ChannelId, u8>,
+    esc_state: HashMap<ChannelId, EscState>,
     cursor_pos: HashMap<ChannelId, usize>,
     monitor_tasks: HashMap<ChannelId, tokio::task::JoinHandle<()>>,
 }
@@ -99,6 +133,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         (Mode::Operational, None) => [
             "configure",
             "show",
+            "clear",
             "monitor",
             "update",
             "backup",
@@ -154,6 +189,8 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "ntp",
             "log",
             "netwatch",
+            "ddns",
+            "netflow",
             "qos",
             "wireguard",
             "vpn",
@@ -193,6 +230,19 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
                 "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],
                 _ => Vec::new(),
             }
+        }
+        (Mode::Operational, Some("clear")) if eff_parts.len() == 1 => {
+            vec!["dhcp".into(), "firewall".into(), "log".into()]
+        }
+        (Mode::Operational, Some("clear"))
+            if eff_parts.len() == 2 && eff_parts[1] == "dhcp" =>
+        {
+            vec!["leases".into()]
+        }
+        (Mode::Operational, Some("clear"))
+            if eff_parts.len() == 2 && (eff_parts[1] == "firewall" || eff_parts[1] == "fw") =>
+        {
+            vec!["statistics".into()]
         }
         (Mode::Operational, Some("show" | "sh"))
             if eff_parts.len() == 3 && eff_parts[1] == "vpn" && eff_parts[2] == "ipsec" =>
@@ -331,7 +381,7 @@ impl Handler for BrambleSshHandler {
         self.line_buffers.insert(id, String::new());
         self.histories.insert(id, Vec::new());
         self.history_idx.insert(id, None);
-        self.esc_state.insert(id, 0);
+        self.esc_state.insert(id, EscState::Normal);
         self.shells.insert(
             id,
             Arc::new(Mutex::new(ShellState::shared(
@@ -435,63 +485,208 @@ impl Handler for BrambleSshHandler {
                 }
                 continue;
             }
-            // Handle ANSI escape sequences (Up/Down/Left/Right arrows: ESC [ A/B/C/D)
-            let esc = self.esc_state.get(&channel).copied().unwrap_or(0);
-            if esc == 1 {
-                self.esc_state.insert(channel, if byte == b'[' { 2 } else { 0 });
-                continue;
-            } else if esc == 2 {
-                self.esc_state.insert(channel, 0);
-                if byte == b'A' || byte == b'B' {
-                    let hist = self.histories.get(&channel).cloned().unwrap_or_default();
-                    if !hist.is_empty() {
-                        let cur_idx = self.history_idx.get(&channel).copied().flatten();
-                        let next_idx = match (byte, cur_idx) {
-                            (b'A', None) => Some(hist.len() - 1),
-                            (b'A', Some(i)) => Some(i.saturating_sub(1)),
-                            (b'B', Some(i)) if i + 1 < hist.len() => Some(i + 1),
-                            _ => None,
-                        };
-                        self.history_idx.insert(channel, next_idx);
-                        let new_line = next_idx.map(|i| hist[i].clone()).unwrap_or_default();
-                        let old_len = self
-                            .line_buffers
-                            .get(&channel)
-                            .map(String::len)
-                            .unwrap_or(0);
-                        let old_cur = self.cursor_pos.get(&channel).copied().unwrap_or(old_len);
-                        if let Some(buf) = self.line_buffers.get_mut(&channel) {
-                            *buf = new_line.clone();
+            // Handle ANSI escape sequences (arrows, Home/End, Ctrl+Left/Right, Alt+b/f, Delete)
+            let esc = self.esc_state.get(&channel).cloned().unwrap_or_default();
+            match esc {
+                EscState::Esc => {
+                    match byte {
+                        b'[' => {
+                            self.esc_state.insert(channel, EscState::Csi(Vec::new()));
                         }
-                        self.cursor_pos.insert(channel, new_line.len());
-                        // Move cursor to start of input, clear to end of line, and redraw
-                        let clear = format!(
-                            "{}\x1b[K{}",
-                            "\x1b[D".repeat(old_cur),
-                            new_line
-                        );
-                        let _ = session.data(channel, CryptoVec::from(clear));
+                        b'O' => {
+                            self.esc_state.insert(channel, EscState::Ss3);
+                        }
+                        b'b' => {
+                            self.esc_state.insert(channel, EscState::Normal);
+                            let cur = self.cursor_pos.get(&channel).copied().unwrap_or(0);
+                            let next = self
+                                .line_buffers
+                                .get(&channel)
+                                .map(|b| word_left_pos(b, cur))
+                                .unwrap_or(0);
+                            if next < cur {
+                                self.cursor_pos.insert(channel, next);
+                                let _ = session.data(
+                                    channel,
+                                    CryptoVec::from(format!("\x1b[{}D", cur - next)),
+                                );
+                            }
+                        }
+                        b'f' => {
+                            self.esc_state.insert(channel, EscState::Normal);
+                            let len = self.line_buffers.get(&channel).map(String::len).unwrap_or(0);
+                            let cur = self.cursor_pos.get(&channel).copied().unwrap_or(len);
+                            let next = self
+                                .line_buffers
+                                .get(&channel)
+                                .map(|b| word_right_pos(b, cur))
+                                .unwrap_or(len);
+                            if next > cur {
+                                self.cursor_pos.insert(channel, next);
+                                let _ = session.data(
+                                    channel,
+                                    CryptoVec::from(format!("\x1b[{}C", next - cur)),
+                                );
+                            }
+                        }
+                        _ => {
+                            self.esc_state.insert(channel, EscState::Normal);
+                        }
                     }
-                } else if byte == b'D' {
-                    let cur = self.cursor_pos.get(&channel).copied().unwrap_or(0);
-                    if cur > 0 {
-                        self.cursor_pos.insert(channel, cur - 1);
-                        let _ = session.data(channel, CryptoVec::from(&b"\x1b[D"[..]));
+                    continue;
+                }
+                EscState::Ss3 => {
+                    self.esc_state.insert(channel, EscState::Normal);
+                    if byte == b'H' {
+                        let cur = self.cursor_pos.get(&channel).copied().unwrap_or(0);
+                        if cur > 0 {
+                            self.cursor_pos.insert(channel, 0);
+                            let _ = session.data(channel, CryptoVec::from(format!("\x1b[{cur}D")));
+                        }
+                    } else if byte == b'F' {
+                        let len = self.line_buffers.get(&channel).map(String::len).unwrap_or(0);
+                        let cur = self.cursor_pos.get(&channel).copied().unwrap_or(len);
+                        if cur < len {
+                            self.cursor_pos.insert(channel, len);
+                            let _ = session.data(
+                                channel,
+                                CryptoVec::from(format!("\x1b[{}C", len - cur)),
+                            );
+                        }
                     }
-                } else if byte == b'C' {
-                    let len = self.line_buffers.get(&channel).map(String::len).unwrap_or(0);
-                    let cur = self.cursor_pos.get(&channel).copied().unwrap_or(len);
-                    if cur < len {
-                        self.cursor_pos.insert(channel, cur + 1);
-                        let _ = session.data(channel, CryptoVec::from(&b"\x1b[C"[..]));
+                    continue;
+                }
+                EscState::Csi(mut params) => {
+                    if (0x30..=0x3f).contains(&byte) {
+                        if params.len() < 16 {
+                            params.push(byte);
+                        }
+                        self.esc_state.insert(channel, EscState::Csi(params));
+                        continue;
                     }
-                } else if byte == b'H' {
+                    self.esc_state.insert(channel, EscState::Normal);
+                    let is_ctrl = params.ends_with(b";5") || params == b"5";
+                    if byte == b'A' || byte == b'B' {
+                        let hist = self.histories.get(&channel).cloned().unwrap_or_default();
+                        if !hist.is_empty() {
+                            let cur_idx = self.history_idx.get(&channel).copied().flatten();
+                            let next_idx = match (byte, cur_idx) {
+                                (b'A', None) => Some(hist.len() - 1),
+                                (b'A', Some(i)) => Some(i.saturating_sub(1)),
+                                (b'B', Some(i)) if i + 1 < hist.len() => Some(i + 1),
+                                _ => None,
+                            };
+                            self.history_idx.insert(channel, next_idx);
+                            let new_line = next_idx.map(|i| hist[i].clone()).unwrap_or_default();
+                            let old_len = self
+                                .line_buffers
+                                .get(&channel)
+                                .map(String::len)
+                                .unwrap_or(0);
+                            let old_cur = self.cursor_pos.get(&channel).copied().unwrap_or(old_len);
+                            if let Some(buf) = self.line_buffers.get_mut(&channel) {
+                                *buf = new_line.clone();
+                            }
+                            self.cursor_pos.insert(channel, new_line.len());
+                            let clear = format!(
+                                "{}\x1b[K{}",
+                                "\x1b[D".repeat(old_cur),
+                                new_line
+                            );
+                            let _ = session.data(channel, CryptoVec::from(clear));
+                        }
+                    } else if byte == b'D' {
+                        let cur = self.cursor_pos.get(&channel).copied().unwrap_or(0);
+                        let next = if is_ctrl {
+                            self.line_buffers
+                                .get(&channel)
+                                .map(|b| word_left_pos(b, cur))
+                                .unwrap_or(0)
+                        } else {
+                            cur.saturating_sub(1)
+                        };
+                        if next < cur {
+                            self.cursor_pos.insert(channel, next);
+                            let _ = session.data(
+                                channel,
+                                CryptoVec::from(format!("\x1b[{}D", cur - next)),
+                            );
+                        }
+                    } else if byte == b'C' {
+                        let len = self.line_buffers.get(&channel).map(String::len).unwrap_or(0);
+                        let cur = self.cursor_pos.get(&channel).copied().unwrap_or(len);
+                        let next = if is_ctrl {
+                            self.line_buffers
+                                .get(&channel)
+                                .map(|b| word_right_pos(b, cur))
+                                .unwrap_or(len)
+                        } else {
+                            (cur + 1).min(len)
+                        };
+                        if next > cur {
+                            self.cursor_pos.insert(channel, next);
+                            let _ = session.data(
+                                channel,
+                                CryptoVec::from(format!("\x1b[{}C", next - cur)),
+                            );
+                        }
+                    } else if byte == b'H'
+                        || (byte == b'~' && (params == b"1" || params == b"7"))
+                    {
+                        let cur = self.cursor_pos.get(&channel).copied().unwrap_or(0);
+                        if cur > 0 {
+                            self.cursor_pos.insert(channel, 0);
+                            let _ =
+                                session.data(channel, CryptoVec::from(format!("\x1b[{cur}D")));
+                        }
+                    } else if byte == b'F'
+                        || (byte == b'~' && (params == b"4" || params == b"8"))
+                    {
+                        let len = self.line_buffers.get(&channel).map(String::len).unwrap_or(0);
+                        let cur = self.cursor_pos.get(&channel).copied().unwrap_or(len);
+                        if cur < len {
+                            self.cursor_pos.insert(channel, len);
+                            let _ = session.data(
+                                channel,
+                                CryptoVec::from(format!("\x1b[{}C", len - cur)),
+                            );
+                        }
+                    } else if byte == b'~' && params == b"3" {
+                        // Forward Delete key
+                        let len = self.line_buffers.get(&channel).map(String::len).unwrap_or(0);
+                        let cur = self.cursor_pos.get(&channel).copied().unwrap_or(len);
+                        if cur < len
+                            && let Some(buf) = self.line_buffers.get_mut(&channel)
+                        {
+                            buf.remove(cur);
+                            let tail = &buf[cur..];
+                            let redraw = if tail.is_empty() {
+                                "\x1b[K".to_string()
+                            } else {
+                                format!("{tail}\x1b[K\x1b[{}D", tail.len())
+                            };
+                            let _ = session.data(channel, CryptoVec::from(redraw));
+                        }
+                    }
+                    continue;
+                }
+                EscState::Normal => {}
+            }
+
+            match byte {
+                0x1b => {
+                    self.esc_state.insert(channel, EscState::Esc);
+                }
+                0x01 => {
+                    // Ctrl+A -> Home
                     let cur = self.cursor_pos.get(&channel).copied().unwrap_or(0);
                     if cur > 0 {
                         self.cursor_pos.insert(channel, 0);
                         let _ = session.data(channel, CryptoVec::from(format!("\x1b[{cur}D")));
                     }
-                } else if byte == b'F' {
+                }
+                0x05 => {
+                    // Ctrl+E -> End
                     let len = self.line_buffers.get(&channel).map(String::len).unwrap_or(0);
                     let cur = self.cursor_pos.get(&channel).copied().unwrap_or(len);
                     if cur < len {
@@ -501,13 +696,6 @@ impl Handler for BrambleSshHandler {
                             CryptoVec::from(format!("\x1b[{}C", len - cur)),
                         );
                     }
-                }
-                continue;
-            }
-
-            match byte {
-                0x1b => {
-                    self.esc_state.insert(channel, 1);
                 }
                 b'\r' | b'\n' => {
                     send_crlf(session, channel, "\n");
@@ -902,5 +1090,21 @@ mod tests {
             &[pub_key.to_openssh().unwrap()],
             &other
         ));
+    }
+
+    #[test]
+    fn word_jump_positions_navigate_by_words() {
+        let line = "set interfaces ethernet eth1";
+        assert_eq!(word_left_pos(line, line.len()), 24);
+        assert_eq!(word_left_pos(line, 24), 15);
+        assert_eq!(word_left_pos(line, 15), 4);
+        assert_eq!(word_left_pos(line, 4), 0);
+        assert_eq!(word_left_pos(line, 0), 0);
+
+        assert_eq!(word_right_pos(line, 0), 4);
+        assert_eq!(word_right_pos(line, 4), 15);
+        assert_eq!(word_right_pos(line, 15), 24);
+        assert_eq!(word_right_pos(line, 24), line.len());
+        assert_eq!(word_right_pos(line, line.len()), line.len());
     }
 }
