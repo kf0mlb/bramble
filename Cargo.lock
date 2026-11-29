@@ -241,6 +241,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "flate2",
+ "futures",
  "hmac",
  "libc",
  "ring",

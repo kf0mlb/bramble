@@ -211,12 +211,43 @@ fn parse_vip_addrs(cidrs: &[String]) -> Vec<Ipv4Addr> {
 }
 
 #[cfg(target_os = "linux")]
-fn set_vips(ifname: &str, cidrs: &[String], add: bool) {
-    let op = if add { "replace" } else { "del" };
+async fn set_vips(ifname: &str, cidrs: &[String], add: bool) {
+    use futures::stream::TryStreamExt;
+    use std::net::IpAddr;
+
+    let Ok((connection, handle, _)) = rtnetlink::new_connection() else {
+        return;
+    };
+    tokio::spawn(connection);
+
+    let mut links = handle.link().get().match_name(ifname.to_owned()).execute();
+    let Ok(Some(link)) = links.try_next().await else {
+        return;
+    };
+    let ifindex = link.header.index;
+
     for cidr in cidrs {
-        let _ = std::process::Command::new("ip")
-            .args(["addr", op, cidr, "dev", ifname])
-            .output();
+        let Some((ip_s, pfx_s)) = cidr.split_once('/') else {
+            continue;
+        };
+        let (Ok(ip), Ok(pfx)) = (ip_s.parse::<IpAddr>(), pfx_s.parse::<u8>()) else {
+            continue;
+        };
+        if add {
+            let _ = handle.address().add(ifindex, ip, pfx).replace().execute().await;
+        } else {
+            let mut addrs = handle
+                .address()
+                .get()
+                .set_link_index_filter(ifindex)
+                .set_address_filter(ip)
+                .execute();
+            while let Ok(Some(addr_msg)) = addrs.try_next().await {
+                if addr_msg.header.prefix_len == pfx {
+                    let _ = handle.address().del(addr_msg).execute().await;
+                }
+            }
+        }
     }
 }
 
@@ -380,7 +411,7 @@ pub async fn run_vrrp_group(
                         // Peer resigned; take over immediately.
                         if state != VrrpState::Master {
                             state = VrrpState::Master;
-                            set_vips(&ifname, &cfg.virtual_address, true);
+                            set_vips(&ifname, &cfg.virtual_address, true).await;
                             send_adver(cfg.priority);
                             last_adver_sent = Instant::now();
                             update_snap(state, Some(local_ip), true);
@@ -389,7 +420,7 @@ pub async fn run_vrrp_group(
                     } else if wins_election(cfg.priority, local_ip, pkt.priority, peer_ip) {
                         if state == VrrpState::Backup && cfg.preempt {
                             state = VrrpState::Master;
-                            set_vips(&ifname, &cfg.virtual_address, true);
+                            set_vips(&ifname, &cfg.virtual_address, true).await;
                             send_adver(cfg.priority);
                             last_adver_sent = Instant::now();
                             update_snap(state, Some(local_ip), true);
@@ -399,7 +430,7 @@ pub async fn run_vrrp_group(
                         last_master_seen = Instant::now();
                         if state == VrrpState::Master {
                             state = VrrpState::Backup;
-                            set_vips(&ifname, &cfg.virtual_address, false);
+                            set_vips(&ifname, &cfg.virtual_address, false).await;
                             update_snap(state, Some(peer_ip), true);
                             logger.warn("vrrp", format!("group `{name}` ({ifname} vrid={vrid}): BACKUP (higher-prio master {peer_ip})"));
                         } else {
@@ -413,7 +444,7 @@ pub async fn run_vrrp_group(
                 VrrpState::Backup => {
                     if last_master_seen.elapsed() >= master_down {
                         state = VrrpState::Master;
-                        set_vips(&ifname, &cfg.virtual_address, true);
+                        set_vips(&ifname, &cfg.virtual_address, true).await;
                         send_adver(cfg.priority);
                         last_adver_sent = Instant::now();
                         update_snap(state, Some(local_ip), true);

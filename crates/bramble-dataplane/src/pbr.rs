@@ -78,42 +78,77 @@ pub fn reconcile_pbr_rules(config: &Config) -> Result<(), DataplaneError> {
 
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
-
-        // Clear any previously installed Bramble PBR rules (priorities 1000..=32000).
-        if let Ok(out) = Command::new("ip").args(["rule", "show"]).output() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                if let Some((prio_str, _)) = line.split_once(':')
-                    && let Ok(prio) = prio_str.trim().parse::<u32>()
-                    && (1000..=32000).contains(&prio)
-                {
-                    let _ = Command::new("ip")
-                        .args(["rule", "del", "priority", &prio.to_string()])
-                        .output();
-                }
-            }
-        }
-
-        for (&rnum, rule) in &config.routing.policy {
-            let Some(args) = build_pbr_rule_args(rnum, rule) else {
-                continue;
-            };
-            let out = Command::new("ip")
-                .args(&args)
-                .output()
-                .map_err(|e| DataplaneError::Command(format!("failed to run `ip`: {e}")))?;
-            if !out.status.success() {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                return Err(DataplaneError::Command(format!(
-                    "`ip {}` failed: {}",
-                    args.join(" "),
-                    stderr.trim()
-                )));
-            }
-        }
-        Ok(())
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| DataplaneError::Netlink(format!("tokio runtime: {e}")))?;
+        rt.block_on(reconcile_pbr_linux(config))
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn reconcile_pbr_linux(config: &Config) -> Result<(), DataplaneError> {
+    use futures::stream::TryStreamExt;
+    use ipnetwork::Ipv4Network;
+    use netlink_packet_route::rule::{RuleAction, RuleAttribute};
+    use rtnetlink::{IpVersion, new_connection};
+
+    let (connection, handle, _) =
+        new_connection().map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+    tokio::spawn(connection);
+
+    // Clear previously installed Bramble PBR rules (priorities 1000..=32000).
+    let mut rules = handle.rule().get(IpVersion::V4).execute();
+    let mut to_del = Vec::new();
+    while let Ok(Some(rule_msg)) = rules.try_next().await {
+        let prio = rule_msg.attributes.iter().find_map(|a| match a {
+            RuleAttribute::Priority(p) => Some(*p),
+            _ => None,
+        });
+        if let Some(p) = prio
+            && (1000..=32000).contains(&p)
+        {
+            to_del.push(rule_msg);
+        }
+    }
+    for r in to_del {
+        let _ = handle.rule().del(r).execute().await;
+    }
+
+    for (&rnum, rule) in &config.routing.policy {
+        if rule.disable {
+            continue;
+        }
+        let Some(table) = rule.table else {
+            continue;
+        };
+        let mut req = handle
+            .rule()
+            .add()
+            .v4()
+            .action(RuleAction::ToTable)
+            .priority(1000 + rnum)
+            .table_id(table);
+        if let Some(src) = &rule.source {
+            let net: Ipv4Network = src
+                .parse()
+                .map_err(|e| DataplaneError::Netlink(format!("invalid PBR source `{src}`: {e}")))?;
+            req = req.source_prefix(net.ip(), net.prefix());
+        }
+        if let Some(dst) = &rule.destination {
+            let net: Ipv4Network = dst
+                .parse()
+                .map_err(|e| DataplaneError::Netlink(format!("invalid PBR dest `{dst}`: {e}")))?;
+            req = req.destination_prefix(net.ip(), net.prefix());
+        }
+        if let Some(iif) = &rule.inbound_interface {
+            req = req.input_interface(iif.clone());
+        }
+        req.execute()
+            .await
+            .map_err(|e| DataplaneError::Netlink(format!("add PBR rule {rnum}: {e}")))?;
+    }
+    Ok(())
 }
 
 /// Switch the Linux default IPv4 route to the selected active WAN interface.
@@ -126,37 +161,92 @@ pub fn switch_default_route(ifname: &str, next_hop: Option<&str>) -> Result<(), 
 
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
-
-        let mut args = vec!["route".to_owned(), "replace".to_owned(), "default".to_owned()];
-        if let Some(gw) = next_hop {
-            args.push("via".to_owned());
-            args.push(gw.to_owned());
-        }
-        args.push("dev".to_owned());
-        args.push(ifname.to_owned());
-
-        let out = Command::new("ip")
-            .args(&args)
-            .output()
-            .map_err(|e| DataplaneError::Command(format!("failed to run `ip`: {e}")))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(DataplaneError::Command(format!(
-                "`ip {}` failed: {}",
-                args.join(" "),
-                stderr.trim()
-            )));
-        }
-        Ok(())
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| DataplaneError::Netlink(format!("tokio runtime: {e}")))?;
+        rt.block_on(switch_default_route_linux(ifname, next_hop))
     }
 }
 
-/// Flush Linux conntrack entries (best-effort) on WAN failover.
+#[cfg(target_os = "linux")]
+async fn switch_default_route_linux(
+    ifname: &str,
+    next_hop: Option<&str>,
+) -> Result<(), DataplaneError> {
+    use futures::stream::TryStreamExt;
+    use rtnetlink::new_connection;
+    use std::net::Ipv4Addr;
+
+    let (connection, handle, _) =
+        new_connection().map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+    tokio::spawn(connection);
+
+    let mut links = handle.link().get().match_name(ifname.to_owned()).execute();
+    let link = links
+        .try_next()
+        .await
+        .map_err(|e| DataplaneError::Netlink(format!("lookup {ifname}: {e}")))?
+        .ok_or_else(|| DataplaneError::Netlink(format!("interface `{ifname}` not found")))?;
+
+    let mut req = handle
+        .route()
+        .add()
+        .v4()
+        .destination_prefix(Ipv4Addr::UNSPECIFIED, 0)
+        .output_interface(link.header.index)
+        .replace();
+    if let Some(gw_str) = next_hop {
+        let gw: Ipv4Addr = gw_str
+            .parse()
+            .map_err(|e| DataplaneError::Netlink(format!("invalid gateway `{gw_str}`: {e}")))?;
+        req = req.gateway(gw);
+    }
+    req.execute()
+        .await
+        .map_err(|e| DataplaneError::Netlink(format!("switch default route via {ifname}: {e}")))?;
+    Ok(())
+}
+
+/// Flush Linux conntrack entries (best-effort) via `NETLINK_NETFILTER` (`ctnetlink`) on WAN failover.
 pub fn flush_conntrack() {
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("conntrack").arg("-F").output();
+        const NETLINK_NETFILTER: i32 = 12;
+        // NFNL_SUBSYS_CTNETLINK (1) << 8 | IPCTNL_MSG_CT_DELETE (2)
+        const MSG_TYPE: u16 = (1 << 8) | 2;
+        const NLM_F_REQUEST: u16 = 0x0001;
+        const NLM_F_ACK: u16 = 0x0004;
+
+        let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, NETLINK_NETFILTER) };
+        if fd < 0 {
+            return;
+        }
+        // 16-byte nlmsghdr + 4-byte nfgenmsg (AF_INET=2, NFNETLINK_V0=0, res_id=0)
+        let mut msg = [0u8; 20];
+        msg[0..4].copy_from_slice(&20u32.to_ne_bytes());
+        msg[4..6].copy_from_slice(&MSG_TYPE.to_ne_bytes());
+        msg[6..8].copy_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
+        msg[8..12].copy_from_slice(&1u32.to_ne_bytes());
+        msg[16] = libc::AF_INET as u8;
+
+        let mut sa: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        sa.nl_family = libc::AF_NETLINK as u16;
+        if unsafe {
+            libc::bind(
+                fd,
+                (&sa as *const libc::sockaddr_nl).cast::<libc::sockaddr>(),
+                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+            )
+        } >= 0
+        {
+            unsafe {
+                libc::send(fd, msg.as_ptr().cast(), msg.len(), 0);
+                let mut ack = [0u8; 256];
+                libc::recv(fd, ack.as_mut_ptr().cast(), ack.len(), 0);
+            }
+        }
+        unsafe { libc::close(fd) };
     }
 }
 

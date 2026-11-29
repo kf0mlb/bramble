@@ -97,20 +97,126 @@ async fn probe_wan_link(
         NetwatchMode::Icmp => {
             #[cfg(target_os = "linux")]
             {
-                let res = tokio::process::Command::new("ping")
-                    .args(["-I", ifname, "-c", "1", "-W", "2", target])
-                    .output()
-                    .await;
-                match res {
-                    Ok(out) if out.status.success() => Some(start.elapsed().as_millis() as u64),
-                    _ => None,
-                }
+                let if_owned = ifname.to_owned();
+                let tgt_owned = target.to_owned();
+                tokio::task::spawn_blocking(move || icmp_probe_linux(&if_owned, &tgt_owned))
+                    .await
+                    .ok()
+                    .flatten()
             }
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = (ifname, target);
+                let _ = (ifname, target, start);
                 None
             }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn icmp_probe_linux(ifname: &str, target: &str) -> Option<u64> {
+    use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+    use std::os::fd::RawFd;
+
+    let dst_v4: Ipv4Addr = if let Ok(ip) = target.parse::<Ipv4Addr>() {
+        ip
+    } else {
+        (target, 0)
+            .to_socket_addrs()
+            .ok()?
+            .find_map(|sa| match sa.ip() {
+                IpAddr::V4(v4) => Some(v4),
+                IpAddr::V6(_) => None,
+            })?
+    };
+
+    struct RawSock(RawFd);
+    impl Drop for RawSock {
+        fn drop(&mut self) {
+            unsafe { libc::close(self.0) };
+        }
+    }
+
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_ICMP) };
+    if fd < 0 {
+        return None;
+    }
+    let sock = RawSock(fd);
+
+    let if_bytes = ifname.as_bytes();
+    unsafe {
+        libc::setsockopt(
+            sock.0,
+            libc::SOL_SOCKET,
+            libc::SO_BINDTODEVICE,
+            if_bytes.as_ptr().cast(),
+            if_bytes.len() as libc::socklen_t,
+        );
+        let tv = libc::timeval {
+            tv_sec: 2,
+            tv_usec: 0,
+        };
+        libc::setsockopt(
+            sock.0,
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&tv as *const libc::timeval).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        );
+    }
+
+    let id = (std::process::id() as u16) ^ 0x4252;
+    let mut pkt = [0u8; 16];
+    pkt[0] = 8; // Echo Request
+    pkt[4..6].copy_from_slice(&id.to_be_bytes());
+    pkt[6..8].copy_from_slice(&1u16.to_be_bytes());
+    let mut sum: u32 = 0;
+    for chunk in pkt.chunks(2) {
+        sum += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    let csum = !(sum as u16);
+    pkt[2..4].copy_from_slice(&csum.to_be_bytes());
+
+    let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    sa.sin_family = libc::AF_INET as u16;
+    sa.sin_addr = libc::in_addr {
+        s_addr: u32::from(dst_v4).to_be(),
+    };
+
+    let start = Instant::now();
+    let sent = unsafe {
+        libc::sendto(
+            sock.0,
+            pkt.as_ptr().cast(),
+            pkt.len(),
+            0,
+            (&sa as *const libc::sockaddr_in).cast::<libc::sockaddr>(),
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        )
+    };
+    if sent < 0 {
+        return None;
+    }
+
+    let mut rx = [0u8; 256];
+    loop {
+        if start.elapsed() >= Duration::from_secs(2) {
+            return None;
+        }
+        let n = unsafe { libc::recv(sock.0, rx.as_mut_ptr().cast(), rx.len(), 0) };
+        if n < 28 {
+            return None;
+        }
+        let ihl = usize::from(rx[0] & 0x0f) * 4;
+        if (n as usize) < ihl + 8 {
+            continue;
+        }
+        let icmp = &rx[ihl..n as usize];
+        if icmp[0] == 0 && u16::from_be_bytes([icmp[4], icmp[5]]) == id {
+            return Some(start.elapsed().as_millis() as u64);
         }
     }
 }
