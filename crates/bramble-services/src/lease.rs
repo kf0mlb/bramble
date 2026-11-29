@@ -5,6 +5,17 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
+use serde::{Deserialize, Serialize};
+
+/// Wire format for UDP DHCP lease synchronization between VRRP peers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaseSyncRecord {
+    pub mac: String,
+    pub ip: Ipv4Addr,
+    pub hostname: Option<String>,
+    pub remaining_secs: u64,
+}
+
 /// A single active or reserved DHCPv4 lease.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DhcpLease {
@@ -74,6 +85,53 @@ impl LeaseTable {
         before - guard.len()
     }
 
+    /// Encode all active (non-expired) leases as a JSON batch for peer sync.
+    pub fn encode_sync_batch(&self) -> Vec<u8> {
+        let now = SystemTime::now();
+        let guard = self.inner.read().expect("lease table read lock");
+        let records: Vec<LeaseSyncRecord> = guard
+            .values()
+            .filter_map(|l| {
+                let rem = l.expires_at.duration_since(now).ok()?.as_secs();
+                if rem == 0 {
+                    return None;
+                }
+                Some(LeaseSyncRecord {
+                    mac: l.mac.clone(),
+                    ip: l.ip,
+                    hostname: l.hostname.clone(),
+                    remaining_secs: rem,
+                })
+            })
+            .collect();
+        serde_json::to_vec(&records).unwrap_or_default()
+    }
+
+    /// Merge incoming lease sync records from a peer router.
+    pub fn apply_sync_batch(&self, payload: &[u8]) -> Result<usize, serde_json::Error> {
+        let records: Vec<LeaseSyncRecord> = serde_json::from_slice(payload)?;
+        let now = SystemTime::now();
+        let mut guard = self.inner.write().expect("lease table write lock");
+        let mut applied = 0usize;
+        for rec in records {
+            if rec.remaining_secs == 0 {
+                continue;
+            }
+            let new_exp = now + Duration::from_secs(rec.remaining_secs);
+            guard.insert(
+                rec.mac.clone(),
+                DhcpLease {
+                    mac: rec.mac,
+                    ip: rec.ip,
+                    hostname: rec.hostname,
+                    expires_at: new_exp,
+                },
+            );
+            applied += 1;
+        }
+        Ok(applied)
+    }
+
     pub fn find_by_ip(&self, ip: Ipv4Addr) -> Option<DhcpLease> {
         let now = SystemTime::now();
         let guard = self.inner.read().expect("lease table read lock");
@@ -133,5 +191,25 @@ mod tests {
         assert_eq!(table.list_active().len(), 1);
         assert_eq!(table.clear_all(), 1);
         assert!(table.list_active().is_empty());
+    }
+
+    #[test]
+    fn sync_batch_roundtrips_between_peers() {
+        let primary = LeaseTable::new();
+        primary.upsert(
+            "aa:bb:cc:dd:ee:01".into(),
+            Ipv4Addr::new(10, 10, 1, 105),
+            Some("printer".into()),
+            Duration::from_secs(1800),
+        );
+        let payload = primary.encode_sync_batch();
+
+        let backup = LeaseTable::new();
+        let applied = backup.apply_sync_batch(&payload).unwrap();
+        assert_eq!(applied, 1);
+        assert_eq!(
+            backup.find_by_hostname("printer"),
+            Some(Ipv4Addr::new(10, 10, 1, 105))
+        );
     }
 }

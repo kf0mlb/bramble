@@ -604,9 +604,19 @@ pub fn render_curly(config: &Config) -> String {
         || !config.service.vrrp.group.is_empty()
     {
         writeln!(out, "service {{").ok();
-        if !config.service.dhcp_server.network.is_empty() {
+        let d = &config.service.dhcp_server;
+        if !d.network.is_empty() || d.vrrp_group.is_some() || d.sync_peer.is_some() {
             writeln!(out, "    dhcp-server {{").ok();
-            for (cidr, net) in &config.service.dhcp_server.network {
+            if let Some(vg) = &d.vrrp_group {
+                writeln!(out, "        vrrp-group {}", quote(vg)).ok();
+            }
+            if let Some(peer) = &d.sync_peer {
+                writeln!(out, "        sync-peer {}", quote(peer)).ok();
+            }
+            if d.sync_port != 6470 {
+                writeln!(out, "        sync-port {}", d.sync_port).ok();
+            }
+            for (cidr, net) in &d.network {
                 writeln!(out, "        network {cidr} {{").ok();
                 if let Some(s) = &net.range_start {
                     writeln!(out, "            range start {}", quote(s)).ok();
@@ -1198,7 +1208,17 @@ pub fn render_commands(config: &Config) -> String {
         writeln!(out, "set routing wan-failover interface {ifname} rise-count {}", w.rise_count).ok();
     }
 
-    for (cidr, net) in &config.service.dhcp_server.network {
+    let d = &config.service.dhcp_server;
+    if let Some(vg) = &d.vrrp_group {
+        writeln!(out, "set service dhcp-server vrrp-group {}", quote(vg)).ok();
+    }
+    if let Some(peer) = &d.sync_peer {
+        writeln!(out, "set service dhcp-server sync-peer {}", quote(peer)).ok();
+    }
+    if d.sync_port != 6470 {
+        writeln!(out, "set service dhcp-server sync-port {}", d.sync_port).ok();
+    }
+    for (cidr, net) in &d.network {
         if let Some(s) = &net.range_start {
             writeln!(out, "set service dhcp-server network {cidr} range start {}", quote(s)).ok();
         }

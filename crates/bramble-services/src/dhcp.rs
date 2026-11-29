@@ -8,7 +8,17 @@ use bramble_config::Config;
 use tokio::net::UdpSocket;
 
 use crate::ServiceError;
-use crate::lease::LeaseTable;
+use crate::lease::{LeaseSyncRecord, LeaseTable};
+use crate::syslog::LogRingBuffer;
+use crate::vrrp::VrrpStatus;
+
+/// Optional HA settings for VRRP-aware DHCP serving and lease synchronization.
+#[derive(Debug, Clone, Default)]
+pub struct DhcpHaOptions {
+    pub vrrp_group: Option<String>,
+    pub vrrp_status: Option<VrrpStatus>,
+    pub sync_target: Option<SocketAddr>,
+}
 
 const DHCP_MAGIC_COOKIE: [u8; 4] = [99, 130, 83, 99];
 const DEFAULT_LEASE_SECS: u32 = 3600;
@@ -392,7 +402,16 @@ pub fn handle_dhcp_packet(
 pub async fn run_dhcp_server(
     pools: Vec<SubnetPool>,
     leases: LeaseTable,
-    logger: Option<crate::syslog::LogRingBuffer>,
+    logger: Option<LogRingBuffer>,
+) -> Result<(), ServiceError> {
+    run_dhcp_server_with_ha(pools, leases, logger, DhcpHaOptions::default()).await
+}
+
+pub async fn run_dhcp_server_with_ha(
+    pools: Vec<SubnetPool>,
+    leases: LeaseTable,
+    logger: Option<LogRingBuffer>,
+    ha: DhcpHaOptions,
 ) -> Result<(), ServiceError> {
     if pools.is_empty() {
         return Ok(());
@@ -404,8 +423,9 @@ pub async fn run_dhcp_server(
         for pool in pools {
             let l = leases.clone();
             let log = logger.clone();
+            let ha_c = ha.clone();
             set.spawn(async move {
-                if let Err(err) = run_pool_server_linux(pool, l, log.as_ref()).await
+                if let Err(err) = run_pool_server_linux(pool, l, log.as_ref(), ha_c).await
                     && let Some(log) = log
                 {
                     log.error("dhcp-server", format!("pool error: {err}"));
@@ -421,7 +441,7 @@ pub async fn run_dhcp_server(
         let _ = logger;
         let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 67)).await?;
         sock.set_broadcast(true)?;
-        serve_dhcp_socket(sock, pools, leases).await
+        serve_dhcp_socket(sock, pools, leases, ha).await
     }
 }
 
@@ -429,7 +449,8 @@ pub async fn run_dhcp_server(
 async fn run_pool_server_linux(
     pool: SubnetPool,
     leases: LeaseTable,
-    logger: Option<&crate::syslog::LogRingBuffer>,
+    logger: Option<&LogRingBuffer>,
+    ha: DhcpHaOptions,
 ) -> Result<(), ServiceError> {
     use std::ffi::CString;
     use std::os::fd::AsRawFd;
@@ -480,7 +501,7 @@ async fn run_pool_server_linux(
     }
     let std_sock: std::net::UdpSocket = sock2.into();
     let sock = UdpSocket::from_std(std_sock)?;
-    serve_dhcp_socket(sock, vec![pool], leases).await
+    serve_dhcp_socket(sock, vec![pool], leases, ha).await
 }
 
 #[cfg(target_os = "linux")]
@@ -505,11 +526,24 @@ async fn serve_dhcp_socket(
     sock: UdpSocket,
     pools: Vec<SubnetPool>,
     leases: LeaseTable,
+    ha: DhcpHaOptions,
 ) -> Result<(), ServiceError> {
     let mut buf = [0u8; 1500];
+    let sync_sock = if ha.sync_target.is_some() {
+        UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
+            .await
+            .ok()
+    } else {
+        None
+    };
 
     loop {
         let (len, src) = sock.recv_from(&mut buf).await?;
+        if let (Some(vg), Some(vrrp_st)) = (&ha.vrrp_group, &ha.vrrp_status)
+            && !vrrp_st.is_master(vg)
+        {
+            continue;
+        }
         if let Some(req) = DhcpPacket::parse(&buf[..len])
             && let Some(reply) = handle_dhcp_packet(&req, &pools, &leases)
         {
@@ -520,6 +554,75 @@ async fn serve_dhcp_socket(
                 SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, 68))
             };
             let _ = sock.send_to(&reply, dst).await;
+
+            if req.msg_type == DhcpMsgType::Request
+                && let (Some(target), Some(ss)) = (ha.sync_target, &sync_sock)
+                && let Some(lease) = leases
+                    .list_active()
+                    .into_iter()
+                    .find(|l| l.mac.eq_ignore_ascii_case(&req.mac_string()))
+            {
+                let rem = lease
+                    .expires_at
+                    .duration_since(std::time::SystemTime::now())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if rem > 0 {
+                    let rec = vec![LeaseSyncRecord {
+                        mac: lease.mac,
+                        ip: lease.ip,
+                        hostname: lease.hostname,
+                        remaining_secs: rem,
+                    }];
+                    if let Ok(payload) = serde_json::to_vec(&rec) {
+                        let _ = ss.send_to(&payload, target).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Listen for incoming UDP DHCP lease-sync batches and periodically push full lease state.
+pub async fn run_dhcp_lease_sync(
+    listen_port: u16,
+    peer: Option<SocketAddr>,
+    leases: LeaseTable,
+    vrrp_gate: Option<(String, VrrpStatus)>,
+    logger: Option<LogRingBuffer>,
+) -> Result<(), ServiceError> {
+    let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, listen_port)).await?;
+    if let Some(log) = &logger {
+        log.info(
+            "dhcp-sync",
+            format!(
+                "listening on udp/{listen_port} (peer={})",
+                peer.map(|p| p.to_string()).unwrap_or_else(|| "none".into())
+            ),
+        );
+    }
+    let mut buf = [0u8; 65535];
+    let mut ticker = tokio::time::interval(Duration::from_secs(30));
+    loop {
+        tokio::select! {
+            res = sock.recv_from(&mut buf) => {
+                if let Ok((n, _src)) = res {
+                    let _ = leases.apply_sync_batch(&buf[..n]);
+                }
+            }
+            _ = ticker.tick() => {
+                if let Some(target) = peer {
+                    let is_master = vrrp_gate
+                        .as_ref()
+                        .is_none_or(|(vg, st)| st.is_master(vg));
+                    if is_master {
+                        let payload = leases.encode_sync_batch();
+                        if !payload.is_empty() && payload != b"[]" {
+                            let _ = sock.send_to(&payload, target).await;
+                        }
+                    }
+                }
+            }
         }
     }
 }

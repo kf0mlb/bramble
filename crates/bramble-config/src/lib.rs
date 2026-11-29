@@ -680,5 +680,23 @@ mod tests {
         store.set(&tok("service vrrp group lan2 vrid 51")).unwrap();
         store.set(&tok("service vrrp group lan2 virtual-address 10.10.1.2/24")).unwrap();
         assert!(store.commit().is_err());
+        store.discard();
+
+        // DHCP server VRRP-awareness & lease sync.
+        store.set(&tok("service dhcp-server vrrp-group lan1")).unwrap();
+        store.set(&tok("service dhcp-server sync-peer 10.10.1.3")).unwrap();
+        store.set(&tok("service dhcp-server sync-port 6471")).unwrap();
+        store.set(&tok("service dhcp-server network 10.10.1.0/24 range start 10.10.1.100")).unwrap();
+        store.set(&tok("service dhcp-server network 10.10.1.0/24 range stop 10.10.1.200")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service dhcp-server vrrp-group lan1"));
+        assert!(cmds.contains("set service dhcp-server sync-peer 10.10.1.3"));
+        assert!(cmds.contains("set service dhcp-server sync-port 6471"));
+
+        // Unknown vrrp-group must fail validation.
+        store.set(&tok("service dhcp-server vrrp-group nonexistent")).unwrap();
+        assert!(store.commit().is_err());
     }
 }

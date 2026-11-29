@@ -303,6 +303,14 @@ impl Config {
             }
         }
 
+        if let Some(vg) = &self.service.dhcp_server.vrrp_group
+            && !self.service.vrrp.group.contains_key(vg)
+        {
+            return Err(ConfigError::Validation(format!(
+                "service dhcp-server vrrp-group `{vg}` references unknown VRRP group"
+            )));
+        }
+
         Ok(())
     }
 
@@ -1195,10 +1203,26 @@ impl Default for DdnsConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DhcpServerConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vrrp_group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_peer: Option<String>,
+    pub sync_port: u16,
     pub network: BTreeMap<String, DhcpNetworkConfig>,
+}
+
+impl Default for DhcpServerConfig {
+    fn default() -> Self {
+        Self {
+            vrrp_group: None,
+            sync_peer: None,
+            sync_port: 6470,
+            network: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

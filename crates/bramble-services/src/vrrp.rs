@@ -98,6 +98,14 @@ impl VrrpStatus {
             .cloned()
             .collect()
     }
+
+    pub fn is_master(&self, group_name: &str) -> bool {
+        self.inner
+            .lock()
+            .expect("vrrp status lock")
+            .get(group_name)
+            .is_some_and(|g| g.state == VrrpState::Master)
+    }
 }
 
 /// RFC 3768 VRRPv2 Advertisement packet.

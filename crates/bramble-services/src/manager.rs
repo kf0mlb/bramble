@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 
 use crate::ServiceError;
 use crate::ddns::{DdnsStatus, run_ddns_updater};
-use crate::dhcp::{compile_pools, run_dhcp_server};
+use crate::dhcp::{DhcpHaOptions, compile_pools, run_dhcp_lease_sync, run_dhcp_server_with_ha};
 use crate::dhcp_client::run_dhcp_client;
 use crate::dns::{DnsBlocklist, run_blocklist_refresher, run_dns_forwarder};
 use crate::edl::{EdlStatus, GeoIpStatus, run_edl_and_geoip_refresher};
@@ -213,14 +213,46 @@ impl ServiceManager {
             }));
         }
 
-        // 3. Built-in DHCPv4 server
+        // 3. Built-in DHCPv4 server (with optional VRRP-Master gating & UDP lease sync)
+        let sync_peer_addr: Option<std::net::SocketAddr> = config
+            .service
+            .dhcp_server
+            .sync_peer
+            .as_deref()
+            .and_then(|ip| format!("{ip}:{}", config.service.dhcp_server.sync_port).parse().ok());
         let pools = compile_pools(config);
         if !pools.is_empty() {
             let leases = self.leases.clone();
             let logger = self.logger.clone();
+            let ha = DhcpHaOptions {
+                vrrp_group: config.service.dhcp_server.vrrp_group.clone(),
+                vrrp_status: config
+                    .service
+                    .dhcp_server
+                    .vrrp_group
+                    .as_ref()
+                    .map(|_| self.vrrp_status.clone()),
+                sync_target: sync_peer_addr,
+            };
             tasks.push(self.runtime.spawn(async move {
-                if let Err(err) = run_dhcp_server(pools, leases, Some(logger.clone())).await {
+                if let Err(err) = run_dhcp_server_with_ha(pools, leases, Some(logger.clone()), ha).await {
                     logger.error("dhcp-server", format!("server error: {err}"));
+                }
+            }));
+        }
+        if sync_peer_addr.is_some() {
+            let port = config.service.dhcp_server.sync_port;
+            let leases = self.leases.clone();
+            let logger = self.logger.clone();
+            let vrrp_gate = config
+                .service
+                .dhcp_server
+                .vrrp_group
+                .as_ref()
+                .map(|vg| (vg.clone(), self.vrrp_status.clone()));
+            tasks.push(self.runtime.spawn(async move {
+                if let Err(err) = run_dhcp_lease_sync(port, sync_peer_addr, leases, vrrp_gate, Some(logger.clone())).await {
+                    logger.error("dhcp-sync", format!("lease sync error: {err}"));
                 }
             }));
         }

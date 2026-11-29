@@ -1567,19 +1567,30 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
 
 fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
     match need(path, 0, "service name")? {
-        "dhcp-server" => {
-            if need(path, 1, "network")? != "network" {
-                return Err(ConfigError::InvalidPath(path[1].clone()));
+        "dhcp-server" => match need(path, 1, "dhcp-server property")? {
+            "vrrp-group" => {
+                config.service.dhcp_server.vrrp_group =
+                    Some(need(path, 2, "vrrp group name")?.to_owned());
             }
-            let cidr = need(path, 2, "dhcp network CIDR")?.to_owned();
-            validate_cidr("dhcp-server network", &cidr)?;
-            let net = config
-                .service
-                .dhcp_server
-                .network
-                .entry(cidr)
-                .or_insert_with(DhcpNetworkConfig::default);
-            match need(path, 3, "dhcp network property")? {
+            "sync-peer" => {
+                let ip = need(path, 2, "sync peer IP")?;
+                validate_ip("dhcp-server sync-peer", ip)?;
+                config.service.dhcp_server.sync_peer = Some(ip.to_owned());
+            }
+            "sync-port" => {
+                config.service.dhcp_server.sync_port =
+                    parse_port_u16("dhcp-server sync-port", need(path, 2, "port")?)?;
+            }
+            "network" => {
+                let cidr = need(path, 2, "dhcp network CIDR")?.to_owned();
+                validate_cidr("dhcp-server network", &cidr)?;
+                let net = config
+                    .service
+                    .dhcp_server
+                    .network
+                    .entry(cidr)
+                    .or_insert_with(DhcpNetworkConfig::default);
+                match need(path, 3, "dhcp network property")? {
                 "range" => match need(path, 4, "start|stop")? {
                     "start" => {
                         let ip = need(path, 5, "range start")?;
@@ -1657,6 +1668,8 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 }
                 other => return Err(ConfigError::InvalidPath(format!("dhcp-server {other}"))),
             }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("dhcp-server {other}"))),
         }
         "dns-forwarder" => match need(path, 1, "dns-forwarder property")? {
             "listen-address" => {
@@ -2050,8 +2063,11 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
 
 fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
     match need(path, 0, "service name")? {
-        "dhcp-server" => {
-            if need(path, 1, "network")? == "network" {
+        "dhcp-server" => match need(path, 1, "dhcp-server property")? {
+            "vrrp-group" => config.service.dhcp_server.vrrp_group = None,
+            "sync-peer" => config.service.dhcp_server.sync_peer = None,
+            "sync-port" => config.service.dhcp_server.sync_port = 6470,
+            "network" => {
                 let cidr = need(path, 2, "dhcp network")?;
                 if path.len() == 3 {
                     config.service.dhcp_server.network.remove(cidr);
@@ -2119,6 +2135,7 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     }
                 }
             }
+            other => return Err(ConfigError::InvalidPath(format!("dhcp-server {other}"))),
         }
         "dns-forwarder" => match need(path, 1, "dns-forwarder property")? {
             "listen-address" => {
@@ -3007,7 +3024,19 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("icmp", "ICMP echo probe"),
             PathOption::new("tcp", "TCP connect probe"),
         ],
-        ["service", "dhcp-server"] => vec![PathOption::new("network", "Served subnet CIDR")],
+        ["service", "dhcp-server"] => vec![
+            PathOption::new("network", "Served subnet CIDR"),
+            PathOption::new("vrrp-group", "Only serve DHCP when this VRRP group is Master"),
+            PathOption::new("sync-peer", "Peer router IP for live DHCP lease synchronization"),
+            PathOption::new("sync-port", "UDP port for DHCP lease sync (default 6470)"),
+        ],
+        ["service", "dhcp-server", "vrrp-group"] => config
+            .service
+            .vrrp
+            .group
+            .keys()
+            .map(|k| PathOption::new(k, "Configured VRRP group"))
+            .collect(),
         ["service", "dhcp-server", "network"] => config
             .service
             .dhcp_server
