@@ -15,7 +15,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["net", "process", "rt", "rt-multi-thread", "sync", "time", "macros"] }
 ureq.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
