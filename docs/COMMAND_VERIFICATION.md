@@ -77,3 +77,6 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [x] Per-host HTB/FQ-CoDel & bandwidth accounting (`set service qos interface eth1 host ...` + `show bandwidth`)
 - [ ] Dual-WAN failover & PBR (`set routing table 20 ...`, `set routing policy rule 10 ...`, `set routing wan-failover ...`, `show wan-failover`)
 - [ ] VRRP HA (`set service vrrp group lan1 ...`, `show vrrp`)
+
+## 10. Milestone 8 (`0.8.0`) — VPN, Dynamic Routing & Telemetry
+- [ ] WireGuard (`generate wireguard keypair`, `set interfaces wireguard wg0 ...`, `show wireguard`)

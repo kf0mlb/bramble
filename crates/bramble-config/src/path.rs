@@ -595,6 +595,8 @@ fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     )?);
                 }
                 "private-key" => wg.private_key = Some(need(path, 3, "private-key")?.to_owned()),
+                "mtu" => wg.mtu = Some(parse_mtu(need(path, 3, "mtu")?)?),
+                "disable" => wg.disable = parse_bool_flag(path, 3, "wireguard disable")?,
                 "peer" => {
                     let peer_name = need(path, 3, "peer name")?.to_owned();
                     let peer = wg
@@ -605,7 +607,16 @@ fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                         "public-key" => {
                             peer.public_key = Some(need(path, 5, "public-key")?.to_owned())
                         }
+                        "preshared-key" => {
+                            peer.preshared_key = Some(need(path, 5, "preshared-key")?.to_owned())
+                        }
                         "endpoint" => peer.endpoint = Some(need(path, 5, "endpoint")?.to_owned()),
+                        "persistent-keepalive" => {
+                            peer.persistent_keepalive = Some(parse_port_u16(
+                                "wireguard persistent-keepalive",
+                                need(path, 5, "seconds")?,
+                            )?);
+                        }
                         "allowed-ips" => {
                             let cidr = need(path, 5, "allowed-ips")?;
                             validate_cidr("allowed-ips", cidr)?;
@@ -739,6 +750,8 @@ fn delete_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigE
                     "description" => wg.description = None,
                     "listen-port" => wg.listen_port = None,
                     "private-key" => wg.private_key = None,
+                    "mtu" => wg.mtu = None,
+                    "disable" => wg.disable = false,
                     "address" => {
                         if let Some(addr) = path.get(3) {
                             remove_item(&mut wg.address, addr);
@@ -750,6 +763,21 @@ fn delete_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigE
                         let peer_name = need(path, 3, "peer name")?;
                         if path.len() == 4 {
                             wg.peer.remove(peer_name);
+                        } else if let Some(peer) = wg.peer.get_mut(peer_name) {
+                            match path[4].as_str() {
+                                "public-key" => peer.public_key = None,
+                                "preshared-key" => peer.preshared_key = None,
+                                "endpoint" => peer.endpoint = None,
+                                "persistent-keepalive" => peer.persistent_keepalive = None,
+                                "allowed-ips" => {
+                                    if let Some(cidr) = path.get(5) {
+                                        remove_item(&mut peer.allowed_ips, cidr);
+                                    } else {
+                                        peer.allowed_ips.clear();
+                                    }
+                                }
+                                other => return Err(ConfigError::InvalidPath(format!("peer {other}"))),
+                            }
                         }
                     }
                     other => return Err(ConfigError::InvalidPath(format!("wireguard {other}"))),
@@ -2622,11 +2650,15 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("address", "Tunnel CIDR address"),
             PathOption::new("listen-port", "UDP listen port"),
             PathOption::new("private-key", "Base64 WireGuard private key"),
+            PathOption::new("mtu", "Tunnel MTU (68-9216, default 1420)"),
+            PathOption::new("disable", "Administratively disable tunnel"),
             PathOption::new("peer", "WireGuard peer configuration"),
         ],
         ["interfaces", "wireguard", _, "peer", _] => vec![
             PathOption::new("public-key", "Peer Base64 public key"),
+            PathOption::new("preshared-key", "Optional Base64 preshared key"),
             PathOption::new("endpoint", "Peer <host:port> endpoint"),
+            PathOption::new("persistent-keepalive", "NAT keepalive interval in seconds (e.g. 25)"),
             PathOption::new("allowed-ips", "Routed CIDR allowed for this peer"),
         ],
         ["interfaces", "wireguard", ifname, "peer"] => config

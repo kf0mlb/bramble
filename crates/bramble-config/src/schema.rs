@@ -214,6 +214,10 @@ impl Config {
             }
         }
 
+        for (wg_name, wg) in &self.interfaces.wireguard {
+            check_mtu(&format!("wireguard `{wg_name}`"), wg.mtu)?;
+        }
+
         // Validate PPPoE instances (unique unit numbers across all interfaces, MTU <= 1492).
         let mut pppoe_units: HashMap<u16, String> = HashMap::new();
         let mut check_pppoe = |parent: &str, map: &BTreeMap<u16, PppoeConfig>| -> Result<(), ConfigError> {
@@ -736,6 +740,10 @@ pub struct WireGuardConfig {
     pub listen_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub private_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
     pub peer: BTreeMap<String, WireGuardPeerConfig>,
 }
 
@@ -745,7 +753,11 @@ pub struct WireGuardPeerConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub preshared_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persistent_keepalive: Option<u16>,
     pub allowed_ips: Vec<String>,
 }
 

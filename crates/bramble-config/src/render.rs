@@ -292,13 +292,25 @@ pub fn render_curly(config: &Config) -> String {
             if wg.private_key.is_some() {
                 writeln!(out, "        private-key <redacted>").ok();
             }
+            if let Some(mtu) = wg.mtu {
+                writeln!(out, "        mtu {mtu}").ok();
+            }
+            if wg.disable {
+                writeln!(out, "        disable").ok();
+            }
             for (pname, peer) in &wg.peer {
                 writeln!(out, "        peer {pname} {{").ok();
                 if let Some(pk) = &peer.public_key {
                     writeln!(out, "            public-key {}", quote(pk)).ok();
                 }
+                if peer.preshared_key.is_some() {
+                    writeln!(out, "            preshared-key <redacted>").ok();
+                }
                 if let Some(ep) = &peer.endpoint {
                     writeln!(out, "            endpoint {}", quote(ep)).ok();
+                }
+                if let Some(ka) = peer.persistent_keepalive {
+                    writeln!(out, "            persistent-keepalive {ka}").ok();
                 }
                 for ip in &peer.allowed_ips {
                     writeln!(out, "            allowed-ips {}", quote(ip)).ok();
@@ -956,6 +968,43 @@ pub fn render_commands(config: &Config) -> String {
         }
         for addr in &br.address {
             writeln!(out, "set interfaces bridge {name} address {}", quote(addr)).ok();
+        }
+    }
+    for (name, wg) in &config.interfaces.wireguard {
+        if let Some(desc) = &wg.description {
+            writeln!(out, "set interfaces wireguard {name} description {}", quote(desc)).ok();
+        }
+        for addr in &wg.address {
+            writeln!(out, "set interfaces wireguard {name} address {}", quote(addr)).ok();
+        }
+        if let Some(port) = wg.listen_port {
+            writeln!(out, "set interfaces wireguard {name} listen-port {port}").ok();
+        }
+        if let Some(key) = &wg.private_key {
+            writeln!(out, "set interfaces wireguard {name} private-key {}", quote(key)).ok();
+        }
+        if let Some(mtu) = wg.mtu {
+            writeln!(out, "set interfaces wireguard {name} mtu {mtu}").ok();
+        }
+        if wg.disable {
+            writeln!(out, "set interfaces wireguard {name} disable").ok();
+        }
+        for (pname, peer) in &wg.peer {
+            if let Some(pk) = &peer.public_key {
+                writeln!(out, "set interfaces wireguard {name} peer {pname} public-key {}", quote(pk)).ok();
+            }
+            if let Some(psk) = &peer.preshared_key {
+                writeln!(out, "set interfaces wireguard {name} peer {pname} preshared-key {}", quote(psk)).ok();
+            }
+            if let Some(ep) = &peer.endpoint {
+                writeln!(out, "set interfaces wireguard {name} peer {pname} endpoint {}", quote(ep)).ok();
+            }
+            if let Some(ka) = peer.persistent_keepalive {
+                writeln!(out, "set interfaces wireguard {name} peer {pname} persistent-keepalive {ka}").ok();
+            }
+            for ip in &peer.allowed_ips {
+                writeln!(out, "set interfaces wireguard {name} peer {pname} allowed-ips {}", quote(ip)).ok();
+            }
         }
     }
 

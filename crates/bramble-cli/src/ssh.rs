@@ -103,6 +103,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "update",
             "backup",
             "restore",
+            "generate",
             "speedtest",
             "ping",
             "traceroute",
@@ -116,6 +117,14 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         .collect(),
         (Mode::Operational, Some("speedtest")) if eff_parts.len() == 1 => {
             vec!["wan".into(), "server".into(), "client".into()]
+        }
+        (Mode::Operational, Some("generate")) if eff_parts.len() == 1 => {
+            vec!["wireguard".into()]
+        }
+        (Mode::Operational, Some("generate"))
+            if eff_parts.len() == 2 && eff_parts[1] == "wireguard" =>
+        {
+            vec!["keypair".into()]
         }
         (Mode::Operational, Some("monitor")) if eff_parts.len() == 1 => {
             vec!["system".into(), "traffic".into()]
@@ -146,6 +155,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "log",
             "netwatch",
             "qos",
+            "wireguard",
             "bandwidth",
             "wan-failover",
             "vrrp",

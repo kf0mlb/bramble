@@ -662,6 +662,74 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
         }
     }
 
+    // 3b. Reconcile WireGuard interfaces (delete stale wg links, create/configure configured ones).
+    let links = get_all_links(&handle).await?;
+    for link in &links {
+        let is_wg = link.attributes.iter().any(|attr| {
+            matches!(attr, LinkAttribute::LinkInfo(infos) if infos.iter().any(|i| matches!(i, LinkInfo::Kind(InfoKind::Wireguard))))
+        });
+        if is_wg
+            && let Some(name) = link_name(link)
+            && !config.interfaces.wireguard.contains_key(&name)
+        {
+            let _ = handle.link().del(link.header.index).execute().await;
+        }
+    }
+    for (wg_name, wg) in &config.interfaces.wireguard {
+        let links = get_all_links(&handle).await?;
+        let wg_idx = match links
+            .iter()
+            .find(|l| link_name(l).as_deref() == Some(wg_name.as_str()))
+        {
+            Some(existing) => existing.header.index,
+            None => {
+                handle
+                    .link()
+                    .add()
+                    .wireguard(wg_name.clone())
+                    .execute()
+                    .await
+                    .map_err(|e| {
+                        DataplaneError::Netlink(format!("create wireguard {wg_name}: {e}"))
+                    })?;
+                let after = get_all_links(&handle).await?;
+                after
+                    .iter()
+                    .find(|l| link_name(l).as_deref() == Some(wg_name.as_str()))
+                    .ok_or_else(|| {
+                        DataplaneError::Netlink(format!("wireguard {wg_name} missing after add"))
+                    })?
+                    .header
+                    .index
+            }
+        };
+
+        let links = get_all_links(&handle).await?;
+        if let Some(wg_link) = links.iter().find(|l| l.header.index == wg_idx) {
+            let mtu = Some(wg.mtu.unwrap_or(1420));
+            apply_mac_and_mtu(&handle, wg_idx, wg_name, wg_link, None, mtu).await?;
+        }
+
+        if wg.disable {
+            handle
+                .link()
+                .set(wg_idx)
+                .down()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("down {wg_name}: {e}")))?;
+        } else {
+            handle
+                .link()
+                .set(wg_idx)
+                .up()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("up {wg_name}: {e}")))?;
+            sync_addresses(&handle, wg_idx, &wg.address).await?;
+        }
+    }
+
     // 4. Reconcile static routes (main table) and custom routing tables (PBR).
     for (prefix_str, route_cfg) in &config.routing.r#static {
         apply_static_route(&handle, prefix_str, route_cfg, None).await?;

@@ -706,4 +706,44 @@ mod tests {
         store.set(&tok("service dhcp-server vrrp-group nonexistent")).unwrap();
         assert!(store.commit().is_err());
     }
+
+    #[test]
+    fn wireguard_config_and_render() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("interfaces wireguard wg0 description Site-to-Site")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 address 10.20.0.1/24")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 listen-port 51820")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 private-key AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 mtu 1420")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 peer remote public-key BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 peer remote preshared-key CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 peer remote endpoint 203.0.113.10:51820")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 peer remote persistent-keepalive 25")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 peer remote allowed-ips 10.20.0.2/32")).unwrap();
+        store.set(&tok("interfaces wireguard wg0 peer remote allowed-ips 192.168.50.0/24")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set interfaces wireguard wg0 address 10.20.0.1/24"));
+        assert!(cmds.contains("set interfaces wireguard wg0 listen-port 51820"));
+        assert!(cmds.contains("set interfaces wireguard wg0 mtu 1420"));
+        assert!(cmds.contains("set interfaces wireguard wg0 peer remote persistent-keepalive 25"));
+        assert!(cmds.contains("set interfaces wireguard wg0 peer remote allowed-ips 192.168.50.0/24"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("private-key <redacted>"));
+        assert!(curly.contains("preshared-key <redacted>"));
+        assert!(curly.contains("persistent-keepalive 25"));
+
+        // Invalid MTU must fail validation.
+        assert!(store.set(&tok("interfaces wireguard wg0 mtu 32")).is_err());
+
+        // Scoped delete of peer persistent-keepalive and disable flag.
+        store.set(&tok("interfaces wireguard wg0 disable")).unwrap();
+        store.delete(&tok("interfaces wireguard wg0 peer remote persistent-keepalive")).unwrap();
+        store.commit().unwrap();
+        let wg = &store.running().interfaces.wireguard["wg0"];
+        assert!(wg.disable);
+        assert!(wg.peer["remote"].persistent_keepalive.is_none());
+    }
 }

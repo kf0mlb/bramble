@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.22"
 bramble-config.workspace = true
 bramble-dataplane.workspace = true
 chrono.workspace = true
@@ -19,7 +20,6 @@ tokio = { version = "1", features = ["net", "process", "rt", "rt-multi-thread", 
 ureq.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-base64 = "0.22"
 libc = "0.2"
 rtnetlink = "0.14"
 socket2 = "0.5"

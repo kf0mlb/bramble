@@ -72,7 +72,7 @@
 - [x] VRRP active/passive high availability
 
 ## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Telemetry
-- [ ] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
+- [x] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
 - [ ] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
 - [ ] Dynamic routing (OSPF / BGP), ECMP / weighted multipath WAN load balancing, and IPv6 RA / DHCPv6-PD
 - [ ] mDNS / SSDP reflector across VLANs/zones
