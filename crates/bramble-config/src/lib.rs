@@ -804,4 +804,24 @@ mod tests {
         store.set(&tok("service snmp v3 user monitor auth plaintext-key short")).unwrap();
         assert!(store.commit().is_err());
     }
+
+    #[test]
+    fn mdns_and_ssdp_reflector_config_and_render() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("service mdns repeater interface eth1")).unwrap();
+        store.set(&tok("service mdns repeater interface eth1.10")).unwrap();
+        store.set(&tok("service ssdp-relay interface eth1")).unwrap();
+        store.set(&tok("service ssdp-relay interface eth1.10")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service mdns repeater interface eth1"));
+        assert!(cmds.contains("set service mdns repeater interface eth1.10"));
+        assert!(cmds.contains("set service ssdp-relay interface eth1"));
+        assert!(cmds.contains("set service ssdp-relay interface eth1.10"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("mdns {"));
+        assert!(curly.contains("ssdp-relay {"));
+    }
 }

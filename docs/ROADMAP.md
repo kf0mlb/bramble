@@ -75,7 +75,7 @@
 - [x] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
 - [x] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
 - [ ] Dynamic routing (OSPF / BGP), ECMP / weighted multipath WAN load balancing, and IPv6 RA / DHCPv6-PD
-- [ ] mDNS / SSDP reflector across VLANs/zones
+- [x] mDNS / SSDP reflector across VLANs/zones
 - [x] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint
 
 ## Milestone 9 (0.9.0) — API & Management UI

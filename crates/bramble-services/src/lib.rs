@@ -15,6 +15,7 @@ pub mod netflow;
 pub mod netwatch;
 pub mod ntp;
 pub mod pppoe;
+pub mod reflector;
 pub mod snmp;
 pub mod syslog;
 pub mod upgrade;

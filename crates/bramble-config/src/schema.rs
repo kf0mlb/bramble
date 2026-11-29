@@ -1119,6 +1119,8 @@ pub struct ServiceConfig {
     pub vrrp: VrrpConfig,
     pub snmp: SnmpConfig,
     pub metrics: MetricsConfig,
+    pub mdns: MdnsConfig,
+    pub ssdp_relay: SsdpRelayConfig,
 }
 
 /// VRRP active/passive high availability configuration.
@@ -1619,6 +1621,30 @@ impl Default for MetricsConfig {
             port: 9100,
         }
     }
+}
+
+/// mDNS (`224.0.0.251:5353`) reflector configuration across VLANs/interfaces.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MdnsConfig {
+    pub repeater: MdnsRepeaterConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MdnsRepeaterConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+    pub interface: Vec<String>,
+}
+
+/// SSDP (`239.255.255.250:1900`) UPnP/DLNA relay configuration across VLANs/interfaces.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SsdpRelayConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+    pub interface: Vec<String>,
 }
 
 /// Top-level VPN configuration.

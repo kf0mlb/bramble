@@ -2228,6 +2228,33 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             }
             other => return Err(ConfigError::InvalidPath(format!("metrics {other}"))),
         },
+        "mdns" => {
+            if need(path, 1, "mdns subsection")? != "repeater" {
+                return Err(ConfigError::InvalidPath(format!("mdns {}", path[1])));
+            }
+            match need(path, 2, "mdns repeater field")? {
+                "interface" => {
+                    let iface = need(path, 3, "interface")?;
+                    push_unique(&mut config.service.mdns.repeater.interface, iface);
+                }
+                "disable" => {
+                    config.service.mdns.repeater.disable =
+                        parse_bool_flag(path, 3, "mdns repeater disable")?;
+                }
+                other => return Err(ConfigError::InvalidPath(format!("mdns repeater {other}"))),
+            }
+        }
+        "ssdp-relay" => match need(path, 1, "ssdp-relay field")? {
+            "interface" => {
+                let iface = need(path, 2, "interface")?;
+                push_unique(&mut config.service.ssdp_relay.interface, iface);
+            }
+            "disable" => {
+                config.service.ssdp_relay.disable =
+                    parse_bool_flag(path, 2, "ssdp-relay disable")?;
+            }
+            other => return Err(ConfigError::InvalidPath(format!("ssdp-relay {other}"))),
+        },
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -2541,6 +2568,53 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     "listen-address" => config.service.metrics.listen_address = None,
                     "port" => config.service.metrics.port = 9100,
                     other => return Err(ConfigError::InvalidPath(format!("metrics {other}"))),
+                }
+            }
+        }
+        "mdns" => {
+            if path.len() == 1 {
+                config.service.mdns = Default::default();
+            } else if path[1] == "repeater" {
+                if path.len() == 2 {
+                    config.service.mdns.repeater = Default::default();
+                } else {
+                    match path[2].as_str() {
+                        "interface" => {
+                            if let Some(iface) = path.get(3) {
+                                config
+                                    .service
+                                    .mdns
+                                    .repeater
+                                    .interface
+                                    .retain(|i| i != iface);
+                            } else {
+                                config.service.mdns.repeater.interface.clear();
+                            }
+                        }
+                        "disable" => config.service.mdns.repeater.disable = false,
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("mdns repeater {other}")));
+                        }
+                    }
+                }
+            } else {
+                return Err(ConfigError::InvalidPath(format!("mdns {}", path[1])));
+            }
+        }
+        "ssdp-relay" => {
+            if path.len() == 1 {
+                config.service.ssdp_relay = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "interface" => {
+                        if let Some(iface) = path.get(2) {
+                            config.service.ssdp_relay.interface.retain(|i| i != iface);
+                        } else {
+                            config.service.ssdp_relay.interface.clear();
+                        }
+                    }
+                    "disable" => config.service.ssdp_relay.disable = false,
+                    other => return Err(ConfigError::InvalidPath(format!("ssdp-relay {other}"))),
                 }
             }
         }
@@ -3573,6 +3647,17 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("vrrp", "VRRP active/passive high availability"),
             PathOption::new("snmp", "SNMPv2c/v3 read-only monitoring agent"),
             PathOption::new("metrics", "Prometheus /metrics HTTP exporter"),
+            PathOption::new("mdns", "mDNS (224.0.0.251:5353) repeater across VLANs"),
+            PathOption::new("ssdp-relay", "SSDP (239.255.255.250:1900) relay across VLANs"),
+        ],
+        ["service", "mdns"] => vec![PathOption::new("repeater", "mDNS multicast repeater")],
+        ["service", "mdns", "repeater"] => vec![
+            PathOption::new("interface", "Interface or VLAN to bridge mDNS traffic"),
+            PathOption::new("disable", "Disable mDNS repeater"),
+        ],
+        ["service", "ssdp-relay"] => vec![
+            PathOption::new("interface", "Interface or VLAN to bridge SSDP traffic"),
+            PathOption::new("disable", "Disable SSDP relay"),
         ],
         ["service", "snmp"] => vec![
             PathOption::new("community", "SNMPv2c community string"),

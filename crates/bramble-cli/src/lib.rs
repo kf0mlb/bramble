@@ -216,6 +216,14 @@ impl ShellState {
                         description: "Show Prometheus /metrics exporter status",
                     },
                     PathOption {
+                        name: "mdns".into(),
+                        description: "Show mDNS repeater interfaces and relayed packets",
+                    },
+                    PathOption {
+                        name: "ssdp".into(),
+                        description: "Show SSDP relay interfaces and relayed packets",
+                    },
+                    PathOption {
                         name: "system".into(),
                         description: "Show system status, image, or commit history",
                     },
@@ -868,6 +876,46 @@ impl ShellState {
                 let bind = m.listen_address.as_deref().unwrap_or("0.0.0.0");
                 Ok(format!("Prometheus /metrics exporter: http://{bind}:{}/metrics\n", m.port))
             }
+            Some("mdns") => {
+                let guard = self.store.lock().expect("config store lock");
+                let r = &guard.running().service.mdns.repeater;
+                if r.disable || r.interface.is_empty() {
+                    return Ok("mDNS repeater is not active.\n".into());
+                }
+                let count = self
+                    .services
+                    .as_deref()
+                    .map(|s| {
+                        s.reflector_status()
+                            .mdns_relayed
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                    })
+                    .unwrap_or(0);
+                Ok(format!(
+                    "mDNS repeater (224.0.0.251:5353): interfaces [{}], packets relayed: {count}\n",
+                    r.interface.join(", ")
+                ))
+            }
+            Some("ssdp") => {
+                let guard = self.store.lock().expect("config store lock");
+                let r = &guard.running().service.ssdp_relay;
+                if r.disable || r.interface.is_empty() {
+                    return Ok("SSDP relay is not active.\n".into());
+                }
+                let count = self
+                    .services
+                    .as_deref()
+                    .map(|s| {
+                        s.reflector_status()
+                            .ssdp_relayed
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                    })
+                    .unwrap_or(0);
+                Ok(format!(
+                    "SSDP relay (239.255.255.250:1900): interfaces [{}], packets relayed: {count}\n",
+                    r.interface.join(", ")
+                ))
+            }
             Some("bandwidth") => {
                 let section = match args.get(1).map(String::as_str) {
                     None => None,
@@ -1513,6 +1561,8 @@ impl Completer for BrambleHelper {
                 "vpn",
                 "snmp",
                 "metrics",
+                "mdns",
+                "ssdp",
                 "bandwidth",
                 "wan-failover",
                 "vrrp",

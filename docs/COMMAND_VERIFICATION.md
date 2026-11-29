@@ -82,3 +82,4 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [ ] WireGuard (`generate wireguard keypair`, `set interfaces wireguard wg0 ...`, `show wireguard`)
 - [ ] IPsec (`set vpn ipsec ...`, `show vpn ipsec sa`, `show vpn ipsec status`)
 - [ ] SNMPv2c/v3 & Prometheus (`set service snmp ...`, `set service metrics enable true`, `show snmp`, `show metrics`)
+- [ ] mDNS / SSDP reflector (`set service mdns repeater interface ...`, `set service ssdp-relay interface ...`, `show mdns`, `show ssdp`)

@@ -617,6 +617,8 @@ pub fn render_curly(config: &Config) -> String {
         || !config.service.snmp.community.is_empty()
         || !config.service.snmp.v3.user.is_empty()
         || config.service.metrics.enable
+        || !config.service.mdns.repeater.interface.is_empty()
+        || !config.service.ssdp_relay.interface.is_empty()
     {
         writeln!(out, "service {{").ok();
         let d = &config.service.dhcp_server;
@@ -891,6 +893,30 @@ pub fn render_curly(config: &Config) -> String {
             }
             if m.port != 9100 {
                 writeln!(out, "        port {}", m.port).ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let mdns = &config.service.mdns.repeater;
+        if !mdns.interface.is_empty() || mdns.disable {
+            writeln!(out, "    mdns {{").ok();
+            writeln!(out, "        repeater {{").ok();
+            for iface in &mdns.interface {
+                writeln!(out, "            interface {}", quote(iface)).ok();
+            }
+            if mdns.disable {
+                writeln!(out, "            disable").ok();
+            }
+            writeln!(out, "        }}").ok();
+            writeln!(out, "    }}").ok();
+        }
+        let ssdp = &config.service.ssdp_relay;
+        if !ssdp.interface.is_empty() || ssdp.disable {
+            writeln!(out, "    ssdp-relay {{").ok();
+            for iface in &ssdp.interface {
+                writeln!(out, "        interface {}", quote(iface)).ok();
+            }
+            if ssdp.disable {
+                writeln!(out, "        disable").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -1777,6 +1803,19 @@ pub fn render_commands(config: &Config) -> String {
     }
     if m.port != 9100 {
         writeln!(out, "set service metrics port {}", m.port).ok();
+    }
+
+    for iface in &config.service.mdns.repeater.interface {
+        writeln!(out, "set service mdns repeater interface {}", quote(iface)).ok();
+    }
+    if config.service.mdns.repeater.disable {
+        writeln!(out, "set service mdns repeater disable").ok();
+    }
+    for iface in &config.service.ssdp_relay.interface {
+        writeln!(out, "set service ssdp-relay interface {}", quote(iface)).ok();
+    }
+    if config.service.ssdp_relay.disable {
+        writeln!(out, "set service ssdp-relay disable").ok();
     }
 
     for (gname, grp) in &config.vpn.ipsec.ike_group {

@@ -22,7 +22,7 @@ sha1 = "0.10"
 sha2.workspace = true
 tar.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["net", "process", "rt", "rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["io-util", "net", "process", "rt", "rt-multi-thread", "sync", "time", "macros"] }
 ureq.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

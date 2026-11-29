@@ -20,6 +20,10 @@ use crate::netflow::{NetflowStatus, run_netflow_exporter};
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
 use crate::pppoe::{collect_pppoe_sessions, run_pppoe_session};
+use crate::reflector::{
+    MDNS_MCAST_ADDR, MDNS_PORT, ReflectorStatus, SSDP_MCAST_ADDR, SSDP_PORT,
+    run_multicast_reflector,
+};
 use crate::snmp::{SnmpStatus, run_snmp_agent};
 use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
 use crate::vrrp::{VrrpStatus, run_vrrp_group};
@@ -40,6 +44,7 @@ pub struct ServiceManager {
     vrrp_status: VrrpStatus,
     ipsec_status: IpsecStatus,
     snmp_status: SnmpStatus,
+    reflector_status: ReflectorStatus,
     started_at: std::time::Instant,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -65,6 +70,7 @@ impl ServiceManager {
             vrrp_status: VrrpStatus::new(),
             ipsec_status: IpsecStatus::new(),
             snmp_status: SnmpStatus::new(),
+            reflector_status: ReflectorStatus::new(),
             started_at: std::time::Instant::now(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
@@ -125,6 +131,10 @@ impl ServiceManager {
 
     pub fn snmp_status(&self) -> &SnmpStatus {
         &self.snmp_status
+    }
+
+    pub fn reflector_status(&self) -> &ReflectorStatus {
+        &self.reflector_status
     }
 
     /// Stop previous service tasks and start tasks for the newly committed `config`.
@@ -426,6 +436,46 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_metrics_server(metrics_cfg, deps, logger).await;
+            }));
+        }
+
+        // 15. mDNS & SSDP multicast reflectors across VLANs/zones
+        let mdns = &config.service.mdns.repeater;
+        if !mdns.disable && !mdns.interface.is_empty() {
+            let cfg_clone = config.clone();
+            let ifaces = mdns.interface.clone();
+            let counter = self.reflector_status.mdns_relayed.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_multicast_reflector(
+                    "mdns",
+                    MDNS_MCAST_ADDR,
+                    MDNS_PORT,
+                    cfg_clone,
+                    ifaces,
+                    counter,
+                    logger,
+                )
+                .await;
+            }));
+        }
+        let ssdp = &config.service.ssdp_relay;
+        if !ssdp.disable && !ssdp.interface.is_empty() {
+            let cfg_clone = config.clone();
+            let ifaces = ssdp.interface.clone();
+            let counter = self.reflector_status.ssdp_relayed.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_multicast_reflector(
+                    "ssdp",
+                    SSDP_MCAST_ADDR,
+                    SSDP_PORT,
+                    cfg_clone,
+                    ifaces,
+                    counter,
+                    logger,
+                )
+                .await;
             }));
         }
 
