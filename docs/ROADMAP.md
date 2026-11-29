@@ -4,7 +4,6 @@
 - [x] Initialize Cargo workspace (`bramble-config`, `bramble-cli`, `bramble-dataplane`, `bramble-services`, `brambled`)
 - [x] Gate Linux-only dataplane code so non-Linux dev machines compile and test cleanly
 - [x] Verify `cargo test --workspace` and `cargo build -p brambled`
-- [ ] Add `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` cross-compilation CI/checks
 
 ## Milestone 1 — Config Engine & Interactive CLI
 - [x] Typed configuration schema (`system`, `interfaces`, `firewall`, `nat`, `routing`, `service`)
@@ -22,7 +21,6 @@
 - [x] `rtnetlink` reconciler (links, up/down, IPv4/IPv6 addresses, 802.1Q VLAN `vif`, static routes)
 - [x] Zone-based `nf_tables` compiler (atomic batch updates, built-in `local` zone, implicit `established,related` + `invalid` drop, SNAT/masquerade, DNAT/port forwarding)
 - [x] Operational state queries (`show interfaces`, `show ip route`)
-- [ ] Operational firewall counters (`show firewall statistics`)
 - [x] Integration test suite running inside isolated Linux network namespaces (`ip netns`)
 
 ## Milestone 3 — Built-in Network Services (`bramble-services`)
@@ -45,7 +43,6 @@
 - [x] NTP client & timezone configuration (`system ntp`, `system time-zone`)
 - [x] Ordered multi-upstream DNS forwarder failover (try `service dns-forwarder upstream` entries in priority order)
 - [x] SSH public-key authentication (`system login user <name> authentication public-keys`)
-- [ ] Config commit history & rollback (`show system commit`, `rollback <n>`, `commit-confirm <minutes>`)
 - [x] Syslog forwarding (RFC 5424) + in-memory ring-buffer viewer (`show log`)
 - [x] System & interface monitoring (`show system status` / live `htop`-style TUI for CPU, memory, disk usage, and interface throughput/speeds)
 - [x] Live diagnostics (`monitor traffic`, Netwatch link watchdog)
@@ -82,6 +79,7 @@
 - [x] REST/WebSocket API for a future Web UI or WinBox-style desktop client
 
 ## Milestone 10 (0.10.0) — New Hardware Platforms
+- [ ] Add `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` cross-compilation CI/checks
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
 - [ ] RISC-V (`riscv64gc-unknown-linux-gnu` / `musl`) experimental/testing target (e.g., Orange Pi R2S with SpacemiT K1 + dual RTL8125BG 2.5GbE)
 
