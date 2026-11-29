@@ -36,10 +36,19 @@ pub struct Ipv6PdStatus {
     pub delegated_prefix: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RipRouteStatus {
+    pub prefix: String,
+    pub next_hop: String,
+    pub metric: u32,
+    pub learned_from: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DynamicRoutingSnapshot {
     pub bgp_peers: Vec<BgpPeerStatus>,
     pub ospf_neighbors: Vec<OspfNeighborStatus>,
+    pub rip_routes: Vec<RipRouteStatus>,
     pub ipv6_pd: Vec<Ipv6PdStatus>,
 }
 
@@ -67,6 +76,12 @@ impl DynamicRoutingStatus {
     pub fn set_ospf(&self, neighbors: Vec<OspfNeighborStatus>) {
         if let Ok(mut g) = self.inner.write() {
             g.ospf_neighbors = neighbors;
+        }
+    }
+
+    pub fn set_rip(&self, routes: Vec<RipRouteStatus>) {
+        if let Ok(mut g) = self.inner.write() {
+            g.rip_routes = routes;
         }
     }
 
@@ -792,6 +807,255 @@ pub fn format_ospf_neighbors(config: &Config, status: &DynamicRoutingStatus) -> 
     out
 }
 
+// ============================================================================
+// RIPv2 (RFC 2453, UDP/520)
+// ============================================================================
+
+pub const RIP_PORT: u16 = 520;
+pub const RIP_MCAST_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 9);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RipRte {
+    pub route_tag: u16,
+    pub prefix: Ipv4Addr,
+    pub mask: Ipv4Addr,
+    pub next_hop: Ipv4Addr,
+    pub metric: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RipPacket {
+    pub command: u8, // 1 = Request, 2 = Response
+    pub version: u8, // 2
+    pub entries: Vec<RipRte>,
+}
+
+impl RipPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + self.entries.len() * 20);
+        out.push(self.command);
+        out.push(self.version);
+        out.extend_from_slice(&0u16.to_be_bytes());
+        for e in &self.entries {
+            out.extend_from_slice(&2u16.to_be_bytes()); // AF_INET
+            out.extend_from_slice(&e.route_tag.to_be_bytes());
+            out.extend_from_slice(&e.prefix.octets());
+            out.extend_from_slice(&e.mask.octets());
+            out.extend_from_slice(&e.next_hop.octets());
+            out.extend_from_slice(&e.metric.to_be_bytes());
+        }
+        out
+    }
+
+    pub fn decode(raw: &[u8]) -> Option<Self> {
+        if raw.len() < 4 || raw[1] != 2 {
+            return None;
+        }
+        let command = raw[0];
+        let version = raw[1];
+        let mut entries = Vec::new();
+        for chunk in raw[4..].chunks_exact(20) {
+            let af = u16::from_be_bytes([chunk[0], chunk[1]]);
+            if af != 2 && af != 0 {
+                continue;
+            }
+            entries.push(RipRte {
+                route_tag: u16::from_be_bytes([chunk[2], chunk[3]]),
+                prefix: Ipv4Addr::new(chunk[4], chunk[5], chunk[6], chunk[7]),
+                mask: Ipv4Addr::new(chunk[8], chunk[9], chunk[10], chunk[11]),
+                next_hop: Ipv4Addr::new(chunk[12], chunk[13], chunk[14], chunk[15]),
+                metric: u32::from_be_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]),
+            });
+        }
+        Some(Self {
+            command,
+            version,
+            entries,
+        })
+    }
+}
+
+fn mask_to_prefix_len(mask: Ipv4Addr) -> u8 {
+    u32::from(mask).leading_ones() as u8
+}
+
+fn prefix_len_to_mask(pfx: u8) -> Ipv4Addr {
+    let m = if pfx == 0 {
+        0
+    } else {
+        !0u32 << (32 - u32::from(pfx))
+    };
+    Ipv4Addr::from(m)
+}
+
+/// Run the background RIPv2 daemon on UDP/520.
+pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger: LogRingBuffer) {
+    let rip = &config.routing.rip;
+    if rip.network.is_empty() && rip.interface.is_empty() && rip.neighbor.is_empty() {
+        return;
+    }
+
+    let sock = match tokio::net::UdpSocket::bind(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        RIP_PORT,
+    ))
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            logger.log(
+                SyslogLevel::Warning,
+                "rip",
+                format!("failed to bind UDP/{RIP_PORT}: {e}"),
+            );
+            return;
+        }
+    };
+    let _ = sock.join_multicast_v4(RIP_MCAST_ADDR, Ipv4Addr::UNSPECIFIED);
+
+    logger.log(
+        SyslogLevel::Info,
+        "rip",
+        format!(
+            "RIPv2 daemon listening on UDP/{RIP_PORT} (update={}s, timeout={}s)",
+            rip.update_interval, rip.route_timeout
+        ),
+    );
+
+    let mut adv_entries: Vec<RipRte> = rip
+        .network
+        .iter()
+        .filter_map(|c| parse_v4_cidr(c))
+        .map(|(ip, pfx)| RipRte {
+            route_tag: 0,
+            prefix: ip,
+            mask: prefix_len_to_mask(pfx),
+            next_hop: Ipv4Addr::UNSPECIFIED,
+            metric: 1,
+        })
+        .collect();
+    if rip.default_information_originate {
+        adv_entries.push(RipRte {
+            route_tag: 0,
+            prefix: Ipv4Addr::UNSPECIFIED,
+            mask: Ipv4Addr::UNSPECIFIED,
+            next_hop: Ipv4Addr::UNSPECIFIED,
+            metric: 1,
+        });
+    }
+
+    let req_pkt = RipPacket {
+        command: 1,
+        version: 2,
+        entries: vec![RipRte {
+            route_tag: 0,
+            prefix: Ipv4Addr::UNSPECIFIED,
+            mask: Ipv4Addr::UNSPECIFIED,
+            next_hop: Ipv4Addr::UNSPECIFIED,
+            metric: 16,
+        }],
+    }
+    .encode();
+    let mcast_dest = SocketAddr::new(IpAddr::V4(RIP_MCAST_ADDR), RIP_PORT);
+    let _ = sock.send_to(&req_pkt, mcast_dest).await;
+
+    let mut learned: Vec<(RipRouteStatus, Instant)> = Vec::new();
+    let mut last_update = Instant::now() - Duration::from_secs(u64::from(rip.update_interval));
+    let update_dur = Duration::from_secs(u64::from(rip.update_interval).max(1));
+    let timeout_dur = Duration::from_secs(u64::from(rip.route_timeout).max(10));
+    let mut buf = [0u8; 1500];
+
+    loop {
+        if last_update.elapsed() >= update_dur && !adv_entries.is_empty() {
+            last_update = Instant::now();
+            let resp = RipPacket {
+                command: 2,
+                version: 2,
+                entries: adv_entries.clone(),
+            }
+            .encode();
+            let _ = sock.send_to(&resp, mcast_dest).await;
+            for nbr in &rip.neighbor {
+                if let Ok(ip) = nbr.parse::<IpAddr>() {
+                    let _ = sock.send_to(&resp, SocketAddr::new(ip, RIP_PORT)).await;
+                }
+            }
+        }
+
+        if let Ok(Ok((n, src))) =
+            tokio::time::timeout(Duration::from_secs(1), sock.recv_from(&mut buf)).await
+            && let Some(pkt) = RipPacket::decode(&buf[..n])
+        {
+            if pkt.command == 1 && !adv_entries.is_empty() {
+                let resp = RipPacket {
+                    command: 2,
+                    version: 2,
+                    entries: adv_entries.clone(),
+                }
+                .encode();
+                let _ = sock.send_to(&resp, src).await;
+            } else if pkt.command == 2 {
+                let now = Instant::now();
+                for rte in pkt.entries {
+                    let pfx = format!("{}/{}", rte.prefix, mask_to_prefix_len(rte.mask));
+                    let nh = if rte.next_hop.is_unspecified() {
+                        src.ip().to_string()
+                    } else {
+                        rte.next_hop.to_string()
+                    };
+                    let metric = rte.metric.saturating_add(1).min(16);
+                    learned.retain(|(r, _)| r.prefix != pfx);
+                    if metric < 16 {
+                        learned.push((
+                            RipRouteStatus {
+                                prefix: pfx,
+                                next_hop: nh,
+                                metric,
+                                learned_from: src.ip().to_string(),
+                            },
+                            now,
+                        ));
+                    }
+                }
+            }
+        }
+
+        let now = Instant::now();
+        learned.retain(|(_, ts)| now.duration_since(*ts) < timeout_dur);
+        status.set_rip(learned.iter().map(|(r, _)| r.clone()).collect());
+    }
+}
+
+pub fn format_rip_routes(config: &Config, status: &DynamicRoutingStatus) -> String {
+    let rip = &config.routing.rip;
+    if rip.network.is_empty() && rip.interface.is_empty() && rip.neighbor.is_empty() {
+        return "RIP is not configured.\n".into();
+    }
+    let routes = status.snapshot().rip_routes;
+    if routes.is_empty() {
+        return format!(
+            "RIPv2 active (update={}s, timeout={}s); no remote routes learned.\n",
+            rip.update_interval, rip.route_timeout
+        );
+    }
+    let mut out = String::new();
+    writeln!(
+        out,
+        "{:<20} {:<18} {:>6} {}",
+        "Network", "Next Hop", "Metric", "From"
+    )
+    .ok();
+    for r in routes {
+        writeln!(
+            out,
+            "{:<20} {:<18} {:>6} {}",
+            r.prefix, r.next_hop, r.metric, r.learned_from
+        )
+        .ok();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -852,5 +1116,23 @@ mod tests {
             parse_dhcpv6_ia_pd(&sol),
             Some((Ipv6Addr::UNSPECIFIED, 56))
         );
+    }
+
+    #[test]
+    fn ripv2_packet_roundtrip() {
+        let pkt = RipPacket {
+            command: 2,
+            version: 2,
+            entries: vec![RipRte {
+                route_tag: 0,
+                prefix: Ipv4Addr::new(10, 20, 0, 0),
+                mask: Ipv4Addr::new(255, 255, 0, 0),
+                next_hop: Ipv4Addr::new(192, 0, 2, 1),
+                metric: 2,
+            }],
+        };
+        let raw = pkt.encode();
+        assert_eq!(raw.len(), 24);
+        assert_eq!(RipPacket::decode(&raw), Some(pkt));
     }
 }

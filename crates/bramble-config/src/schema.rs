@@ -1041,6 +1041,7 @@ pub struct RoutingConfig {
     pub wan_failover: WanFailoverConfig,
     pub bgp: BTreeMap<u32, BgpAsConfig>,
     pub ospf: OspfConfig,
+    pub rip: RipConfig,
     pub ecmp: EcmpConfig,
     pub ipv6: Ipv6RoutingConfig,
 }
@@ -1717,6 +1718,34 @@ pub struct OspfConfig {
 #[serde(default)]
 pub struct OspfAreaConfig {
     pub network: Vec<String>,
+}
+
+/// RIPv2 dynamic routing configuration (`routing rip`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RipConfig {
+    pub network: Vec<String>,
+    pub interface: Vec<String>,
+    pub passive_interface: Vec<String>,
+    pub neighbor: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_information_originate: bool,
+    pub update_interval: u16,
+    pub route_timeout: u16,
+}
+
+impl Default for RipConfig {
+    fn default() -> Self {
+        Self {
+            network: Vec::new(),
+            interface: Vec::new(),
+            passive_interface: Vec::new(),
+            neighbor: Vec::new(),
+            default_information_originate: false,
+            update_interval: 30,
+            route_timeout: 180,
+        }
+    }
 }
 
 /// ECMP / weighted multipath WAN load-balancing configuration (`routing ecmp`).

@@ -833,6 +833,9 @@ mod tests {
         store.set(&tok("routing bgp 65001 neighbor 192.0.2.2 remote-as 65002")).unwrap();
         store.set(&tok("routing ospf router-id 10.0.0.1")).unwrap();
         store.set(&tok("routing ospf area 0.0.0.0 network 10.10.1.0/24")).unwrap();
+        store.set(&tok("routing rip network 10.10.1.0/24")).unwrap();
+        store.set(&tok("routing rip passive-interface eth1")).unwrap();
+        store.set(&tok("routing rip timers update 15")).unwrap();
         store.set(&tok("routing ecmp enable true")).unwrap();
         store.set(&tok("routing ecmp next-hop 192.0.2.1 weight 3")).unwrap();
         store.set(&tok("routing ecmp next-hop 198.51.100.1 weight 1")).unwrap();
@@ -845,6 +848,8 @@ mod tests {
         let cmds = render_commands(store.running());
         assert!(cmds.contains("set routing bgp 65001 neighbor 192.0.2.2 remote-as 65002"));
         assert!(cmds.contains("set routing ospf area 0.0.0.0 network 10.10.1.0/24"));
+        assert!(cmds.contains("set routing rip network 10.10.1.0/24"));
+        assert!(cmds.contains("set routing rip timers update 15"));
         assert!(cmds.contains("set routing ecmp next-hop 192.0.2.1 weight 3"));
         assert!(cmds.contains("set routing ipv6 ra eth1 prefix 2001:db8:1::/64"));
         assert!(cmds.contains("set routing ipv6 dhcpv6-pd eth0 prefix-length 56"));

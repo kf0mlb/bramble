@@ -25,7 +25,7 @@ use crate::reflector::{
     run_multicast_reflector,
 };
 use crate::routing_proto::{
-    DynamicRoutingStatus, run_bgp_daemon, run_ipv6_services, run_ospf_daemon,
+    DynamicRoutingStatus, run_bgp_daemon, run_ipv6_services, run_ospf_daemon, run_rip_daemon,
 };
 use crate::snmp::{SnmpStatus, run_snmp_agent};
 use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
@@ -503,6 +503,17 @@ impl ServiceManager {
             let log = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_ospf_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if !config.routing.rip.network.is_empty()
+            || !config.routing.rip.interface.is_empty()
+            || !config.routing.rip.neighbor.is_empty()
+        {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_rip_daemon(cfg_clone, st, log).await;
             }));
         }
         if !config.routing.ipv6.ra.is_empty() || !config.routing.ipv6.dhcpv6_pd.is_empty() {

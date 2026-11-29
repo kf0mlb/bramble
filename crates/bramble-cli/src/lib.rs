@@ -232,6 +232,10 @@ impl ShellState {
                         description: "Show OSPFv2 neighbor table",
                     },
                     PathOption {
+                        name: "rip".into(),
+                        description: "Show RIPv2 learned routes",
+                    },
+                    PathOption {
                         name: "ecmp".into(),
                         description: "Show ECMP weighted multipath next-hops",
                     },
@@ -948,6 +952,16 @@ impl ShellState {
                     svc.routing_status(),
                 ))
             }
+            Some("rip") => {
+                let guard = self.store.lock().expect("config store lock");
+                let Some(svc) = self.services.as_deref() else {
+                    return Ok("RIP status unavailable (no service manager).\n".into());
+                };
+                Ok(bramble_services::routing_proto::format_rip_routes(
+                    guard.running(),
+                    svc.routing_status(),
+                ))
+            }
             Some("ecmp") => {
                 let guard = self.store.lock().expect("config store lock");
                 let hops = bramble_dataplane::pbr::collect_ecmp_nexthops(guard.running());
@@ -1612,6 +1626,7 @@ impl Completer for BrambleHelper {
                 "ssdp",
                 "bgp",
                 "ospf",
+                "rip",
                 "ecmp",
                 "bandwidth",
                 "wan-failover",

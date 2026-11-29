@@ -163,6 +163,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "ssdp",
             "bgp",
             "ospf",
+            "rip",
             "ecmp",
             "bandwidth",
             "wan-failover",

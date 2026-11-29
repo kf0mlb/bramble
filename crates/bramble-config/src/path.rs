@@ -1616,6 +1616,58 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             }
             other => return Err(ConfigError::InvalidPath(format!("ospf {other}"))),
         },
+        "rip" => match need(path, 1, "rip field")? {
+            "network" => {
+                let cidr = need(path, 2, "network")?;
+                validate_cidr("rip network", cidr)?;
+                push_unique(&mut config.routing.rip.network, cidr);
+            }
+            "interface" => {
+                let iface = need(path, 2, "interface")?;
+                push_unique(&mut config.routing.rip.interface, iface);
+            }
+            "passive-interface" => {
+                let iface = need(path, 2, "passive-interface")?;
+                push_unique(&mut config.routing.rip.passive_interface, iface);
+            }
+            "neighbor" => {
+                let ip = need(path, 2, "neighbor")?;
+                ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "neighbor".into(),
+                    value: ip.into(),
+                    reason: "expected IPv4 neighbor address".into(),
+                })?;
+                push_unique(&mut config.routing.rip.neighbor, ip);
+            }
+            "default-information" => {
+                if need(path, 2, "default-information")? != "originate" {
+                    return Err(ConfigError::InvalidPath(format!("rip default-information {}", path[2])));
+                }
+                config.routing.rip.default_information_originate = true;
+            }
+            "timers" => match need(path, 2, "timers field")? {
+                "update" => {
+                    let s = need(path, 3, "update interval")?;
+                    config.routing.rip.update_interval =
+                        s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                            field: "timers update".into(),
+                            value: s.into(),
+                            reason: "expected seconds (1-65535)".into(),
+                        })?;
+                }
+                "timeout" => {
+                    let s = need(path, 3, "route timeout")?;
+                    config.routing.rip.route_timeout =
+                        s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                            field: "timers timeout".into(),
+                            value: s.into(),
+                            reason: "expected seconds (1-65535)".into(),
+                        })?;
+                }
+                other => return Err(ConfigError::InvalidPath(format!("rip timers {other}"))),
+            },
+            other => return Err(ConfigError::InvalidPath(format!("rip {other}"))),
+        },
         "ecmp" => match need(path, 1, "ecmp field")? {
             "enable" => config.routing.ecmp.enable = parse_bool_flag(path, 2, "ecmp enable")?,
             "next-hop" => {
@@ -1830,6 +1882,50 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     }
                     "default-information" => config.routing.ospf.default_information_originate = false,
                     other => return Err(ConfigError::InvalidPath(format!("ospf {other}"))),
+                }
+            }
+        }
+        "rip" => {
+            if path.len() == 1 {
+                config.routing.rip = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "network" => {
+                        if let Some(n) = path.get(2) {
+                            config.routing.rip.network.retain(|x| x != n);
+                        } else {
+                            config.routing.rip.network.clear();
+                        }
+                    }
+                    "interface" => {
+                        if let Some(i) = path.get(2) {
+                            config.routing.rip.interface.retain(|x| x != i);
+                        } else {
+                            config.routing.rip.interface.clear();
+                        }
+                    }
+                    "passive-interface" => {
+                        if let Some(i) = path.get(2) {
+                            config.routing.rip.passive_interface.retain(|x| x != i);
+                        } else {
+                            config.routing.rip.passive_interface.clear();
+                        }
+                    }
+                    "neighbor" => {
+                        if let Some(n) = path.get(2) {
+                            config.routing.rip.neighbor.retain(|x| x != n);
+                        } else {
+                            config.routing.rip.neighbor.clear();
+                        }
+                    }
+                    "default-information" => {
+                        config.routing.rip.default_information_originate = false;
+                    }
+                    "timers" => {
+                        config.routing.rip.update_interval = 30;
+                        config.routing.rip.route_timeout = 180;
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("rip {other}"))),
                 }
             }
         }
@@ -3867,6 +3963,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("wan-failover", "Dual-WAN failover with link health probes"),
             PathOption::new("bgp", "BGP-4 dynamic routing (AS number)"),
             PathOption::new("ospf", "OSPFv2 dynamic routing"),
+            PathOption::new("rip", "RIPv2 dynamic routing (UDP/520)"),
             PathOption::new("ecmp", "ECMP weighted multipath WAN load balancing"),
             PathOption::new("ipv6", "IPv6 Router Advertisement (RA) & DHCPv6-PD"),
         ],
@@ -3886,6 +3983,14 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("area", "OSPF area ID (e.g. 0.0.0.0)"),
             PathOption::new("passive-interface", "Suppress OSPF Hellos on interface"),
             PathOption::new("default-information", "Originate default route"),
+        ],
+        ["routing", "rip"] => vec![
+            PathOption::new("network", "Advertise/enable RIP on CIDR network"),
+            PathOption::new("interface", "Enable RIP on interface"),
+            PathOption::new("passive-interface", "Suppress RIP updates on interface"),
+            PathOption::new("neighbor", "Unicast RIP neighbor IP"),
+            PathOption::new("default-information", "Originate default route"),
+            PathOption::new("timers", "Update and timeout timers"),
         ],
         ["routing", "ecmp"] => vec![
             PathOption::new("enable", "Enable weighted ECMP multipath default route"),

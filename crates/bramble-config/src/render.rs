@@ -514,6 +514,9 @@ pub fn render_curly(config: &Config) -> String {
     let has_dyn = !config.routing.bgp.is_empty()
         || config.routing.ospf.router_id.is_some()
         || !config.routing.ospf.area.is_empty()
+        || !config.routing.rip.network.is_empty()
+        || !config.routing.rip.interface.is_empty()
+        || !config.routing.rip.neighbor.is_empty()
         || config.routing.ecmp.enable
         || !config.routing.ecmp.nexthop.is_empty()
         || !config.routing.ipv6.ra.is_empty()
@@ -658,6 +661,39 @@ pub fn render_curly(config: &Config) -> String {
             }
             if ospf.default_information_originate {
                 writeln!(out, "        default-information originate").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let rip = &config.routing.rip;
+        if !rip.network.is_empty()
+            || !rip.interface.is_empty()
+            || !rip.passive_interface.is_empty()
+            || !rip.neighbor.is_empty()
+            || rip.default_information_originate
+            || rip.update_interval != 30
+            || rip.route_timeout != 180
+        {
+            writeln!(out, "    rip {{").ok();
+            for net in &rip.network {
+                writeln!(out, "        network {}", quote(net)).ok();
+            }
+            for iface in &rip.interface {
+                writeln!(out, "        interface {}", quote(iface)).ok();
+            }
+            for iface in &rip.passive_interface {
+                writeln!(out, "        passive-interface {}", quote(iface)).ok();
+            }
+            for nbr in &rip.neighbor {
+                writeln!(out, "        neighbor {}", quote(nbr)).ok();
+            }
+            if rip.default_information_originate {
+                writeln!(out, "        default-information originate").ok();
+            }
+            if rip.update_interval != 30 || rip.route_timeout != 180 {
+                writeln!(out, "        timers {{").ok();
+                writeln!(out, "            update {}", rip.update_interval).ok();
+                writeln!(out, "            timeout {}", rip.route_timeout).ok();
+                writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -1605,6 +1641,28 @@ pub fn render_commands(config: &Config) -> String {
     }
     if ospf.default_information_originate {
         writeln!(out, "set routing ospf default-information originate").ok();
+    }
+    let rip = &config.routing.rip;
+    for net in &rip.network {
+        writeln!(out, "set routing rip network {}", quote(net)).ok();
+    }
+    for iface in &rip.interface {
+        writeln!(out, "set routing rip interface {}", quote(iface)).ok();
+    }
+    for iface in &rip.passive_interface {
+        writeln!(out, "set routing rip passive-interface {}", quote(iface)).ok();
+    }
+    for nbr in &rip.neighbor {
+        writeln!(out, "set routing rip neighbor {}", quote(nbr)).ok();
+    }
+    if rip.default_information_originate {
+        writeln!(out, "set routing rip default-information originate").ok();
+    }
+    if rip.update_interval != 30 {
+        writeln!(out, "set routing rip timers update {}", rip.update_interval).ok();
+    }
+    if rip.route_timeout != 180 {
+        writeln!(out, "set routing rip timers timeout {}", rip.route_timeout).ok();
     }
     let ecmp = &config.routing.ecmp;
     if ecmp.enable {
