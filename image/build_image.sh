@@ -45,11 +45,18 @@ BLKID_BIN="$(command -v blkid)"
 cp "$BLKID_BIN" "$ROOTFS/sbin/blkid"
 chmod +x "$ROOTFS/sbin/blkid"
 
+# Copy tc (iproute2) for SQM/CAKE QoS shaping if installed
+TC_BIN="$(command -v tc || true)"
+if [[ -n "$TC_BIN" ]]; then
+    cp "$TC_BIN" "$ROOTFS/sbin/tc"
+    chmod +x "$ROOTFS/sbin/tc"
+fi
+
 cp "$BIN" "$ROOTFS/usr/bin/brambled"
 chmod +x "$ROOTFS/usr/bin/brambled"
 
 # Copy dynamic shared libraries AND the dynamic linker (ld-linux-x86-64.so.2)
-{ ldd "$BIN"; ldd "$BLKID_BIN"; } | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do
+{ ldd "$BIN"; ldd "$BLKID_BIN"; [[ -n "$TC_BIN" ]] && ldd "$TC_BIN"; } | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do
     if [[ -f "$lib" ]]; then
         dest="$ROOTFS$(dirname "$lib")"
         mkdir -p "$dest"
@@ -64,6 +71,8 @@ if [[ -d "/lib/modules/$KVER/kernel" ]]; then
         hid hid_generic usbhid
         realtek r8169 e1000 virtio_net 8021q
         crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_chain_nat nft_masq
+        nf_flow_table nf_flow_table_inet nft_flow_offload
+        sch_cake sch_ingress ifb act_mirred cls_matchall
         wireguard
     )
     for mod in "${REQ_MODS[@]}"; do

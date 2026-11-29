@@ -6,6 +6,7 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod plan;
+pub mod qos;
 pub mod stats;
 
 use bramble_config::Config;
@@ -25,6 +26,9 @@ pub enum DataplaneError {
 
     #[error("nftables error: {0}")]
     Nftables(String),
+
+    #[error("command error: {0}")]
+    Command(String),
 }
 
 /// Live interface summary returned by operational queries.
@@ -97,10 +101,14 @@ pub fn reconcile_firewall(config: &Config) -> Result<(), DataplaneError> {
     }
 }
 
-/// Reconcile the entire dataplane (interfaces, routes, and firewall/NAT).
+/// Reconcile the entire dataplane (interfaces, routes, firewall/NAT, and QoS).
 pub fn reconcile_all(config: &Config) -> Result<(), DataplaneError> {
     reconcile_interfaces_and_routes(config)?;
-    reconcile_firewall(config)
+    reconcile_firewall(config)?;
+    match qos::reconcile_qos(config) {
+        Ok(()) | Err(DataplaneError::UnsupportedPlatform) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Query live kernel interface state.

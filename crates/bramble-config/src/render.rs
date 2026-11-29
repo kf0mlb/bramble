@@ -149,6 +149,7 @@ pub fn render_curly(config: &Config) -> String {
         || !config.firewall.geoip.is_empty()
         || config.firewall.syn_flood_protection
         || config.firewall.wan_bogon_protection
+        || config.firewall.flowtable_offload != crate::schema::FlowtableOffloadMode::Off
     {
         writeln!(out, "firewall {{").ok();
         if config.firewall.syn_flood_protection {
@@ -156,6 +157,14 @@ pub fn render_curly(config: &Config) -> String {
         }
         if config.firewall.wan_bogon_protection {
             writeln!(out, "    wan-bogon-protection enable").ok();
+        }
+        if config.firewall.flowtable_offload != crate::schema::FlowtableOffloadMode::Off {
+            writeln!(
+                out,
+                "    flowtable-offload {}",
+                config.firewall.flowtable_offload.as_str()
+            )
+            .ok();
         }
         for (zname, zone) in &config.firewall.zones {
             writeln!(out, "    zone {zname} {{").ok();
@@ -330,6 +339,7 @@ pub fn render_curly(config: &Config) -> String {
         || !config.service.netwatch.host.is_empty()
         || !config.service.ddns.is_empty()
         || !config.service.netflow.collectors.is_empty()
+        || !config.service.qos.is_empty()
     {
         writeln!(out, "service {{").ok();
         if !config.service.dhcp_server.network.is_empty() {
@@ -459,6 +469,26 @@ pub fn render_curly(config: &Config) -> String {
             writeln!(out, "        interval {}", config.service.netflow.interval_secs).ok();
             if config.service.netflow.engine_id != 1 {
                 writeln!(out, "        engine-id {}", config.service.netflow.engine_id).ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        if !config.service.qos.is_empty() {
+            writeln!(out, "    qos {{").ok();
+            for (ifname, q) in &config.service.qos {
+                writeln!(out, "        interface {ifname} {{").ok();
+                if let Some(dl) = q.download_mbps {
+                    writeln!(out, "            download {dl}").ok();
+                }
+                if let Some(ul) = q.upload_mbps {
+                    writeln!(out, "            upload {ul}").ok();
+                }
+                if let Some(oh) = q.overhead {
+                    writeln!(out, "            overhead {oh}").ok();
+                }
+                if q.ack_filter {
+                    writeln!(out, "            ack-filter enable").ok();
+                }
+                writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -677,6 +707,14 @@ pub fn render_commands(config: &Config) -> String {
     if config.firewall.wan_bogon_protection {
         writeln!(out, "set firewall wan-bogon-protection enable").ok();
     }
+    if config.firewall.flowtable_offload != crate::schema::FlowtableOffloadMode::Off {
+        writeln!(
+            out,
+            "set firewall flowtable-offload {}",
+            config.firewall.flowtable_offload.as_str()
+        )
+        .ok();
+    }
 
     for (name, edl) in &config.firewall.edl {
         if let Some(u) = &edl.url {
@@ -894,6 +932,20 @@ pub fn render_commands(config: &Config) -> String {
                 config.service.netflow.engine_id
             )
             .ok();
+        }
+    }
+    for (ifname, q) in &config.service.qos {
+        if let Some(dl) = q.download_mbps {
+            writeln!(out, "set service qos interface {ifname} download {dl}").ok();
+        }
+        if let Some(ul) = q.upload_mbps {
+            writeln!(out, "set service qos interface {ifname} upload {ul}").ok();
+        }
+        if let Some(oh) = q.overhead {
+            writeln!(out, "set service qos interface {ifname} overhead {oh}").ok();
+        }
+        if q.ack_filter {
+            writeln!(out, "set service qos interface {ifname} ack-filter enable").ok();
         }
     }
 

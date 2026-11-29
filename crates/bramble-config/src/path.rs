@@ -713,6 +713,21 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                 }
             };
         }
+        "flowtable-offload" => {
+            let raw = need(path, 1, "off|software|hardware")?;
+            config.firewall.flowtable_offload = match raw {
+                "off" | "disable" => crate::schema::FlowtableOffloadMode::Off,
+                "software" => crate::schema::FlowtableOffloadMode::Software,
+                "hardware" => crate::schema::FlowtableOffloadMode::Hardware,
+                _ => {
+                    return Err(ConfigError::InvalidValue {
+                        field: "firewall flowtable-offload".into(),
+                        value: raw.into(),
+                        reason: "expected off, software, or hardware".into(),
+                    });
+                }
+            };
+        }
         other => return Err(ConfigError::InvalidPath(format!("firewall {other}"))),
     }
     Ok(())
@@ -808,6 +823,9 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
         }
         "syn-flood-protection" => config.firewall.syn_flood_protection = false,
         "wan-bogon-protection" => config.firewall.wan_bogon_protection = false,
+        "flowtable-offload" => {
+            config.firewall.flowtable_offload = crate::schema::FlowtableOffloadMode::Off
+        }
         "edl" => {
             if let Some(name) = path.get(1) {
                 if path.len() == 2 {
@@ -1379,6 +1397,54 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             }
             other => return Err(ConfigError::InvalidPath(format!("netflow {other}"))),
         },
+        "qos" => {
+            if need(path, 1, "interface")? != "interface" {
+                return Err(ConfigError::InvalidPath(path[1].clone()));
+            }
+            let ifname = need(path, 2, "interface name")?.to_owned();
+            let entry = config.service.qos.entry(ifname).or_default();
+            match need(path, 3, "qos property")? {
+                "download" => {
+                    let mbps = parse_u32("qos download", need(path, 4, "mbps")?)?;
+                    if mbps == 0 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "service qos download".into(),
+                            value: "0".into(),
+                            reason: "must be >= 1 Mbps".into(),
+                        });
+                    }
+                    entry.download_mbps = Some(mbps);
+                }
+                "upload" => {
+                    let mbps = parse_u32("qos upload", need(path, 4, "mbps")?)?;
+                    if mbps == 0 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "service qos upload".into(),
+                            value: "0".into(),
+                            reason: "must be >= 1 Mbps".into(),
+                        });
+                    }
+                    entry.upload_mbps = Some(mbps);
+                }
+                "overhead" => {
+                    entry.overhead = Some(parse_port_u16("qos overhead", need(path, 4, "bytes")?)?);
+                }
+                "ack-filter" => {
+                    entry.ack_filter = match need(path, 4, "enable|disable")? {
+                        "enable" => true,
+                        "disable" => false,
+                        other => {
+                            return Err(ConfigError::InvalidValue {
+                                field: "service qos ack-filter".into(),
+                                value: other.into(),
+                                reason: "expected enable or disable".into(),
+                            });
+                        }
+                    };
+                }
+                other => return Err(ConfigError::InvalidPath(format!("qos {other}"))),
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -1563,6 +1629,27 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 }
             }
         }
+        "qos" => {
+            if path.len() == 1 {
+                config.service.qos.clear();
+            } else if path[1] == "interface" {
+                if let Some(ifname) = path.get(2) {
+                    if path.len() == 3 {
+                        config.service.qos.remove(ifname);
+                    } else if let Some(q) = config.service.qos.get_mut(ifname) {
+                        match path[3].as_str() {
+                            "download" => q.download_mbps = None,
+                            "upload" => q.upload_mbps = None,
+                            "overhead" => q.overhead = None,
+                            "ack-filter" => q.ack_filter = false,
+                            other => return Err(ConfigError::InvalidPath(format!("qos {other}"))),
+                        }
+                    }
+                } else {
+                    config.service.qos.clear();
+                }
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -1736,6 +1823,12 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("geoip", "GeoIP country & ASN prefix sets"),
             PathOption::new("syn-flood-protection", "SYN-flood rate-limit protection preset"),
             PathOption::new("wan-bogon-protection", "Drop bogon/martian source IPs on WAN"),
+            PathOption::new("flowtable-offload", "nf_tables fastpath flowtable offloading"),
+        ],
+        ["firewall", "flowtable-offload"] => vec![
+            PathOption::new("off", "Disable flowtable offloading (default)"),
+            PathOption::new("software", "Software fastpath flowtable offloading"),
+            PathOption::new("hardware", "Hardware NIC flowtable offloading (if supported)"),
         ],
         ["firewall", "syn-flood-protection" | "wan-bogon-protection"] => vec![
             PathOption::new("enable", "Enable protection preset"),
@@ -1955,6 +2048,30 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("netwatch", "Link availability watchdog (ICMP/TCP)"),
             PathOption::new("ddns", "Dynamic DNS client (Cloudflare, DuckDNS, HTTPS)"),
             PathOption::new("netflow", "NetFlow v5 / IPFIX flow exporter"),
+            PathOption::new("qos", "SQM / CAKE traffic shaping per interface"),
+        ],
+        ["service", "qos"] => vec![PathOption::new("interface", "Interface to shape")],
+        ["service", "qos", "interface"] => config
+            .interfaces
+            .ethernet
+            .keys()
+            .map(|k| PathOption::new(k, "Configured ethernet interface"))
+            .collect(),
+        ["service", "qos", "interface", _] => vec![
+            PathOption::new("download", "Ingress CAKE bandwidth limit in Mbps"),
+            PathOption::new("upload", "Egress CAKE bandwidth limit in Mbps"),
+            PathOption::new("overhead", "Link framing overhead in bytes (e.g. 18 or 44)"),
+            PathOption::new("ack-filter", "enable | disable CAKE TCP ACK filtering"),
+        ],
+        ["service", "qos", "interface", _, "download" | "upload"] => {
+            vec![PathOption::new("<mbps>", "Bandwidth limit in Mbps (e.g. 300)")]
+        }
+        ["service", "qos", "interface", _, "overhead"] => {
+            vec![PathOption::new("<bytes>", "Framing overhead bytes (e.g. 18 or 44)")]
+        }
+        ["service", "qos", "interface", _, "ack-filter"] => vec![
+            PathOption::new("enable", "Enable TCP ACK filtering"),
+            PathOption::new("disable", "Disable TCP ACK filtering"),
         ],
         ["service", "netflow"] => vec![
             PathOption::new("collector", "Collector <ip:port> (e.g. 10.10.1.50:2055)"),

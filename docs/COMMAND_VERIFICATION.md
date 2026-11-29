@@ -65,3 +65,7 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [ ] `?` parameter help (`speedtest ?`, `speedtest wan ?`, `clear ?`, `ping ?`, `rollback ?`)
 - [ ] Scoped `delete` on DHCP static-mapping field (`delete mac` preserves network)
 - [ ] Login banners (`set system login banner pre-login | motd | post-login <text>`)
+
+## 9. Milestone 7 (`0.7.0`) — Performance & Multi-WAN
+- [ ] `nf_tables` flowtable offload (`set firewall flowtable-offload software|hardware`)
+- [ ] SQM/CAKE QoS (`set service qos interface eth0 download 300` / `upload 50` + `show qos`)

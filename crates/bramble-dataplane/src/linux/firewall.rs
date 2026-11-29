@@ -171,6 +171,11 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     forward_chain.set_type(ChainType::Filter);
     forward_chain.set_policy(Policy::Drop);
     batch.add(&forward_chain, MsgType::Add);
+    if plan.flowtable_offload != bramble_config::FlowtableOffloadMode::Off
+        && !plan.iface_to_zone.is_empty()
+    {
+        add_flowtable_offload_rule(&mut batch, &forward_chain)?;
+    }
     add_conntrack_rules(&mut batch, &forward_chain)?;
     if plan.syn_flood_protection {
         add_syn_flood_protection(&mut batch, &forward_chain);
@@ -328,7 +333,137 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
         }
     }
 
-    send_batch(batch.finalize())
+    send_batch(batch.finalize())?;
+
+    if plan.flowtable_offload != bramble_config::FlowtableOffloadMode::Off
+        && !plan.iface_to_zone.is_empty()
+    {
+        let devs: Vec<&str> = plan.iface_to_zone.keys().map(String::as_str).collect();
+        let hw = plan.flowtable_offload == bramble_config::FlowtableOffloadMode::Hardware;
+        if let Err(err) = create_flowtable(&devs, hw) {
+            if hw {
+                // Fall back to software flowtable if NIC doesn't support hw offload.
+                let _ = create_flowtable(&devs, false);
+            } else {
+                return Err(err);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+struct NftFlowOffload {
+    name: CString,
+}
+
+impl Expression for NftFlowOffload {
+    fn to_expr(&self, _rule: &Rule) -> *mut nftnl_sys::nftnl_expr {
+        unsafe {
+            let expr = nftnl_sys::nftnl_expr_alloc(c"flow_offload".as_ptr());
+            assert!(!expr.is_null(), "failed to allocate nftnl flow_offload expr");
+            nftnl_sys::nftnl_expr_set_str(expr, 0, self.name.as_ptr());
+            expr
+        }
+    }
+}
+
+fn add_flowtable_offload_rule<'a>(
+    batch: &mut Batch,
+    chain: &'a Chain<'a>,
+) -> Result<(), DataplaneError> {
+    let mut r = Rule::new(chain);
+    r.add_expr(&nft_expr!(ct state));
+    r.add_expr(&Bitwise::new(
+        &States::ESTABLISHED.bits().to_ne_bytes()[..],
+        &[0u8; 4][..],
+    ));
+    r.add_expr(&Cmp::new(CmpOp::Neq, &[0u8; 4][..]));
+    r.add_expr(&NftFlowOffload {
+        name: cstr("ft_fastpath")?,
+    });
+    batch.add(&r, MsgType::Add);
+    Ok(())
+}
+
+fn push_nla(buf: &mut Vec<u8>, attr_type: u16, payload: &[u8]) {
+    let len = (4 + payload.len()) as u16;
+    buf.extend_from_slice(&len.to_ne_bytes());
+    buf.extend_from_slice(&attr_type.to_ne_bytes());
+    buf.extend_from_slice(payload);
+    while buf.len() % 4 != 0 {
+        buf.push(0);
+    }
+}
+
+fn create_flowtable(devices: &[&str], hw_offload: bool) -> Result<(), DataplaneError> {
+    const NFNL_SUBSYS_NFTABLES: u16 = 10;
+    const NFT_MSG_NEWFLOWTABLE: u16 = 23;
+    const NFTA_FLOWTABLE_TABLE: u16 = 1;
+    const NFTA_FLOWTABLE_NAME: u16 = 2;
+    const NFTA_FLOWTABLE_HOOK: u16 = 3;
+    const NFTA_FLOWTABLE_FLAGS: u16 = 5;
+    const NFTA_FLOWTABLE_HOOK_NUM: u16 = 1;
+    const NFTA_FLOWTABLE_HOOK_PRIORITY: u16 = 2;
+    const NFTA_FLOWTABLE_HOOK_DEVS: u16 = 3;
+    const NFTA_DEVICE_NAME: u16 = 1;
+    const NLA_F_NESTED: u16 = 1 << 15;
+
+    let mut devs_payload = Vec::new();
+    for dev in devices {
+        let mut s = dev.as_bytes().to_vec();
+        s.push(0);
+        push_nla(&mut devs_payload, NFTA_DEVICE_NAME, &s);
+    }
+    let mut hook_payload = Vec::new();
+    push_nla(&mut hook_payload, NFTA_FLOWTABLE_HOOK_NUM, &0u32.to_be_bytes());
+    push_nla(
+        &mut hook_payload,
+        NFTA_FLOWTABLE_HOOK_PRIORITY,
+        &0i32.to_be_bytes(),
+    );
+    push_nla(
+        &mut hook_payload,
+        NFTA_FLOWTABLE_HOOK_DEVS | NLA_F_NESTED,
+        &devs_payload,
+    );
+
+    let mut attrs = Vec::new();
+    push_nla(&mut attrs, NFTA_FLOWTABLE_TABLE, b"bramble\0");
+    push_nla(&mut attrs, NFTA_FLOWTABLE_NAME, b"ft_fastpath\0");
+    push_nla(&mut attrs, NFTA_FLOWTABLE_HOOK | NLA_F_NESTED, &hook_payload);
+    if hw_offload {
+        push_nla(&mut attrs, NFTA_FLOWTABLE_FLAGS, &1u32.to_be_bytes());
+    }
+
+    let total_len = (16 + 4 + attrs.len()) as u32;
+    let mut msg = Vec::with_capacity(total_len as usize);
+    msg.extend_from_slice(&total_len.to_ne_bytes());
+    msg.extend_from_slice(&((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWFLOWTABLE).to_ne_bytes());
+    let flags = (libc::NLM_F_REQUEST | libc::NLM_F_CREATE | libc::NLM_F_ACK) as u16;
+    msg.extend_from_slice(&flags.to_ne_bytes());
+    msg.extend_from_slice(&1u32.to_ne_bytes());
+    msg.extend_from_slice(&0u32.to_ne_bytes());
+    msg.push(1); // NFPROTO_INET
+    msg.push(0);
+    msg.extend_from_slice(&0u16.to_ne_bytes());
+    msg.extend_from_slice(&attrs);
+
+    let sock = mnl::Socket::new(mnl::Bus::Netfilter)
+        .map_err(|e| DataplaneError::Nftables(format!("open netfilter socket: {e}")))?;
+    let portid = sock.portid();
+    sock.send(&msg)
+        .map_err(|e| DataplaneError::Nftables(format!("send NEWFLOWTABLE: {e}")))?;
+    let mut buf = vec![0u8; 4096];
+    if let Ok(len) = sock.recv(&mut buf)
+        && len > 0
+        && let Err(e) = mnl::cb_run(&buf[..len], 1, portid)
+    {
+        return Err(DataplaneError::Nftables(format!(
+            "kernel rejected flowtable: {e}"
+        )));
+    }
+    Ok(())
 }
 
 fn add_lo_accept<'a>(

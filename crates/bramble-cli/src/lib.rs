@@ -196,6 +196,10 @@ impl ShellState {
                         description: "Show NetFlow/IPFIX exporter status",
                     },
                     PathOption {
+                        name: "qos".into(),
+                        description: "Show SQM/CAKE QoS shaping status",
+                    },
+                    PathOption {
                         name: "system".into(),
                         description: "Show system status, image, or commit history",
                     },
@@ -787,6 +791,10 @@ impl ShellState {
                 drop(guard);
                 Ok(show_netflow(self.services.as_deref(), tz.as_deref()))
             }
+            Some("qos") => {
+                let guard = self.store.lock().expect("config store lock");
+                bramble_dataplane::qos::query_qos_status(guard.running()).map_err(|e| e.to_string())
+            }
             Some("dns") if matches!(args.get(1).map(String::as_str), Some("blocklist")) => {
                 let guard = self.store.lock().expect("config store lock");
                 let tz = guard.running().system.time_zone.clone();
@@ -1344,6 +1352,7 @@ impl Completer for BrambleHelper {
                 "netwatch",
                 "ddns",
                 "netflow",
+                "qos",
                 "dns",
                 "system",
                 "interfaces",

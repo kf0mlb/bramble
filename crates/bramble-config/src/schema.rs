@@ -347,6 +347,25 @@ pub struct WireGuardPeerConfig {
 }
 
 /// Zone-based firewall configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FlowtableOffloadMode {
+    #[default]
+    Off,
+    Software,
+    Hardware,
+}
+
+impl FlowtableOffloadMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Software => "software",
+            Self::Hardware => "hardware",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FirewallConfig {
@@ -362,6 +381,8 @@ pub struct FirewallConfig {
     pub syn_flood_protection: bool,
     /// Drop bogon/martian source IPs arriving on WAN zone interfaces.
     pub wan_bogon_protection: bool,
+    /// `nf_tables` flowtable fastpath offloading mode (`off`, `software`, `hardware`).
+    pub flowtable_offload: FlowtableOffloadMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -539,6 +560,19 @@ pub struct ServiceConfig {
     pub netwatch: NetwatchConfig,
     pub ddns: BTreeMap<String, DdnsConfig>,
     pub netflow: NetflowConfig,
+    pub qos: BTreeMap<String, QosInterfaceConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QosInterfaceConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_mbps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload_mbps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overhead: Option<u16>,
+    pub ack_filter: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

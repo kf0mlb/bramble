@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use bramble_config::schema::{
-    Config, DestNatRule, FirewallAction, FirewallRule, PolicyConfig, SourceNatRule,
+    Config, DestNatRule, FirewallAction, FirewallRule, FlowtableOffloadMode, PolicyConfig,
+    SourceNatRule,
 };
 
 /// Compiled `inet bramble` firewall + NAT plan ready for atomic `nf_tables` application.
@@ -24,6 +25,8 @@ pub struct FirewallPlan {
     pub syn_flood_protection: bool,
     /// Drop bogon/martian source IPs arriving on WAN zone interfaces.
     pub wan_bogon_protection: bool,
+    /// `nf_tables` flowtable fastpath offloading mode.
+    pub flowtable_offload: FlowtableOffloadMode,
     /// Configured EDL and GeoIP object names (so empty `obj_<name>_s`/`_d` chains exist at reconcile time).
     pub object_names: Vec<String>,
 }
@@ -119,6 +122,7 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         dnat_rules,
         syn_flood_protection: config.firewall.syn_flood_protection,
         wan_bogon_protection: config.firewall.wan_bogon_protection,
+        flowtable_offload: config.firewall.flowtable_offload,
         object_names,
     }
 }

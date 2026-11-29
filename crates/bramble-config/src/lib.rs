@@ -8,9 +8,10 @@ pub mod store;
 pub use path::{PathOption, complete_path, complete_path_options};
 pub use render::{render_commands, render_curly, render_diff, render_json};
 pub use schema::{
-    Config, ConfigError, DdnsConfig, DdnsProvider, EdlConfig, FirewallAction, GeoIpConfig,
-    NetflowConfig, NetflowVersion, NetwatchHostConfig, NetwatchMode, SyslogHostConfig,
-    SyslogLevel, SystemConfig, hash_password, verify_password,
+    Config, ConfigError, DdnsConfig, DdnsProvider, EdlConfig, FirewallAction,
+    FlowtableOffloadMode, GeoIpConfig, NetflowConfig, NetflowVersion, NetwatchHostConfig,
+    NetwatchMode, QosInterfaceConfig, SyslogHostConfig, SyslogLevel, SystemConfig,
+    hash_password, verify_password,
 };
 pub use store::{ConfigStore, Revision};
 
@@ -440,5 +441,33 @@ mod tests {
         assert!(cmds.contains("set system login banner pre-login"));
         assert!(cmds.contains("set system login banner motd"));
         assert!(cmds.contains("set system login banner post-login"));
+    }
+
+    #[test]
+    fn flowtable_offload_and_qos_cake_config_render() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("firewall flowtable-offload software"))
+            .unwrap();
+        store
+            .set(&tok("service qos interface eth0 download 300"))
+            .unwrap();
+        store
+            .set(&tok("service qos interface eth0 upload 50"))
+            .unwrap();
+        store
+            .set(&tok("service qos interface eth0 overhead 18"))
+            .unwrap();
+        store
+            .set(&tok("service qos interface eth0 ack-filter enable"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set firewall flowtable-offload software"));
+        assert!(cmds.contains("set service qos interface eth0 download 300"));
+        assert!(cmds.contains("set service qos interface eth0 upload 50"));
+        assert!(cmds.contains("set service qos interface eth0 overhead 18"));
+        assert!(cmds.contains("set service qos interface eth0 ack-filter enable"));
     }
 }
