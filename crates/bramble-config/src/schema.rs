@@ -145,6 +145,75 @@ impl Config {
             }
         }
 
+        // Validate interface MTUs and bond/bridge membership.
+        let check_mtu = |label: &str, mtu: Option<u32>| -> Result<(), ConfigError> {
+            if let Some(m) = mtu
+                && !(68..=9216).contains(&m)
+            {
+                return Err(ConfigError::Validation(format!(
+                    "{label} mtu `{m}` must be between 68 and 9216"
+                )));
+            }
+            Ok(())
+        };
+
+        for (ifname, eth) in &self.interfaces.ethernet {
+            check_mtu(&format!("ethernet `{ifname}`"), eth.mtu)?;
+            for (vid, vlan) in &eth.vif {
+                check_mtu(&format!("ethernet `{ifname}` vif {vid}"), vlan.mtu)?;
+            }
+        }
+
+        let mut enslaved_to: HashMap<&str, String> = HashMap::new();
+        for (bond_name, bond) in &self.interfaces.bonding {
+            check_mtu(&format!("bonding `{bond_name}`"), bond.mtu)?;
+            for (vid, vlan) in &bond.vif {
+                check_mtu(&format!("bonding `{bond_name}` vif {vid}"), vlan.mtu)?;
+            }
+            for member in &bond.member {
+                if member == bond_name {
+                    return Err(ConfigError::Validation(format!(
+                        "bonding `{bond_name}` cannot enslave itself"
+                    )));
+                }
+                if let Some(prev) = enslaved_to.insert(member.as_str(), format!("bonding `{bond_name}`")) {
+                    return Err(ConfigError::Validation(format!(
+                        "interface `{member}` cannot belong to both {prev} and bonding `{bond_name}`"
+                    )));
+                }
+                if let Some(eth) = self.interfaces.ethernet.get(member)
+                    && !eth.address.is_empty()
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "interface `{member}` is a member of bonding `{bond_name}` and cannot have its own IP address"
+                    )));
+                }
+            }
+        }
+
+        for (br_name, br) in &self.interfaces.bridge {
+            check_mtu(&format!("bridge `{br_name}`"), br.mtu)?;
+            for member in &br.member {
+                if member == br_name {
+                    return Err(ConfigError::Validation(format!(
+                        "bridge `{br_name}` cannot enslave itself"
+                    )));
+                }
+                if let Some(prev) = enslaved_to.insert(member.as_str(), format!("bridge `{br_name}`")) {
+                    return Err(ConfigError::Validation(format!(
+                        "interface `{member}` cannot belong to both {prev} and bridge `{br_name}`"
+                    )));
+                }
+                if let Some(eth) = self.interfaces.ethernet.get(member)
+                    && !eth.address.is_empty()
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "interface `{member}` is a member of bridge `{br_name}` and cannot have its own IP address"
+                    )));
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -297,6 +366,8 @@ impl SyslogLevel {
 #[serde(default)]
 pub struct InterfacesConfig {
     pub ethernet: BTreeMap<String, EthernetConfig>,
+    pub bonding: BTreeMap<String, BondingConfig>,
+    pub bridge: BTreeMap<String, BridgeConfig>,
     pub wireguard: BTreeMap<String, WireGuardConfig>,
 }
 
@@ -311,6 +382,10 @@ pub struct EthernetConfig {
     /// Optional runtime MAC address override (spoofing).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
     pub address: Vec<String>,
     pub vif: BTreeMap<u16, VlanConfig>,
 }
@@ -320,6 +395,164 @@ pub struct EthernetConfig {
 pub struct VlanConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+    pub address: Vec<String>,
+}
+
+/// Linux bonding mode (defaults to `802.3ad` LACP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BondingMode {
+    #[default]
+    #[serde(rename = "802.3ad")]
+    Ieee8023ad,
+    #[serde(rename = "active-backup")]
+    ActiveBackup,
+    #[serde(rename = "balance-rr")]
+    BalanceRr,
+    #[serde(rename = "balance-xor")]
+    BalanceXor,
+    #[serde(rename = "broadcast")]
+    Broadcast,
+    #[serde(rename = "balance-tlb")]
+    BalanceTlb,
+    #[serde(rename = "balance-alb")]
+    BalanceAlb,
+}
+
+impl BondingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ieee8023ad => "802.3ad",
+            Self::ActiveBackup => "active-backup",
+            Self::BalanceRr => "balance-rr",
+            Self::BalanceXor => "balance-xor",
+            Self::Broadcast => "broadcast",
+            Self::BalanceTlb => "balance-tlb",
+            Self::BalanceAlb => "balance-alb",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "802.3ad" | "lacp" => Some(Self::Ieee8023ad),
+            "active-backup" => Some(Self::ActiveBackup),
+            "balance-rr" | "round-robin" => Some(Self::BalanceRr),
+            "balance-xor" | "xor-hash" => Some(Self::BalanceXor),
+            "broadcast" => Some(Self::Broadcast),
+            "balance-tlb" | "transmit-load-balance" => Some(Self::BalanceTlb),
+            "balance-alb" | "adaptive-load-balance" => Some(Self::BalanceAlb),
+            _ => None,
+        }
+    }
+}
+
+/// Transmit hash policy for `802.3ad` and `balance-xor` bonding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BondHashPolicy {
+    #[serde(rename = "layer2")]
+    Layer2,
+    #[default]
+    #[serde(rename = "layer2+3")]
+    Layer2Plus3,
+    #[serde(rename = "layer3+4")]
+    Layer3Plus4,
+    #[serde(rename = "encap2+3")]
+    Encap2Plus3,
+    #[serde(rename = "encap3+4")]
+    Encap3Plus4,
+}
+
+impl BondHashPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Layer2 => "layer2",
+            Self::Layer2Plus3 => "layer2+3",
+            Self::Layer3Plus4 => "layer3+4",
+            Self::Encap2Plus3 => "encap2+3",
+            Self::Encap3Plus4 => "encap3+4",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "layer2" => Some(Self::Layer2),
+            "layer2+3" => Some(Self::Layer2Plus3),
+            "layer3+4" => Some(Self::Layer3Plus4),
+            "encap2+3" => Some(Self::Encap2Plus3),
+            "encap3+4" => Some(Self::Encap3Plus4),
+            _ => None,
+        }
+    }
+}
+
+/// LACPDU transmission rate for `802.3ad` bonding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LacpRate {
+    #[default]
+    Slow,
+    Fast,
+}
+
+impl LacpRate {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Slow => "slow",
+            Self::Fast => "fast",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "slow" => Some(Self::Slow),
+            "fast" => Some(Self::Fast),
+            _ => None,
+        }
+    }
+}
+
+/// Link aggregation (`interfaces bonding <bondX>`) configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BondingConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub mode: BondingMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hash_policy: Option<BondHashPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lacp_rate: Option<LacpRate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub miimon: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+    pub member: Vec<String>,
+    pub address: Vec<String>,
+    pub vif: BTreeMap<u16, VlanConfig>,
+}
+
+/// Layer-2 Ethernet bridge (`interfaces bridge <brX>`) configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BridgeConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stp: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+    pub member: Vec<String>,
     pub address: Vec<String>,
 }
 

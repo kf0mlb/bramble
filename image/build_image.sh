@@ -69,7 +69,7 @@ if [[ -d "/lib/modules/$KVER/kernel" ]]; then
     REQ_MODS=(
         virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4 vfat fat nls_cp437 nls_iso8859-1 nls_ascii
         hid hid_generic usbhid
-        realtek r8169 e1000 virtio_net 8021q
+        realtek r8169 e1000 virtio_net 8021q bonding bridge
         crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_chain_nat nft_masq
         nf_flow_table nf_flow_table_inet nft_flow_offload
         sch_cake sch_ingress ifb act_mirred cls_matchall

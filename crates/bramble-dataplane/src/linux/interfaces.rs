@@ -1,12 +1,14 @@
 //! `rtnetlink`-based interface naming (`hw-id` / `mac`), addressing, VLANs, and static routes.
 
+use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use bramble_config::schema::{BondHashPolicy, BondingMode, LacpRate, VlanConfig};
 use bramble_config::Config;
 use futures::TryStreamExt;
 use ipnetwork::IpNetwork;
 use netlink_packet_route::address::AddressAttribute;
-use netlink_packet_route::link::{LinkAttribute, LinkFlag, LinkMessage};
+use netlink_packet_route::link::{InfoKind, LinkAttribute, LinkFlag, LinkInfo, LinkMessage};
 use netlink_packet_route::route::{RouteAddress, RouteAttribute};
 use rtnetlink::{Handle, new_connection};
 
@@ -61,6 +63,51 @@ fn link_current_mac(msg: &LinkMessage) -> Option<String> {
     })
 }
 
+fn link_controller(msg: &LinkMessage) -> Option<u32> {
+    msg.attributes.iter().find_map(|attr| match attr {
+        LinkAttribute::Controller(idx) if *idx != 0 => Some(*idx),
+        _ => None,
+    })
+}
+
+fn link_mtu(msg: &LinkMessage) -> Option<u32> {
+    msg.attributes.iter().find_map(|attr| match attr {
+        LinkAttribute::Mtu(mtu) => Some(*mtu),
+        _ => None,
+    })
+}
+
+fn is_virtual_link(msg: &LinkMessage, name: &str) -> bool {
+    if name == "lo"
+        || name.contains('.')
+        || name.starts_with("wg")
+        || name.starts_with("bond")
+        || name.starts_with("br")
+    {
+        return true;
+    }
+    msg.attributes.iter().any(|attr| {
+        if let LinkAttribute::LinkInfo(infos) = attr {
+            infos.iter().any(|info| {
+                matches!(
+                    info,
+                    LinkInfo::Kind(
+                        InfoKind::Bond
+                            | InfoKind::Bridge
+                            | InfoKind::Vlan
+                            | InfoKind::Wireguard
+                            | InfoKind::Tun
+                            | InfoKind::Veth
+                            | InfoKind::Dummy
+                    )
+                )
+            })
+        } else {
+            false
+        }
+    })
+}
+
 async fn connect() -> Result<Handle, DataplaneError> {
     let (connection, handle, _) =
         new_connection().map_err(|e| DataplaneError::Netlink(e.to_string()))?;
@@ -103,10 +150,13 @@ pub async fn discover_hardware_macs_async(config: &mut Config) -> Result<bool, D
         let Some(name) = link_name(link) else {
             continue;
         };
-        if name == "lo" || name.contains('.') || name.starts_with("wg") {
+        if is_virtual_link(link, &name) {
             continue;
         }
-        if config.interfaces.ethernet.contains_key(&name) {
+        if config.interfaces.ethernet.contains_key(&name)
+            || config.interfaces.bonding.contains_key(&name)
+            || config.interfaces.bridge.contains_key(&name)
+        {
             continue;
         }
         if let Some(mac) = link_perm_mac(link) {
@@ -124,8 +174,162 @@ pub async fn discover_hardware_macs_async(config: &mut Config) -> Result<bool, D
     Ok(changed)
 }
 
-/// Reconcile ethernet links (`hw-id` rename, `mac` spoof, up), addresses, VLANs,
-/// and static routes against the Linux kernel via `rtnetlink`.
+fn bond_mode_num(mode: BondingMode) -> u8 {
+    match mode {
+        BondingMode::BalanceRr => 0,
+        BondingMode::ActiveBackup => 1,
+        BondingMode::BalanceXor => 2,
+        BondingMode::Broadcast => 3,
+        BondingMode::Ieee8023ad => 4,
+        BondingMode::BalanceTlb => 5,
+        BondingMode::BalanceAlb => 6,
+    }
+}
+
+fn bond_hash_num(hp: BondHashPolicy) -> u8 {
+    match hp {
+        BondHashPolicy::Layer2 => 0,
+        BondHashPolicy::Layer3Plus4 => 1,
+        BondHashPolicy::Layer2Plus3 => 2,
+        BondHashPolicy::Encap2Plus3 => 3,
+        BondHashPolicy::Encap3Plus4 => 4,
+    }
+}
+
+fn write_sysfs_if_diff(path: &str, desired: &str) {
+    if let Ok(cur) = std::fs::read_to_string(path)
+        && cur.trim() == desired
+    {
+        return;
+    }
+    let _ = std::fs::write(path, format!("{desired}\n"));
+}
+
+async fn apply_mac_and_mtu(
+    handle: &Handle,
+    idx: u32,
+    ifname: &str,
+    link: &LinkMessage,
+    mac: Option<&String>,
+    mtu: Option<u32>,
+) -> Result<(), DataplaneError> {
+    if let Some(spoof_mac) = mac
+        && link_current_mac(link).as_deref() != Some(spoof_mac.as_str())
+    {
+        let mac_bytes = parse_mac(spoof_mac)?;
+        handle
+            .link()
+            .set(idx)
+            .down()
+            .execute()
+            .await
+            .map_err(|e| DataplaneError::Netlink(format!("down for mac {ifname}: {e}")))?;
+        handle
+            .link()
+            .set(idx)
+            .address(mac_bytes)
+            .execute()
+            .await
+            .map_err(|e| DataplaneError::Netlink(format!("set mac {ifname}: {e}")))?;
+    }
+    if let Some(m) = mtu
+        && link_mtu(link) != Some(m)
+    {
+        handle
+            .link()
+            .set(idx)
+            .mtu(m)
+            .execute()
+            .await
+            .map_err(|e| DataplaneError::Netlink(format!("set mtu {m} on {ifname}: {e}")))?;
+    }
+    Ok(())
+}
+
+async fn reconcile_vifs(
+    handle: &Handle,
+    parent_name: &str,
+    parent_idx: u32,
+    vifs: &BTreeMap<u16, VlanConfig>,
+) -> Result<(), DataplaneError> {
+    // Remove stale VLAN sub-interfaces on this parent that are no longer configured.
+    let prefix = format!("{parent_name}.");
+    let existing_links = get_all_links(handle).await?;
+    for link in &existing_links {
+        if let Some(name) = link_name(link)
+            && let Some(suffix) = name.strip_prefix(&prefix)
+            && let Ok(vid) = suffix.parse::<u16>()
+            && !vifs.contains_key(&vid)
+        {
+            let _ = handle.link().del(link.header.index).execute().await;
+        }
+    }
+
+    for (vid, vlan) in vifs {
+        let vlan_name = format!("{parent_name}.{vid}");
+        let latest_links = get_all_links(handle).await?;
+        let existing_link = latest_links
+            .iter()
+            .find(|l| link_name(l).as_deref() == Some(vlan_name.as_str()));
+
+        let vlan_idx = match existing_link {
+            Some(existing) => existing.header.index,
+            None => {
+                handle
+                    .link()
+                    .add()
+                    .vlan(vlan_name.clone(), parent_idx, *vid)
+                    .execute()
+                    .await
+                    .map_err(|e| {
+                        DataplaneError::Netlink(format!("create vlan {vlan_name}: {e}"))
+                    })?;
+                let after = get_all_links(handle).await?;
+                after
+                    .iter()
+                    .find(|l| link_name(l).as_deref() == Some(vlan_name.as_str()))
+                    .ok_or_else(|| {
+                        DataplaneError::Netlink(format!("vlan {vlan_name} missing after add"))
+                    })?
+                    .header
+                    .index
+            }
+        };
+
+        if let Some(m) = vlan.mtu {
+            handle
+                .link()
+                .set(vlan_idx)
+                .mtu(m)
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("set mtu {m} on {vlan_name}: {e}")))?;
+        }
+
+        if vlan.disable {
+            handle
+                .link()
+                .set(vlan_idx)
+                .down()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("down {vlan_name}: {e}")))?;
+        } else {
+            handle
+                .link()
+                .set(vlan_idx)
+                .up()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("up {vlan_name}: {e}")))?;
+            sync_addresses(handle, vlan_idx, &vlan.address).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Reconcile ethernet, bonding, bridge, VLAN (`vif`) links, addresses, and static
+/// routes against the Linux kernel via `rtnetlink`.
 pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<(), DataplaneError> {
     let handle = connect().await?;
 
@@ -133,10 +337,17 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
     let _ = std::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n");
     let _ = std::fs::write("/proc/sys/net/ipv6/conf/all/forwarding", b"1\n");
 
+    let bond_members: HashSet<&str> = config
+        .interfaces
+        .bonding
+        .values()
+        .flat_map(|b| b.member.iter().map(String::as_str))
+        .collect();
+
+    // 1. Reconcile physical ethernet interfaces and their VLAN sub-interfaces.
     for (target_name, eth) in &config.interfaces.ethernet {
         let links = get_all_links(&handle).await?;
 
-        // 1. Locate link by `hw-id` first, falling back to `target_name`.
         let matched = if let Some(hw_id) = &eth.hw_id {
             links
                 .iter()
@@ -161,7 +372,6 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
         let idx = link.header.index;
         let current_name = link_name(link).unwrap_or_default();
 
-        // 2. Rename if needed (must bring link down before renaming on Linux).
         if current_name != *target_name {
             handle
                 .link()
@@ -181,82 +391,276 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
                 })?;
         }
 
-        // 3. Apply MAC spoofing if configured.
-        if let Some(spoof_mac) = &eth.mac
-            && link_current_mac(link).as_deref() != Some(spoof_mac.as_str())
-        {
-            let mac_bytes = parse_mac(spoof_mac)?;
+        apply_mac_and_mtu(
+            &handle,
+            idx,
+            target_name,
+            link,
+            eth.mac.as_ref(),
+            eth.mtu,
+        )
+        .await?;
+
+        if eth.disable {
             handle
                 .link()
                 .set(idx)
                 .down()
                 .execute()
                 .await
-                .map_err(|e| DataplaneError::Netlink(format!("down for mac {target_name}: {e}")))?;
+                .map_err(|e| DataplaneError::Netlink(format!("down {target_name}: {e}")))?;
+        } else if !bond_members.contains(target_name.as_str()) {
             handle
                 .link()
                 .set(idx)
-                .address(mac_bytes)
-                .execute()
-                .await
-                .map_err(|e| DataplaneError::Netlink(format!("set mac {target_name}: {e}")))?;
-        }
-
-        // 4. Bring link up.
-        handle
-            .link()
-            .set(idx)
-            .up()
-            .execute()
-            .await
-            .map_err(|e| DataplaneError::Netlink(format!("up {target_name}: {e}")))?;
-
-        // 5. Reconcile IP addresses (skipping `dhcp`, handled by bramble-services).
-        sync_addresses(&handle, idx, &eth.address).await?;
-
-        // 6. Reconcile 802.1Q VLAN sub-interfaces (`vif`).
-        for (vid, vlan) in &eth.vif {
-            let vlan_name = format!("{target_name}.{vid}");
-            let latest_links = get_all_links(&handle).await?;
-            let vlan_idx = match latest_links
-                .iter()
-                .find(|l| link_name(l).as_deref() == Some(vlan_name.as_str()))
-            {
-                Some(existing) => existing.header.index,
-                None => {
-                    handle
-                        .link()
-                        .add()
-                        .vlan(vlan_name.clone(), idx, *vid)
-                        .execute()
-                        .await
-                        .map_err(|e| {
-                            DataplaneError::Netlink(format!("create vlan {vlan_name}: {e}"))
-                        })?;
-                    let after = get_all_links(&handle).await?;
-                    after
-                        .iter()
-                        .find(|l| link_name(l).as_deref() == Some(vlan_name.as_str()))
-                        .ok_or_else(|| {
-                            DataplaneError::Netlink(format!("vlan {vlan_name} missing after add"))
-                        })?
-                        .header
-                        .index
-                }
-            };
-
-            handle
-                .link()
-                .set(vlan_idx)
                 .up()
                 .execute()
                 .await
-                .map_err(|e| DataplaneError::Netlink(format!("up {vlan_name}: {e}")))?;
-            sync_addresses(&handle, vlan_idx, &vlan.address).await?;
+                .map_err(|e| DataplaneError::Netlink(format!("up {target_name}: {e}")))?;
+            sync_addresses(&handle, idx, &eth.address).await?;
+        }
+
+        reconcile_vifs(&handle, target_name, idx, &eth.vif).await?;
+    }
+
+    // 2. Reconcile bonding (LACP / 802.3ad & link aggregation) interfaces.
+    for (bond_name, bond) in &config.interfaces.bonding {
+        let links = get_all_links(&handle).await?;
+        let miimon = bond.miimon.unwrap_or(100);
+        let hash_policy = bond.hash_policy.unwrap_or(BondHashPolicy::Layer2Plus3);
+
+        let bond_idx = match links
+            .iter()
+            .find(|l| link_name(l).as_deref() == Some(bond_name.as_str()))
+        {
+            Some(existing) => existing.header.index,
+            None => {
+                handle
+                    .link()
+                    .add()
+                    .bond(bond_name.clone())
+                    .mode(bond_mode_num(bond.mode))
+                    .miimon(miimon)
+                    .xmit_hash_policy(bond_hash_num(hash_policy))
+                    .execute()
+                    .await
+                    .map_err(|e| {
+                        DataplaneError::Netlink(format!("create bond {bond_name}: {e}"))
+                    })?;
+                let after = get_all_links(&handle).await?;
+                after
+                    .iter()
+                    .find(|l| link_name(l).as_deref() == Some(bond_name.as_str()))
+                    .ok_or_else(|| {
+                        DataplaneError::Netlink(format!("bond {bond_name} missing after add"))
+                    })?
+                    .header
+                    .index
+            }
+        };
+
+        // Sync bonding sysfs parameters (e.g. lacp_rate, xmit_hash_policy, miimon).
+        let sys_bond = format!("/sys/class/net/{bond_name}/bonding");
+        write_sysfs_if_diff(&format!("{sys_bond}/miimon"), &miimon.to_string());
+        write_sysfs_if_diff(&format!("{sys_bond}/xmit_hash_policy"), hash_policy.as_str());
+        if let Some(rate) = bond.lacp_rate {
+            let rate_str = match rate {
+                LacpRate::Slow => "slow",
+                LacpRate::Fast => "fast",
+            };
+            write_sysfs_if_diff(&format!("{sys_bond}/lacp_rate"), rate_str);
+        }
+
+        // Detach any current slaves no longer in `bond.member`.
+        let links = get_all_links(&handle).await?;
+        let desired_members: HashSet<&str> = bond.member.iter().map(String::as_str).collect();
+        for link in &links {
+            if link_controller(link) == Some(bond_idx)
+                && let Some(slave_name) = link_name(link)
+                && !desired_members.contains(slave_name.as_str())
+            {
+                let _ = handle
+                    .link()
+                    .set(link.header.index)
+                    .nocontroller()
+                    .execute()
+                    .await;
+            }
+        }
+
+        // Enslave configured members (must be down before enslaving on Linux).
+        for member_name in &bond.member {
+            let Some(member_link) = links
+                .iter()
+                .find(|l| link_name(l).as_deref() == Some(member_name.as_str()))
+            else {
+                return Err(DataplaneError::Netlink(format!(
+                    "bonding `{bond_name}` member `{member_name}` not found in kernel"
+                )));
+            };
+            let m_idx = member_link.header.index;
+            if link_controller(member_link) != Some(bond_idx) {
+                handle
+                    .link()
+                    .set(m_idx)
+                    .down()
+                    .execute()
+                    .await
+                    .map_err(|e| {
+                        DataplaneError::Netlink(format!("down slave {member_name}: {e}"))
+                    })?;
+                handle
+                    .link()
+                    .set(m_idx)
+                    .controller(bond_idx)
+                    .execute()
+                    .await
+                    .map_err(|e| {
+                        DataplaneError::Netlink(format!(
+                            "enslave {member_name} -> {bond_name}: {e}"
+                        ))
+                    })?;
+            }
+        }
+
+        let links = get_all_links(&handle).await?;
+        if let Some(bond_link) = links.iter().find(|l| l.header.index == bond_idx) {
+            apply_mac_and_mtu(
+                &handle,
+                bond_idx,
+                bond_name,
+                bond_link,
+                bond.mac.as_ref(),
+                bond.mtu,
+            )
+            .await?;
+        }
+
+        if bond.disable {
+            handle
+                .link()
+                .set(bond_idx)
+                .down()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("down {bond_name}: {e}")))?;
+        } else {
+            handle
+                .link()
+                .set(bond_idx)
+                .up()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("up {bond_name}: {e}")))?;
+            sync_addresses(&handle, bond_idx, &bond.address).await?;
+        }
+
+        reconcile_vifs(&handle, bond_name, bond_idx, &bond.vif).await?;
+    }
+
+    // 3. Reconcile Layer-2 bridge interfaces.
+    for (br_name, br) in &config.interfaces.bridge {
+        let links = get_all_links(&handle).await?;
+        let br_idx = match links
+            .iter()
+            .find(|l| link_name(l).as_deref() == Some(br_name.as_str()))
+        {
+            Some(existing) => existing.header.index,
+            None => {
+                handle
+                    .link()
+                    .add()
+                    .bridge(br_name.clone())
+                    .execute()
+                    .await
+                    .map_err(|e| {
+                        DataplaneError::Netlink(format!("create bridge {br_name}: {e}"))
+                    })?;
+                let after = get_all_links(&handle).await?;
+                after
+                    .iter()
+                    .find(|l| link_name(l).as_deref() == Some(br_name.as_str()))
+                    .ok_or_else(|| {
+                        DataplaneError::Netlink(format!("bridge {br_name} missing after add"))
+                    })?
+                    .header
+                    .index
+            }
+        };
+
+        write_sysfs_if_diff(
+            &format!("/sys/class/net/{br_name}/bridge/stp_state"),
+            if br.stp { "1" } else { "0" },
+        );
+
+        let links = get_all_links(&handle).await?;
+        let desired_members: HashSet<&str> = br.member.iter().map(String::as_str).collect();
+        for link in &links {
+            if link_controller(link) == Some(br_idx)
+                && let Some(port_name) = link_name(link)
+                && !desired_members.contains(port_name.as_str())
+            {
+                let _ = handle
+                    .link()
+                    .set(link.header.index)
+                    .nocontroller()
+                    .execute()
+                    .await;
+            }
+        }
+
+        for member_name in &br.member {
+            let Some(member_link) = links
+                .iter()
+                .find(|l| link_name(l).as_deref() == Some(member_name.as_str()))
+            else {
+                return Err(DataplaneError::Netlink(format!(
+                    "bridge `{br_name}` member `{member_name}` not found in kernel"
+                )));
+            };
+            let m_idx = member_link.header.index;
+            if link_controller(member_link) != Some(br_idx) {
+                handle
+                    .link()
+                    .set(m_idx)
+                    .controller(br_idx)
+                    .execute()
+                    .await
+                    .map_err(|e| {
+                        DataplaneError::Netlink(format!(
+                            "attach {member_name} -> {br_name}: {e}"
+                        ))
+                    })?;
+            }
+            let _ = handle.link().set(m_idx).up().execute().await;
+        }
+
+        let links = get_all_links(&handle).await?;
+        if let Some(br_link) = links.iter().find(|l| l.header.index == br_idx) {
+            apply_mac_and_mtu(&handle, br_idx, br_name, br_link, br.mac.as_ref(), br.mtu).await?;
+        }
+
+        if br.disable {
+            handle
+                .link()
+                .set(br_idx)
+                .down()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("down {br_name}: {e}")))?;
+        } else {
+            handle
+                .link()
+                .set(br_idx)
+                .up()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("up {br_name}: {e}")))?;
+            sync_addresses(&handle, br_idx, &br.address).await?;
         }
     }
 
-    // 7. Reconcile static routes.
+    // 4. Reconcile static routes.
     for (prefix_str, route_cfg) in &config.routing.r#static {
         let Some(nh_str) = &route_cfg.next_hop else {
             continue;

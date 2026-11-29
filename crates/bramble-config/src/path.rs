@@ -1,10 +1,13 @@
 //! Path-based `set` / `delete` engine and tab-completion / contextual help tree.
 
+use std::collections::BTreeMap;
+
 use crate::schema::{
-    Config, ConfigError, DestNatRule, DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig,
-    FirewallAction, FirewallRule, PolicyConfig, SourceNatRule, StaticRouteConfig, VlanConfig,
-    WireGuardConfig, WireGuardPeerConfig, ZoneConfig, hash_password, validate_cidr,
-    validate_interface_address, validate_ip, normalize_mac,
+    BondHashPolicy, BondingConfig, BondingMode, BridgeConfig, Config, ConfigError, DestNatRule,
+    DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig, FirewallAction, FirewallRule, LacpRate,
+    PolicyConfig, SourceNatRule, StaticRouteConfig, VlanConfig, WireGuardConfig,
+    WireGuardPeerConfig, ZoneConfig, hash_password, normalize_mac, validate_cidr,
+    validate_interface_address, validate_ip,
 };
 
 /// A single completion or contextual-help entry at a configuration path level.
@@ -285,6 +288,85 @@ fn delete_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError
     Ok(())
 }
 
+fn parse_mtu(val: &str) -> Result<u32, ConfigError> {
+    let mtu: u32 = val.parse().map_err(|_| ConfigError::InvalidValue {
+        field: "mtu".into(),
+        value: val.into(),
+        reason: "expected integer MTU (68-9216)".into(),
+    })?;
+    if !(68..=9216).contains(&mtu) {
+        return Err(ConfigError::InvalidValue {
+            field: "mtu".into(),
+            value: val.into(),
+            reason: "MTU must be between 68 and 9216".into(),
+        });
+    }
+    Ok(mtu)
+}
+
+fn parse_bool_flag(path: &[String], idx: usize, field: &str) -> Result<bool, ConfigError> {
+    match path.get(idx).map(String::as_str) {
+        None | Some("true") | Some("enable") => Ok(true),
+        Some("false") | Some("disable") => Ok(false),
+        Some(other) => Err(ConfigError::InvalidValue {
+            field: field.into(),
+            value: other.into(),
+            reason: "expected true or false".into(),
+        }),
+    }
+}
+
+fn set_vif(vif_map: &mut BTreeMap<u16, VlanConfig>, path: &[String]) -> Result<(), ConfigError> {
+    let vid_str = need(path, 0, "vlan id")?;
+    let vid: u16 = vid_str.parse().map_err(|_| ConfigError::InvalidValue {
+        field: "vif".into(),
+        value: vid_str.into(),
+        reason: "expected VLAN ID (1-4094)".into(),
+    })?;
+    if vid == 0 || vid > 4094 {
+        return Err(ConfigError::InvalidValue {
+            field: "vif".into(),
+            value: vid_str.into(),
+            reason: "VLAN ID must be between 1 and 4094".into(),
+        });
+    }
+    let vlan = vif_map.entry(vid).or_insert_with(VlanConfig::default);
+    match need(path, 1, "vif property")? {
+        "description" => vlan.description = Some(need(path, 2, "description")?.to_owned()),
+        "mtu" => vlan.mtu = Some(parse_mtu(need(path, 2, "mtu")?)?),
+        "disable" => vlan.disable = parse_bool_flag(path, 2, "vif disable")?,
+        "address" => {
+            let addr = need(path, 2, "vlan address")?;
+            validate_interface_address("vif address", addr)?;
+            push_unique(&mut vlan.address, addr);
+        }
+        other => return Err(ConfigError::InvalidPath(format!("vif {other}"))),
+    }
+    Ok(())
+}
+
+fn delete_vif(vif_map: &mut BTreeMap<u16, VlanConfig>, path: &[String]) -> Result<(), ConfigError> {
+    let vid: u16 = parse_port_u16("vif", need(path, 0, "vlan id")?)?;
+    if path.len() == 1 {
+        vif_map.remove(&vid);
+    } else if let Some(vlan) = vif_map.get_mut(&vid) {
+        match path[1].as_str() {
+            "description" => vlan.description = None,
+            "mtu" => vlan.mtu = None,
+            "disable" => vlan.disable = false,
+            "address" => {
+                if let Some(addr) = path.get(2) {
+                    remove_item(&mut vlan.address, addr);
+                } else {
+                    vlan.address.clear();
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("vif {other}"))),
+        }
+    }
+    Ok(())
+}
+
 fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
     match need(path, 0, "interface type")? {
         "ethernet" => {
@@ -304,39 +386,117 @@ fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     let mac = need(path, 3, "mac address")?;
                     eth.mac = Some(normalize_mac("ethernet mac", mac)?);
                 }
+                "mtu" => eth.mtu = Some(parse_mtu(need(path, 3, "mtu")?)?),
+                "disable" => eth.disable = parse_bool_flag(path, 3, "ethernet disable")?,
                 "address" => {
                     let addr = need(path, 3, "address")?;
                     validate_interface_address("ethernet address", addr)?;
                     push_unique(&mut eth.address, addr);
                 }
-                "vif" => {
-                    let vid_str = need(path, 3, "vlan id")?;
-                    let vid: u16 = vid_str.parse().map_err(|_| ConfigError::InvalidValue {
-                        field: "vif".into(),
-                        value: vid_str.into(),
-                        reason: "expected VLAN ID (1-4094)".into(),
-                    })?;
-                    if vid == 0 || vid > 4094 {
-                        return Err(ConfigError::InvalidValue {
-                            field: "vif".into(),
-                            value: vid_str.into(),
-                            reason: "VLAN ID must be between 1 and 4094".into(),
-                        });
-                    }
-                    let vlan = eth.vif.entry(vid).or_insert_with(VlanConfig::default);
-                    match need(path, 4, "vif property")? {
-                        "description" => {
-                            vlan.description = Some(need(path, 5, "description")?.to_owned())
-                        }
-                        "address" => {
-                            let addr = need(path, 5, "vlan address")?;
-                            validate_interface_address("vif address", addr)?;
-                            push_unique(&mut vlan.address, addr);
-                        }
-                        other => return Err(ConfigError::InvalidPath(format!("vif {other}"))),
-                    }
-                }
+                "vif" => set_vif(&mut eth.vif, &path[3..])?,
                 other => return Err(ConfigError::InvalidPath(format!("ethernet {other}"))),
+            }
+        }
+        "bonding" => {
+            let ifname = need(path, 1, "bonding interface name")?.to_owned();
+            let bond = config
+                .interfaces
+                .bonding
+                .entry(ifname)
+                .or_insert_with(BondingConfig::default);
+            match need(path, 2, "bonding property")? {
+                "description" => bond.description = Some(need(path, 3, "description")?.to_owned()),
+                "mode" => {
+                    let val = need(path, 3, "bonding mode")?;
+                    bond.mode = BondingMode::parse_str(val).ok_or_else(|| ConfigError::InvalidValue {
+                        field: "bonding mode".into(),
+                        value: val.into(),
+                        reason: "expected 802.3ad, active-backup, balance-rr, balance-xor, broadcast, balance-tlb, or balance-alb".into(),
+                    })?;
+                }
+                "hash-policy" => {
+                    let val = need(path, 3, "bonding hash-policy")?;
+                    bond.hash_policy = Some(BondHashPolicy::parse_str(val).ok_or_else(|| {
+                        ConfigError::InvalidValue {
+                            field: "bonding hash-policy".into(),
+                            value: val.into(),
+                            reason: "expected layer2, layer2+3, layer3+4, encap2+3, or encap3+4"
+                                .into(),
+                        }
+                    })?);
+                }
+                "lacp-rate" => {
+                    let val = need(path, 3, "lacp-rate")?;
+                    bond.lacp_rate = Some(LacpRate::parse_str(val).ok_or_else(|| {
+                        ConfigError::InvalidValue {
+                            field: "bonding lacp-rate".into(),
+                            value: val.into(),
+                            reason: "expected slow or fast".into(),
+                        }
+                    })?);
+                }
+                "miimon" => {
+                    let val = need(path, 3, "miimon interval ms")?;
+                    let ms: u32 = val.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "bonding miimon".into(),
+                        value: val.into(),
+                        reason: "expected non-negative integer milliseconds".into(),
+                    })?;
+                    bond.miimon = Some(ms);
+                }
+                "mac" => {
+                    let mac = need(path, 3, "mac address")?;
+                    bond.mac = Some(normalize_mac("bonding mac", mac)?);
+                }
+                "mtu" => bond.mtu = Some(parse_mtu(need(path, 3, "mtu")?)?),
+                "disable" => bond.disable = parse_bool_flag(path, 3, "bonding disable")?,
+                "member" => {
+                    let member = if path.get(3).map(String::as_str) == Some("interface") {
+                        need(path, 4, "member interface name")?
+                    } else {
+                        need(path, 3, "member interface name")?
+                    };
+                    push_unique(&mut bond.member, member);
+                }
+                "address" => {
+                    let addr = need(path, 3, "address")?;
+                    validate_interface_address("bonding address", addr)?;
+                    push_unique(&mut bond.address, addr);
+                }
+                "vif" => set_vif(&mut bond.vif, &path[3..])?,
+                other => return Err(ConfigError::InvalidPath(format!("bonding {other}"))),
+            }
+        }
+        "bridge" => {
+            let ifname = need(path, 1, "bridge interface name")?.to_owned();
+            let br = config
+                .interfaces
+                .bridge
+                .entry(ifname)
+                .or_insert_with(BridgeConfig::default);
+            match need(path, 2, "bridge property")? {
+                "description" => br.description = Some(need(path, 3, "description")?.to_owned()),
+                "stp" => br.stp = parse_bool_flag(path, 3, "bridge stp")?,
+                "mac" => {
+                    let mac = need(path, 3, "mac address")?;
+                    br.mac = Some(normalize_mac("bridge mac", mac)?);
+                }
+                "mtu" => br.mtu = Some(parse_mtu(need(path, 3, "mtu")?)?),
+                "disable" => br.disable = parse_bool_flag(path, 3, "bridge disable")?,
+                "member" => {
+                    let member = if path.get(3).map(String::as_str) == Some("interface") {
+                        need(path, 4, "member interface name")?
+                    } else {
+                        need(path, 3, "member interface name")?
+                    };
+                    push_unique(&mut br.member, member);
+                }
+                "address" => {
+                    let addr = need(path, 3, "address")?;
+                    validate_interface_address("bridge address", addr)?;
+                    push_unique(&mut br.address, addr);
+                }
+                other => return Err(ConfigError::InvalidPath(format!("bridge {other}"))),
             }
         }
         "wireguard" => {
@@ -402,6 +562,8 @@ fn delete_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigE
                 "description" => eth.description = None,
                 "hw-id" => eth.hw_id = None,
                 "mac" => eth.mac = None,
+                "mtu" => eth.mtu = None,
+                "disable" => eth.disable = false,
                 "address" => {
                     if let Some(addr) = path.get(3) {
                         remove_item(&mut eth.address, addr);
@@ -409,25 +571,86 @@ fn delete_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigE
                         eth.address.clear();
                     }
                 }
-                "vif" => {
-                    let vid: u16 = parse_port_u16("vif", need(path, 3, "vlan id")?)?;
-                    if path.len() == 4 {
-                        eth.vif.remove(&vid);
-                    } else if let Some(vlan) = eth.vif.get_mut(&vid) {
-                        match path[4].as_str() {
-                            "description" => vlan.description = None,
-                            "address" => {
-                                if let Some(addr) = path.get(5) {
-                                    remove_item(&mut vlan.address, addr);
-                                } else {
-                                    vlan.address.clear();
-                                }
-                            }
-                            other => return Err(ConfigError::InvalidPath(format!("vif {other}"))),
-                        }
+                "vif" => delete_vif(&mut eth.vif, &path[3..])?,
+                other => return Err(ConfigError::InvalidPath(format!("ethernet {other}"))),
+            }
+        }
+        "bonding" => {
+            let ifname = need(path, 1, "bonding interface name")?;
+            if path.len() == 2 {
+                config.interfaces.bonding.remove(ifname);
+                return Ok(());
+            }
+            let Some(bond) = config.interfaces.bonding.get_mut(ifname) else {
+                return Ok(());
+            };
+            match path[2].as_str() {
+                "description" => bond.description = None,
+                "mode" => bond.mode = BondingMode::default(),
+                "hash-policy" => bond.hash_policy = None,
+                "lacp-rate" => bond.lacp_rate = None,
+                "miimon" => bond.miimon = None,
+                "mac" => bond.mac = None,
+                "mtu" => bond.mtu = None,
+                "disable" => bond.disable = false,
+                "member" => {
+                    let member_arg = if path.get(3).map(String::as_str) == Some("interface") {
+                        path.get(4)
+                    } else {
+                        path.get(3)
+                    };
+                    if let Some(m) = member_arg {
+                        remove_item(&mut bond.member, m);
+                    } else {
+                        bond.member.clear();
                     }
                 }
-                other => return Err(ConfigError::InvalidPath(format!("ethernet {other}"))),
+                "address" => {
+                    if let Some(addr) = path.get(3) {
+                        remove_item(&mut bond.address, addr);
+                    } else {
+                        bond.address.clear();
+                    }
+                }
+                "vif" => delete_vif(&mut bond.vif, &path[3..])?,
+                other => return Err(ConfigError::InvalidPath(format!("bonding {other}"))),
+            }
+        }
+        "bridge" => {
+            let ifname = need(path, 1, "bridge interface name")?;
+            if path.len() == 2 {
+                config.interfaces.bridge.remove(ifname);
+                return Ok(());
+            }
+            let Some(br) = config.interfaces.bridge.get_mut(ifname) else {
+                return Ok(());
+            };
+            match path[2].as_str() {
+                "description" => br.description = None,
+                "stp" => br.stp = false,
+                "mac" => br.mac = None,
+                "mtu" => br.mtu = None,
+                "disable" => br.disable = false,
+                "member" => {
+                    let member_arg = if path.get(3).map(String::as_str) == Some("interface") {
+                        path.get(4)
+                    } else {
+                        path.get(3)
+                    };
+                    if let Some(m) = member_arg {
+                        remove_item(&mut br.member, m);
+                    } else {
+                        br.member.clear();
+                    }
+                }
+                "address" => {
+                    if let Some(addr) = path.get(3) {
+                        remove_item(&mut br.address, addr);
+                    } else {
+                        br.address.clear();
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("bridge {other}"))),
             }
         }
         "wireguard" => {
@@ -1746,6 +1969,8 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ],
         ["interfaces"] => vec![
             PathOption::new("ethernet", "Physical ethernet interface"),
+            PathOption::new("bonding", "Link aggregation / LACP bond interface"),
+            PathOption::new("bridge", "Layer-2 ethernet bridge interface"),
             PathOption::new("wireguard", "WireGuard VPN tunnel interface"),
         ],
         ["interfaces", "ethernet"] => config
@@ -1758,6 +1983,8 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("description", "Human-readable interface description"),
             PathOption::new("hw-id", "Factory permanent MAC used to pin interface name"),
             PathOption::new("mac", "Override/spoof runtime MAC address"),
+            PathOption::new("mtu", "Maximum transmission unit (68-9216)"),
+            PathOption::new("disable", "Administratively disable interface"),
             PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
             PathOption::new("vif", "802.1Q VLAN sub-interface (1-4094)"),
         ],
@@ -1768,6 +1995,9 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             "<mac>",
             "48-bit MAC (aa:bb:cc:dd:ee:ff, aa-bb-cc-dd-ee-ff, or aabbccddeeff)",
         )],
+        ["interfaces", "ethernet", _, "mtu"] => {
+            vec![PathOption::new("<mtu>", "MTU in bytes (68-9216)")]
+        }
         ["interfaces", "ethernet", _, "description"] => {
             vec![PathOption::new("<text>", "Quoted description string")]
         }
@@ -1782,10 +2012,130 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
                     .collect()
             })
             .unwrap_or_default(),
-        ["interfaces", "ethernet", _, "vif", _] => vec![
+        ["interfaces", "ethernet" | "bonding", _, "vif", _] => vec![
             PathOption::new("description", "VLAN description"),
+            PathOption::new("mtu", "VLAN MTU in bytes (68-9216)"),
+            PathOption::new("disable", "Administratively disable VLAN sub-interface"),
             PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
         ],
+        ["interfaces", "bonding"] => config
+            .interfaces
+            .bonding
+            .keys()
+            .map(|k| PathOption::new(k, "Configured bonding interface"))
+            .collect(),
+        ["interfaces", "bonding", _] => vec![
+            PathOption::new("description", "Bond interface description"),
+            PathOption::new("mode", "Bonding mode (802.3ad, active-backup, balance-rr, ...)"),
+            PathOption::new("hash-policy", "Transmit hash policy (layer2, layer2+3, layer3+4)"),
+            PathOption::new("lacp-rate", "LACPDU transmit rate (slow, fast)"),
+            PathOption::new("miimon", "MII link monitoring interval in ms"),
+            PathOption::new("mac", "Override runtime MAC address"),
+            PathOption::new("mtu", "Maximum transmission unit (68-9216)"),
+            PathOption::new("disable", "Administratively disable bond interface"),
+            PathOption::new("member", "Member interface to enslave"),
+            PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
+            PathOption::new("vif", "802.1Q VLAN sub-interface (1-4094)"),
+        ],
+        ["interfaces", "bonding", _, "mode"] => vec![
+            PathOption::new("802.3ad", "IEEE 802.3ad Dynamic Link Aggregation (LACP)"),
+            PathOption::new("active-backup", "Active-backup fault tolerance"),
+            PathOption::new("balance-rr", "Round-robin packet striping"),
+            PathOption::new("balance-xor", "XOR transmit hash"),
+            PathOption::new("broadcast", "Broadcast on all slaves"),
+            PathOption::new("balance-tlb", "Adaptive transmit load balancing"),
+            PathOption::new("balance-alb", "Adaptive load balancing"),
+        ],
+        ["interfaces", "bonding", _, "hash-policy"] => vec![
+            PathOption::new("layer2", "MAC address hash"),
+            PathOption::new("layer2+3", "MAC + IP address hash (default)"),
+            PathOption::new("layer3+4", "IP + TCP/UDP port hash"),
+            PathOption::new("encap2+3", "Encapsulated MAC + IP hash"),
+            PathOption::new("encap3+4", "Encapsulated IP + port hash"),
+        ],
+        ["interfaces", "bonding", _, "lacp-rate"] => vec![
+            PathOption::new("slow", "30s LACPDU interval (default)"),
+            PathOption::new("fast", "1s LACPDU interval"),
+        ],
+        ["interfaces", "bonding", _, "member"] => {
+            let mut opts: Vec<PathOption> = config
+                .interfaces
+                .ethernet
+                .keys()
+                .map(|k| PathOption::new(k, "Ethernet member interface"))
+                .collect();
+            opts.insert(0, PathOption::new("interface", "Member interface name"));
+            opts
+        }
+        ["interfaces", "bonding", _, "member", "interface"] => config
+            .interfaces
+            .ethernet
+            .keys()
+            .map(|k| PathOption::new(k, "Ethernet member interface"))
+            .collect(),
+        ["interfaces", "bonding", ifname, "vif"] => config
+            .interfaces
+            .bonding
+            .get(*ifname)
+            .map(|b| {
+                b.vif
+                    .keys()
+                    .map(|v| PathOption::new(v.to_string(), "Configured VLAN ID"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["interfaces", "bridge"] => config
+            .interfaces
+            .bridge
+            .keys()
+            .map(|k| PathOption::new(k, "Configured bridge interface"))
+            .collect(),
+        ["interfaces", "bridge", _] => vec![
+            PathOption::new("description", "Bridge interface description"),
+            PathOption::new("stp", "Enable Spanning Tree Protocol (true | false)"),
+            PathOption::new("mac", "Override runtime MAC address"),
+            PathOption::new("mtu", "Maximum transmission unit (68-9216)"),
+            PathOption::new("disable", "Administratively disable bridge interface"),
+            PathOption::new("member", "Member interface to attach to bridge"),
+            PathOption::new("address", "IPv4/IPv6 CIDR address or `dhcp`"),
+        ],
+        ["interfaces", "bridge", _, "stp"] => vec![
+            PathOption::new("true", "Enable Spanning Tree Protocol"),
+            PathOption::new("false", "Disable Spanning Tree Protocol"),
+        ],
+        ["interfaces", "bridge", _, "member"] => {
+            let mut opts: Vec<PathOption> = config
+                .interfaces
+                .ethernet
+                .keys()
+                .map(|k| PathOption::new(k, "Ethernet member interface"))
+                .collect();
+            opts.extend(
+                config
+                    .interfaces
+                    .bonding
+                    .keys()
+                    .map(|k| PathOption::new(k, "Bonding member interface")),
+            );
+            opts.insert(0, PathOption::new("interface", "Member interface name"));
+            opts
+        }
+        ["interfaces", "bridge", _, "member", "interface"] => {
+            let mut opts: Vec<PathOption> = config
+                .interfaces
+                .ethernet
+                .keys()
+                .map(|k| PathOption::new(k, "Ethernet member interface"))
+                .collect();
+            opts.extend(
+                config
+                    .interfaces
+                    .bonding
+                    .keys()
+                    .map(|k| PathOption::new(k, "Bonding member interface")),
+            );
+            opts
+        }
         ["interfaces", "wireguard"] => config
             .interfaces
             .wireguard

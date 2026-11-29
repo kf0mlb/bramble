@@ -1,14 +1,51 @@
 //! Multi-format configuration renderers (curly-brace, `set` commands, JSON, diff).
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::schema::{Config, ConfigError};
+use crate::schema::{Config, ConfigError, VlanConfig};
 
 fn quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c)) && !s.is_empty() {
         s.to_owned()
     } else {
         format!("\"{}\"", s.replace('\"', "\\\""))
+    }
+}
+
+fn render_vif_curly(out: &mut String, vif: &BTreeMap<u16, VlanConfig>) {
+    for (vid, vlan) in vif {
+        writeln!(out, "        vif {vid} {{").ok();
+        if let Some(desc) = &vlan.description {
+            writeln!(out, "            description {}", quote(desc)).ok();
+        }
+        if let Some(mtu) = vlan.mtu {
+            writeln!(out, "            mtu {mtu}").ok();
+        }
+        if vlan.disable {
+            writeln!(out, "            disable").ok();
+        }
+        for addr in &vlan.address {
+            writeln!(out, "            address {}", quote(addr)).ok();
+        }
+        writeln!(out, "        }}").ok();
+    }
+}
+
+fn render_vif_commands(out: &mut String, prefix: &str, vif: &BTreeMap<u16, VlanConfig>) {
+    for (vid, vlan) in vif {
+        if let Some(desc) = &vlan.description {
+            writeln!(out, "set {prefix} vif {vid} description {}", quote(desc)).ok();
+        }
+        if let Some(mtu) = vlan.mtu {
+            writeln!(out, "set {prefix} vif {vid} mtu {mtu}").ok();
+        }
+        if vlan.disable {
+            writeln!(out, "set {prefix} vif {vid} disable").ok();
+        }
+        for addr in &vlan.address {
+            writeln!(out, "set {prefix} vif {vid} address {}", quote(addr)).ok();
+        }
     }
 }
 
@@ -80,7 +117,11 @@ pub fn render_curly(config: &Config) -> String {
     writeln!(out, "}}").ok();
 
     // interfaces
-    if !config.interfaces.ethernet.is_empty() || !config.interfaces.wireguard.is_empty() {
+    if !config.interfaces.ethernet.is_empty()
+        || !config.interfaces.bonding.is_empty()
+        || !config.interfaces.bridge.is_empty()
+        || !config.interfaces.wireguard.is_empty()
+    {
         writeln!(out, "interfaces {{").ok();
         for (name, eth) in &config.interfaces.ethernet {
             writeln!(out, "    ethernet {name} {{").ok();
@@ -93,18 +134,73 @@ pub fn render_curly(config: &Config) -> String {
             if let Some(mac) = &eth.mac {
                 writeln!(out, "        mac {}", quote(mac)).ok();
             }
+            if let Some(mtu) = eth.mtu {
+                writeln!(out, "        mtu {mtu}").ok();
+            }
+            if eth.disable {
+                writeln!(out, "        disable").ok();
+            }
             for addr in &eth.address {
                 writeln!(out, "        address {}", quote(addr)).ok();
             }
-            for (vid, vlan) in &eth.vif {
-                writeln!(out, "        vif {vid} {{").ok();
-                if let Some(desc) = &vlan.description {
-                    writeln!(out, "            description {}", quote(desc)).ok();
-                }
-                for addr in &vlan.address {
-                    writeln!(out, "            address {}", quote(addr)).ok();
-                }
-                writeln!(out, "        }}").ok();
+            render_vif_curly(&mut out, &eth.vif);
+            writeln!(out, "    }}").ok();
+        }
+        for (name, bond) in &config.interfaces.bonding {
+            writeln!(out, "    bonding {name} {{").ok();
+            if let Some(desc) = &bond.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            writeln!(out, "        mode {}", bond.mode.as_str()).ok();
+            if let Some(hp) = bond.hash_policy {
+                writeln!(out, "        hash-policy {}", hp.as_str()).ok();
+            }
+            if let Some(rate) = bond.lacp_rate {
+                writeln!(out, "        lacp-rate {}", rate.as_str()).ok();
+            }
+            if let Some(miimon) = bond.miimon {
+                writeln!(out, "        miimon {miimon}").ok();
+            }
+            if let Some(mac) = &bond.mac {
+                writeln!(out, "        mac {}", quote(mac)).ok();
+            }
+            if let Some(mtu) = bond.mtu {
+                writeln!(out, "        mtu {mtu}").ok();
+            }
+            if bond.disable {
+                writeln!(out, "        disable").ok();
+            }
+            for member in &bond.member {
+                writeln!(out, "        member {member}").ok();
+            }
+            for addr in &bond.address {
+                writeln!(out, "        address {}", quote(addr)).ok();
+            }
+            render_vif_curly(&mut out, &bond.vif);
+            writeln!(out, "    }}").ok();
+        }
+        for (name, br) in &config.interfaces.bridge {
+            writeln!(out, "    bridge {name} {{").ok();
+            if let Some(desc) = &br.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            if br.stp {
+                writeln!(out, "        stp true").ok();
+            }
+            if let Some(mac) = &br.mac {
+                writeln!(out, "        mac {}", quote(mac)).ok();
+            }
+            if let Some(mtu) = br.mtu {
+                writeln!(out, "        mtu {mtu}").ok();
+            }
+            if br.disable {
+                writeln!(out, "        disable").ok();
+            }
+            for member in &br.member {
+                writeln!(out, "        member {member}").ok();
+            }
+            for addr in &br.address {
+                writeln!(out, "        address {}", quote(addr)).ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -569,26 +665,69 @@ pub fn render_commands(config: &Config) -> String {
         if let Some(mac) = &eth.mac {
             writeln!(out, "set interfaces ethernet {name} mac {}", quote(mac)).ok();
         }
+        if let Some(mtu) = eth.mtu {
+            writeln!(out, "set interfaces ethernet {name} mtu {mtu}").ok();
+        }
+        if eth.disable {
+            writeln!(out, "set interfaces ethernet {name} disable").ok();
+        }
         for addr in &eth.address {
             writeln!(out, "set interfaces ethernet {name} address {}", quote(addr)).ok();
         }
-        for (vid, vlan) in &eth.vif {
-            if let Some(desc) = &vlan.description {
-                writeln!(
-                    out,
-                    "set interfaces ethernet {name} vif {vid} description {}",
-                    quote(desc)
-                )
-                .ok();
-            }
-            for addr in &vlan.address {
-                writeln!(
-                    out,
-                    "set interfaces ethernet {name} vif {vid} address {}",
-                    quote(addr)
-                )
-                .ok();
-            }
+        render_vif_commands(&mut out, &format!("interfaces ethernet {name}"), &eth.vif);
+    }
+    for (name, bond) in &config.interfaces.bonding {
+        if let Some(desc) = &bond.description {
+            writeln!(out, "set interfaces bonding {name} description {}", quote(desc)).ok();
+        }
+        writeln!(out, "set interfaces bonding {name} mode {}", bond.mode.as_str()).ok();
+        if let Some(hp) = bond.hash_policy {
+            writeln!(out, "set interfaces bonding {name} hash-policy {}", hp.as_str()).ok();
+        }
+        if let Some(rate) = bond.lacp_rate {
+            writeln!(out, "set interfaces bonding {name} lacp-rate {}", rate.as_str()).ok();
+        }
+        if let Some(miimon) = bond.miimon {
+            writeln!(out, "set interfaces bonding {name} miimon {miimon}").ok();
+        }
+        if let Some(mac) = &bond.mac {
+            writeln!(out, "set interfaces bonding {name} mac {}", quote(mac)).ok();
+        }
+        if let Some(mtu) = bond.mtu {
+            writeln!(out, "set interfaces bonding {name} mtu {mtu}").ok();
+        }
+        if bond.disable {
+            writeln!(out, "set interfaces bonding {name} disable").ok();
+        }
+        for member in &bond.member {
+            writeln!(out, "set interfaces bonding {name} member {member}").ok();
+        }
+        for addr in &bond.address {
+            writeln!(out, "set interfaces bonding {name} address {}", quote(addr)).ok();
+        }
+        render_vif_commands(&mut out, &format!("interfaces bonding {name}"), &bond.vif);
+    }
+    for (name, br) in &config.interfaces.bridge {
+        if let Some(desc) = &br.description {
+            writeln!(out, "set interfaces bridge {name} description {}", quote(desc)).ok();
+        }
+        if br.stp {
+            writeln!(out, "set interfaces bridge {name} stp true").ok();
+        }
+        if let Some(mac) = &br.mac {
+            writeln!(out, "set interfaces bridge {name} mac {}", quote(mac)).ok();
+        }
+        if let Some(mtu) = br.mtu {
+            writeln!(out, "set interfaces bridge {name} mtu {mtu}").ok();
+        }
+        if br.disable {
+            writeln!(out, "set interfaces bridge {name} disable").ok();
+        }
+        for member in &br.member {
+            writeln!(out, "set interfaces bridge {name} member {member}").ok();
+        }
+        for addr in &br.address {
+            writeln!(out, "set interfaces bridge {name} address {}", quote(addr)).ok();
         }
     }
 

@@ -470,4 +470,70 @@ mod tests {
         assert!(cmds.contains("set service qos interface eth0 overhead 18"));
         assert!(cmds.contains("set service qos interface eth0 ack-filter enable"));
     }
+
+    #[test]
+    fn bonding_lacp_and_vlan_config_render_and_validation() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("interfaces bonding bond0 mode 802.3ad")).unwrap();
+        store.set(&tok("interfaces bonding bond0 hash-policy layer3+4")).unwrap();
+        store.set(&tok("interfaces bonding bond0 lacp-rate fast")).unwrap();
+        store.set(&tok("interfaces bonding bond0 miimon 100")).unwrap();
+        store.set(&tok("interfaces bonding bond0 mtu 9000")).unwrap();
+        store.set(&tok("interfaces bonding bond0 member eth1")).unwrap();
+        store.set(&tok("interfaces bonding bond0 member interface eth2")).unwrap();
+        store.set(&tok("interfaces bonding bond0 vif 10 address 10.10.10.1/24")).unwrap();
+        store.set(&tok("interfaces bonding bond0 vif 201 address dhcp")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set interfaces bonding bond0 mode 802.3ad"));
+        assert!(cmds.contains("set interfaces bonding bond0 hash-policy layer3+4"));
+        assert!(cmds.contains("set interfaces bonding bond0 lacp-rate fast"));
+        assert!(cmds.contains("set interfaces bonding bond0 miimon 100"));
+        assert!(cmds.contains("set interfaces bonding bond0 mtu 9000"));
+        assert!(cmds.contains("set interfaces bonding bond0 member eth1"));
+        assert!(cmds.contains("set interfaces bonding bond0 member eth2"));
+        assert!(cmds.contains("set interfaces bonding bond0 vif 10 address 10.10.10.1/24"));
+        assert!(cmds.contains("set interfaces bonding bond0 vif 201 address dhcp"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("bonding bond0 {"));
+        assert!(curly.contains("vif 201 {"));
+
+        // Enslaved member cannot also join a bridge or hold its own IP address.
+        store.set(&tok("interfaces bridge br0 member eth1")).unwrap();
+        assert!(store.commit().is_err());
+        store.discard();
+
+        store.set(&tok("interfaces ethernet eth1 address 192.168.1.1/24")).unwrap();
+        assert!(store.commit().is_err());
+    }
+
+    #[test]
+    fn bridge_and_ethernet_mtu_disable_config_render() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("interfaces bridge br0 stp true")).unwrap();
+        store.set(&tok("interfaces bridge br0 member eth3")).unwrap();
+        store.set(&tok("interfaces bridge br0 member eth4")).unwrap();
+        store.set(&tok("interfaces bridge br0 address 192.168.10.1/24")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 vif 201 address dhcp")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 vif 201 mtu 1500")).unwrap();
+        store.set(&tok("interfaces ethernet eth5 disable")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set interfaces bridge br0 stp true"));
+        assert!(cmds.contains("set interfaces bridge br0 member eth3"));
+        assert!(cmds.contains("set interfaces bridge br0 member eth4"));
+        assert!(cmds.contains("set interfaces bridge br0 address 192.168.10.1/24"));
+        assert!(cmds.contains("set interfaces ethernet eth0 vif 201 address dhcp"));
+        assert!(cmds.contains("set interfaces ethernet eth0 vif 201 mtu 1500"));
+        assert!(cmds.contains("set interfaces ethernet eth5 disable"));
+
+        store.delete(&tok("interfaces ethernet eth5 disable")).unwrap();
+        store.delete(&tok("interfaces bridge br0 member eth4")).unwrap();
+        store.commit().unwrap();
+        assert!(!store.running().interfaces.ethernet["eth5"].disable);
+        assert_eq!(store.running().interfaces.bridge["br0"].member, vec!["eth3"]);
+    }
 }

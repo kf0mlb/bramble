@@ -144,17 +144,48 @@ impl ServiceManager {
             }));
         }
 
-        // 2. WAN DHCPv4 clients for any ethernet interface with `address dhcp`
+        // 2. WAN DHCPv4 clients for any active interface (ethernet, vif, bonding, bridge) with `address dhcp`
+        let mut dhcp_clients: Vec<(String, [u8; 6])> = Vec::new();
         for (ifname, eth) in &config.interfaces.ethernet {
-            if eth.address.iter().any(|a| a == "dhcp") {
-                let name = ifname.clone();
-                let mac = parse_mac_or_default(eth.hw_id.as_deref().or(eth.mac.as_deref()));
-                tasks.push(self.runtime.spawn(async move {
-                    if let Err(err) = run_dhcp_client(name, mac).await {
-                        eprintln!("dhcp-client error: {err}");
-                    }
-                }));
+            if eth.disable {
+                continue;
             }
+            let mac = parse_mac_or_default(eth.hw_id.as_deref().or(eth.mac.as_deref()));
+            if eth.address.iter().any(|a| a == "dhcp") {
+                dhcp_clients.push((ifname.clone(), mac));
+            }
+            for (vid, vlan) in &eth.vif {
+                if !vlan.disable && vlan.address.iter().any(|a| a == "dhcp") {
+                    dhcp_clients.push((format!("{ifname}.{vid}"), mac));
+                }
+            }
+        }
+        for (bond_name, bond) in &config.interfaces.bonding {
+            if bond.disable {
+                continue;
+            }
+            let mac = parse_mac_or_default(bond.mac.as_deref());
+            if bond.address.iter().any(|a| a == "dhcp") {
+                dhcp_clients.push((bond_name.clone(), mac));
+            }
+            for (vid, vlan) in &bond.vif {
+                if !vlan.disable && vlan.address.iter().any(|a| a == "dhcp") {
+                    dhcp_clients.push((format!("{bond_name}.{vid}"), mac));
+                }
+            }
+        }
+        for (br_name, br) in &config.interfaces.bridge {
+            if !br.disable && br.address.iter().any(|a| a == "dhcp") {
+                let mac = parse_mac_or_default(br.mac.as_deref());
+                dhcp_clients.push((br_name.clone(), mac));
+            }
+        }
+        for (name, mac) in dhcp_clients {
+            tasks.push(self.runtime.spawn(async move {
+                if let Err(err) = run_dhcp_client(name, mac).await {
+                    eprintln!("dhcp-client error: {err}");
+                }
+            }));
         }
 
         // 3. Built-in DHCPv4 server

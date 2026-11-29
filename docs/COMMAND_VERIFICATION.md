@@ -69,3 +69,6 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 ## 9. Milestone 7 (`0.7.0`) — Performance & Multi-WAN
 - [ ] `nf_tables` flowtable offload (`set firewall flowtable-offload software|hardware`)
 - [ ] SQM/CAKE QoS (`set service qos interface eth0 download 300` / `upload 50` + `show qos`)
+- [ ] 802.1Q VLANs (`set interfaces ethernet eth0 vif 201 address dhcp`)
+- [ ] LACP bonding (`set interfaces bonding bond0 mode 802.3ad` + `member` + `lacp-rate` + `vif`)
+- [ ] Layer-2 bridging (`set interfaces bridge br0 stp true` + `member` + `address`)
