@@ -69,7 +69,13 @@ cp "$BIN" "$ROOTFS/usr/bin/brambled"
 chmod +x "$ROOTFS/usr/bin/brambled"
 
 # Copy dynamic shared libraries AND the dynamic linker (ld-linux-x86-64.so.2)
-{ ldd "$BIN"; ldd "$BLKID_BIN"; [[ -n "$TC_BIN" ]] && ldd "$TC_BIN"; [[ -n "$PPPD_BIN" ]] && ldd "$PPPD_BIN"; [[ -n "$RP_PPPOE_SO" ]] && ldd "$RP_PPPOE_SO"; } | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do
+{
+    ldd "$BIN"
+    ldd "$BLKID_BIN"
+    if [[ -n "$TC_BIN" ]]; then ldd "$TC_BIN"; fi
+    if [[ -n "$PPPD_BIN" ]]; then ldd "$PPPD_BIN"; fi
+    if [[ -n "$RP_PPPOE_SO" ]]; then ldd "$RP_PPPOE_SO"; fi
+} | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do
     if [[ -f "$lib" ]]; then
         dest="$ROOTFS$(dirname "$lib")"
         mkdir -p "$dest"
