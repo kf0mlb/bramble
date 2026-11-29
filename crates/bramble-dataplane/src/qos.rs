@@ -1,4 +1,4 @@
-//! SQM / CAKE & HTB+FQ-CoDel traffic shaping (`tc` + `ifb`) and bandwidth accounting.
+//! Native-Rust `rtnetlink` SQM / CAKE & HTB+FQ-CoDel traffic shaping and bandwidth accounting.
 
 use std::collections::BTreeMap;
 
@@ -6,166 +6,85 @@ use bramble_config::{Config, QosInterfaceConfig};
 
 use crate::DataplaneError;
 
-/// Build `tc qdisc replace dev <dev> root cake ...` arguments for a CAKE instance.
-pub fn build_cake_args(dev: &str, mbps: u32, cfg: &QosInterfaceConfig, ingress: bool) -> Vec<String> {
-    let mut args = vec![
-        "qdisc".into(),
-        "replace".into(),
-        "dev".into(),
-        dev.into(),
-        "root".into(),
-        "cake".into(),
-        "bandwidth".into(),
-        format!("{mbps}mbit"),
-        "diffserv4".into(),
-    ];
-    if ingress {
-        args.push("ingress".into());
+fn push_tc_nla(buf: &mut Vec<u8>, attr_type: u16, payload: &[u8]) {
+    let len = (4 + payload.len()) as u16;
+    buf.extend_from_slice(&len.to_ne_bytes());
+    buf.extend_from_slice(&attr_type.to_ne_bytes());
+    buf.extend_from_slice(payload);
+    while buf.len() % 4 != 0 {
+        buf.push(0);
     }
-    if let Some(oh) = cfg.overhead {
-        args.push("overhead".into());
-        args.push(oh.to_string());
+}
+
+/// Build raw `TCA_OPTIONS` NLA payload for `sch_cake`.
+pub fn build_cake_options_nla(mbps: u32, cfg: &QosInterfaceConfig, ingress: bool) -> Vec<u8> {
+    const TCA_CAKE_BASE_RATE64: u16 = 2;
+    const TCA_CAKE_DIFFSERV_MODE: u16 = 3;
+    const TCA_CAKE_INGRESS: u16 = 6;
+    const TCA_CAKE_ACK_FILTER: u16 = 7;
+    const TCA_CAKE_OVERHEAD: u16 = 14;
+    const TCA_CAKE_RAW: u16 = 15;
+
+    let mut opts = Vec::new();
+    let bytes_per_sec = u64::from(mbps) * 125_000; // mbps * 1_000_000 / 8
+    push_tc_nla(&mut opts, TCA_CAKE_BASE_RATE64, &bytes_per_sec.to_ne_bytes());
+    push_tc_nla(&mut opts, TCA_CAKE_DIFFSERV_MODE, &1u32.to_ne_bytes()); // diffserv4
+    if ingress {
+        push_tc_nla(&mut opts, TCA_CAKE_INGRESS, &1u32.to_ne_bytes());
     }
     if cfg.ack_filter {
-        args.push("ack-filter".into());
+        push_tc_nla(&mut opts, TCA_CAKE_ACK_FILTER, &1u32.to_ne_bytes());
     }
-    args
+    if let Some(oh) = cfg.overhead {
+        push_tc_nla(&mut opts, TCA_CAKE_OVERHEAD, &(i32::from(oh)).to_ne_bytes());
+    } else {
+        push_tc_nla(&mut opts, TCA_CAKE_RAW, &1u32.to_ne_bytes());
+    }
+    opts
 }
 
-/// Build `tc` HTB + `fq_codel` command list for per-host traffic shaping on `dev`.
-pub fn build_htb_commands(
-    dev: &str,
-    total_mbps: u32,
-    cfg: &QosInterfaceConfig,
-    ingress: bool,
-) -> Vec<Vec<String>> {
-    let mut cmds = Vec::new();
-    let total = format!("{total_mbps}mbit");
-
-    cmds.push(vec![
-        "qdisc".into(),
-        "replace".into(),
-        "dev".into(),
-        dev.into(),
-        "root".into(),
-        "handle".into(),
-        "1:".into(),
-        "htb".into(),
-        "default".into(),
-        "999".into(),
-    ]);
-    cmds.push(vec![
-        "class".into(),
-        "replace".into(),
-        "dev".into(),
-        dev.into(),
-        "parent".into(),
-        "1:".into(),
-        "classid".into(),
-        "1:1".into(),
-        "htb".into(),
-        "rate".into(),
-        total.clone(),
-        "ceil".into(),
-        total.clone(),
-    ]);
-    cmds.push(vec![
-        "class".into(),
-        "replace".into(),
-        "dev".into(),
-        dev.into(),
-        "parent".into(),
-        "1:1".into(),
-        "classid".into(),
-        "1:999".into(),
-        "htb".into(),
-        "rate".into(),
-        total.clone(),
-        "ceil".into(),
-        total,
-    ]);
-    cmds.push(vec![
-        "qdisc".into(),
-        "replace".into(),
-        "dev".into(),
-        dev.into(),
-        "parent".into(),
-        "1:999".into(),
-        "handle".into(),
-        "999:".into(),
-        "fq_codel".into(),
-    ]);
-
-    let match_dir = if ingress { "dst" } else { "src" };
-    for (idx, (ip, h)) in cfg.host.iter().enumerate() {
-        let rate_mbps = if ingress {
-            h.download_mbps
-        } else {
-            h.upload_mbps
-        };
-        let Some(rate_mbps) = rate_mbps else {
-            continue;
-        };
-        let ceil_mbps = if ingress {
-            h.ceil_download_mbps.unwrap_or(rate_mbps)
-        } else {
-            h.ceil_upload_mbps.unwrap_or(rate_mbps)
-        }
-        .max(rate_mbps);
-
-        let cid_num = 10 + idx;
-        let classid = format!("1:{cid_num}");
-        let leaf_handle = format!("{cid_num}:");
-        cmds.push(vec![
-            "class".into(),
-            "replace".into(),
-            "dev".into(),
-            dev.into(),
-            "parent".into(),
-            "1:1".into(),
-            "classid".into(),
-            classid.clone(),
-            "htb".into(),
-            "rate".into(),
-            format!("{rate_mbps}mbit"),
-            "ceil".into(),
-            format!("{ceil_mbps}mbit"),
-        ]);
-        cmds.push(vec![
-            "qdisc".into(),
-            "replace".into(),
-            "dev".into(),
-            dev.into(),
-            "parent".into(),
-            classid.clone(),
-            "handle".into(),
-            leaf_handle,
-            "fq_codel".into(),
-        ]);
-        cmds.push(vec![
-            "filter".into(),
-            "replace".into(),
-            "dev".into(),
-            dev.into(),
-            "protocol".into(),
-            "ip".into(),
-            "parent".into(),
-            "1:".into(),
-            "prio".into(),
-            "1".into(),
-            "u32".into(),
-            "match".into(),
-            "ip".into(),
-            match_dir.into(),
-            ip.clone(),
-            "flowid".into(),
-            classid,
-        ]);
-    }
-    cmds
+/// Build `TCA_HTB_INIT` (`struct tc_htb_glob`, 20 bytes) payload for `sch_htb`.
+pub fn build_htb_init_nla(default_minor: u32) -> Vec<u8> {
+    let mut g = Vec::with_capacity(20);
+    g.extend_from_slice(&3u32.to_ne_bytes()); // version = 3
+    g.extend_from_slice(&10u32.to_ne_bytes()); // rate2quantum = 10
+    g.extend_from_slice(&default_minor.to_ne_bytes()); // defcls
+    g.extend_from_slice(&0u32.to_ne_bytes()); // debug
+    g.extend_from_slice(&0u32.to_ne_bytes()); // direct_pkts
+    g
 }
 
-/// Apply configured SQM/CAKE or HTB+FQ-CoDel shaping qdiscs on Linux.
+fn push_tc_ratespec(buf: &mut Vec<u8>, rate_bps: u32) {
+    buf.push(3); // cell_log = 3 (8-byte cells)
+    buf.push(1); // linklayer = TC_LINKLAYER_ETHERNET
+    buf.extend_from_slice(&0u16.to_ne_bytes()); // overhead
+    buf.extend_from_slice(&(-1i16).to_ne_bytes()); // cell_align
+    buf.extend_from_slice(&0u16.to_ne_bytes()); // mpu
+    buf.extend_from_slice(&rate_bps.to_ne_bytes()); // rate (bytes/sec)
+}
+
+/// Build `TCA_HTB_PARMS` (`struct tc_htb_opt`, 44 bytes) + 64-bit rates for an HTB class.
+pub fn build_htb_class_parms(rate_mbps: u32, ceil_mbps: u32) -> (Vec<u8>, u64, u64) {
+    let rate_bps = u64::from(rate_mbps.max(1)) * 125_000;
+    let ceil_bps = u64::from(ceil_mbps.max(rate_mbps.max(1))) * 125_000;
+    let burst_bytes = (rate_bps / 250).max(1600);
+    let cburst_bytes = (ceil_bps / 250).max(1600);
+    // psched ticks = 15_625_000 ticks/sec (1 tick = 64ns)
+    let buffer_ticks = ((burst_bytes * 15_625_000) / rate_bps).clamp(1, u32::MAX as u64) as u32;
+    let cbuffer_ticks = ((cburst_bytes * 15_625_000) / ceil_bps).clamp(1, u32::MAX as u64) as u32;
+
+    let mut opt = Vec::with_capacity(44);
+    push_tc_ratespec(&mut opt, rate_bps.min(u32::MAX as u64) as u32);
+    push_tc_ratespec(&mut opt, ceil_bps.min(u32::MAX as u64) as u32);
+    opt.extend_from_slice(&buffer_ticks.to_ne_bytes());
+    opt.extend_from_slice(&cbuffer_ticks.to_ne_bytes());
+    opt.extend_from_slice(&1514u32.to_ne_bytes()); // quantum
+    opt.extend_from_slice(&0u32.to_ne_bytes()); // level
+    opt.extend_from_slice(&0u32.to_ne_bytes()); // prio
+    (opt, rate_bps, ceil_bps)
+}
+
+/// Apply configured SQM/CAKE or HTB+FQ-CoDel shaping qdiscs directly via `rtnetlink`.
 pub fn reconcile_qos(config: &Config) -> Result<(), DataplaneError> {
     #[cfg(not(target_os = "linux"))]
     {
@@ -175,98 +94,396 @@ pub fn reconcile_qos(config: &Config) -> Result<(), DataplaneError> {
 
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
-
-        for (ifname, q) in &config.service.qos {
-            let has_host_ul = q.host.values().any(|h| h.upload_mbps.is_some());
-            let has_host_dl = q.host.values().any(|h| h.download_mbps.is_some());
-
-            if has_host_ul {
-                let total_ul = q.upload_mbps.unwrap_or(1000);
-                for cmd in build_htb_commands(ifname, total_ul, q, false) {
-                    run_tc(&cmd)?;
-                }
-            } else if let Some(ul) = q.upload_mbps {
-                let args = build_cake_args(ifname, ul, q, false);
-                run_tc(&args)?;
-            } else {
-                let _ = Command::new("tc")
-                    .args(["qdisc", "del", "dev", ifname, "root"])
-                    .output();
-            }
-
-            let ifb = format!("ifb_{ifname}");
-            if q.download_mbps.is_some() || has_host_dl {
-                let _ = Command::new("ip")
-                    .args(["link", "add", &ifb, "type", "ifb"])
-                    .output();
-                let _ = Command::new("ip")
-                    .args(["link", "set", &ifb, "up"])
-                    .output();
-                run_tc(&[
-                    "qdisc".into(),
-                    "replace".into(),
-                    "dev".into(),
-                    ifname.clone(),
-                    "handle".into(),
-                    "ffff:".into(),
-                    "ingress".into(),
-                ])?;
-                run_tc(&[
-                    "filter".into(),
-                    "replace".into(),
-                    "dev".into(),
-                    ifname.clone(),
-                    "parent".into(),
-                    "ffff:".into(),
-                    "protocol".into(),
-                    "all".into(),
-                    "matchall".into(),
-                    "action".into(),
-                    "mirred".into(),
-                    "egress".into(),
-                    "redirect".into(),
-                    "dev".into(),
-                    ifb.clone(),
-                ])?;
-                if has_host_dl {
-                    let total_dl = q.download_mbps.unwrap_or(1000);
-                    for cmd in build_htb_commands(&ifb, total_dl, q, true) {
-                        run_tc(&cmd)?;
-                    }
-                } else if let Some(dl) = q.download_mbps {
-                    let args = build_cake_args(&ifb, dl, q, true);
-                    run_tc(&args)?;
-                }
-            } else {
-                let _ = Command::new("tc")
-                    .args(["qdisc", "del", "dev", ifname, "ingress"])
-                    .output();
-                let _ = Command::new("ip").args(["link", "del", &ifb]).output();
-            }
-        }
-        Ok(())
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+        rt.block_on(reconcile_qos_async(config))
     }
 }
 
 #[cfg(target_os = "linux")]
-fn run_tc(args: &[String]) -> Result<(), DataplaneError> {
-    let out = std::process::Command::new("tc")
-        .args(args)
-        .output()
-        .map_err(|e| DataplaneError::Command(format!("failed to run `tc`: {e}")))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(DataplaneError::Command(format!(
-            "`tc {}` failed: {}",
-            args.join(" "),
-            stderr.trim()
-        )));
+async fn tc_request(
+    handle: &mut rtnetlink::Handle,
+    msg: netlink_packet_route::RouteNetlinkMessage,
+    flags: u16,
+) -> Result<(), DataplaneError> {
+    use futures::StreamExt;
+    use netlink_packet_core::{NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload};
+
+    let mut req = NetlinkMessage::from(msg);
+    req.header.flags = NLM_F_REQUEST | NLM_F_ACK | flags;
+    let mut resp = handle
+        .request(req)
+        .map_err(|e| DataplaneError::Netlink(format!("tc netlink request: {e}")))?;
+    while let Some(pkt) = resp.next().await {
+        if let NetlinkPayload::Error(err) = pkt.payload
+            && let Some(code) = err.code
+        {
+            return Err(DataplaneError::Netlink(format!(
+                "tc netlink error: {} (code {code})",
+                err
+            )));
+        }
     }
     Ok(())
 }
 
-/// Query live `tc -s qdisc/class show` output for configured QoS interfaces.
+#[cfg(target_os = "linux")]
+async fn del_qdisc_best_effort(handle: &mut rtnetlink::Handle, ifindex: i32, parent: u32, h: u32) {
+    use netlink_packet_route::RouteNetlinkMessage;
+    use netlink_packet_route::tc::TcMessage;
+
+    let mut msg = TcMessage::with_index(ifindex);
+    msg.header.parent = parent.into();
+    msg.header.handle = h.into();
+    let _ = tc_request(handle, RouteNetlinkMessage::DelQueueDiscipline(msg), 0).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn apply_cake_qdisc(
+    handle: &mut rtnetlink::Handle,
+    ifindex: i32,
+    mbps: u32,
+    cfg: &QosInterfaceConfig,
+    ingress: bool,
+) -> Result<(), DataplaneError> {
+    use netlink_packet_core::{DefaultNla, NLM_F_CREATE, NLM_F_REPLACE};
+    use netlink_packet_route::RouteNetlinkMessage;
+    use netlink_packet_route::tc::{TcAttribute, TcHandle, TcMessage};
+
+    let mut msg = TcMessage::with_index(ifindex);
+    msg.header.parent = TcHandle::ROOT;
+    msg.header.handle = TcHandle { major: 0x8001, minor: 0 };
+    let opts = build_cake_options_nla(mbps, cfg, ingress);
+    msg.attributes = vec![
+        TcAttribute::Kind("cake".into()),
+        TcAttribute::Other(DefaultNla::new(2 /* TCA_OPTIONS */, opts)),
+    ];
+    tc_request(
+        handle,
+        RouteNetlinkMessage::NewQueueDiscipline(msg),
+        NLM_F_CREATE | NLM_F_REPLACE,
+    )
+    .await
+}
+
+#[cfg(target_os = "linux")]
+async fn apply_htb_tree(
+    handle: &mut rtnetlink::Handle,
+    ifindex: i32,
+    total_mbps: u32,
+    cfg: &QosInterfaceConfig,
+    ingress: bool,
+) -> Result<(), DataplaneError> {
+    use netlink_packet_core::{DefaultNla, NLM_F_CREATE, NLM_F_REPLACE};
+    use netlink_packet_route::RouteNetlinkMessage;
+    use netlink_packet_route::tc::{
+        TcAttribute, TcFilterU32, TcFilterU32Option, TcHandle, TcMessage, TcOption,
+        TcQdiscFqCodel, TcU32Key, TcU32Selector, TcU32SelectorFlag,
+    };
+
+    const TCA_HTB_PARMS: u16 = 1;
+    const TCA_HTB_INIT: u16 = 2;
+    const TCA_HTB_RATE64: u16 = 4;
+    const TCA_HTB_CEIL64: u16 = 5;
+
+    // 1. Root qdisc 1:0 htb default 0x999
+    del_qdisc_best_effort(handle, ifindex, u32::from(TcHandle::ROOT), 0).await;
+    let mut root_q = TcMessage::with_index(ifindex);
+    root_q.header.parent = TcHandle::ROOT;
+    root_q.header.handle = TcHandle { major: 1, minor: 0 };
+    let mut init_opts = Vec::new();
+    push_tc_nla(&mut init_opts, TCA_HTB_INIT, &build_htb_init_nla(0x999));
+    root_q.attributes = vec![
+        TcAttribute::Kind("htb".into()),
+        TcAttribute::Other(DefaultNla::new(2, init_opts)),
+    ];
+    tc_request(
+        handle,
+        RouteNetlinkMessage::NewQueueDiscipline(root_q),
+        NLM_F_CREATE | NLM_F_REPLACE,
+    )
+    .await?;
+
+    let add_htb_class = |minor: u16, parent_minor: u16, rate: u32, ceil: u32| -> TcMessage {
+        let (parms, r64, c64) = build_htb_class_parms(rate, ceil);
+        let mut opts = Vec::new();
+        push_tc_nla(&mut opts, TCA_HTB_PARMS, &parms);
+        push_tc_nla(&mut opts, TCA_HTB_RATE64, &r64.to_ne_bytes());
+        push_tc_nla(&mut opts, TCA_HTB_CEIL64, &c64.to_ne_bytes());
+        let mut cm = TcMessage::with_index(ifindex);
+        cm.header.parent = TcHandle {
+            major: 1,
+            minor: parent_minor,
+        };
+        cm.header.handle = TcHandle { major: 1, minor };
+        cm.attributes = vec![
+            TcAttribute::Kind("htb".into()),
+            TcAttribute::Other(DefaultNla::new(2, opts)),
+        ];
+        cm
+    };
+
+    // 2. Root class 1:1 and default class 1:0x999
+    tc_request(
+        handle,
+        RouteNetlinkMessage::NewTrafficClass(add_htb_class(1, 0, total_mbps, total_mbps)),
+        NLM_F_CREATE | NLM_F_REPLACE,
+    )
+    .await?;
+    tc_request(
+        handle,
+        RouteNetlinkMessage::NewTrafficClass(add_htb_class(0x999, 1, total_mbps, total_mbps)),
+        NLM_F_CREATE | NLM_F_REPLACE,
+    )
+    .await?;
+
+    let mut def_fq = TcMessage::with_index(ifindex);
+    def_fq.header.parent = TcHandle {
+        major: 1,
+        minor: 0x999,
+    };
+    def_fq.header.handle = TcHandle {
+        major: 0x999,
+        minor: 0,
+    };
+    def_fq.attributes = vec![TcAttribute::Kind(TcQdiscFqCodel::KIND.into())];
+    tc_request(
+        handle,
+        RouteNetlinkMessage::NewQueueDiscipline(def_fq),
+        NLM_F_CREATE | NLM_F_REPLACE,
+    )
+    .await?;
+
+    // 3. Per-host HTB classes + fq_codel leaves + u32 IPv4 filters
+    let offset = if ingress { 16i32 } else { 12i32 }; // IPv4 dst=16, src=12
+    for (idx, (ip_str, h)) in cfg.host.iter().enumerate() {
+        let rate = if ingress { h.download_mbps } else { h.upload_mbps };
+        let Some(rate) = rate else { continue };
+        let ceil = if ingress {
+            h.ceil_download_mbps.unwrap_or(rate)
+        } else {
+            h.ceil_upload_mbps.unwrap_or(rate)
+        }
+        .max(rate);
+
+        let minor = (10 + idx) as u16;
+        tc_request(
+            handle,
+            RouteNetlinkMessage::NewTrafficClass(add_htb_class(minor, 1, rate, ceil)),
+            NLM_F_CREATE | NLM_F_REPLACE,
+        )
+        .await?;
+
+        let mut leaf = TcMessage::with_index(ifindex);
+        leaf.header.parent = TcHandle { major: 1, minor };
+        leaf.header.handle = TcHandle {
+            major: minor,
+            minor: 0,
+        };
+        leaf.attributes = vec![TcAttribute::Kind(TcQdiscFqCodel::KIND.into())];
+        tc_request(
+            handle,
+            RouteNetlinkMessage::NewQueueDiscipline(leaf),
+            NLM_F_CREATE | NLM_F_REPLACE,
+        )
+        .await?;
+
+        if let Ok(net) = ip_str.parse::<ipnetwork::IpNetwork>()
+            && let ipnetwork::IpNetwork::V4(v4) = net
+        {
+            let mut key = TcU32Key::default();
+            key.off = offset;
+            key.val = u32::from(v4.network()).to_be();
+            key.mask = u32::from(v4.mask()).to_be();
+            let mut sel = TcU32Selector::default();
+            sel.flags = vec![TcU32SelectorFlag::Terminal];
+            sel.nkeys = 1;
+            sel.keys = vec![key];
+            let mut f = TcMessage::with_index(ifindex);
+            f.header.parent = TcHandle { major: 1, minor: 0 };
+            f.header.info = u32::from(TcHandle {
+                major: 1,
+                minor: (libc::ETH_P_IP as u16).to_be(),
+            });
+            f.attributes = vec![
+                TcAttribute::Kind(TcFilterU32::KIND.into()),
+                TcAttribute::Options(vec![
+                    TcOption::U32(TcFilterU32Option::ClassId(u32::from(TcHandle {
+                        major: 1,
+                        minor,
+                    }))),
+                    TcOption::U32(TcFilterU32Option::Selector(sel)),
+                ]),
+            ];
+            tc_request(
+                handle,
+                RouteNetlinkMessage::NewTrafficFilter(f),
+                NLM_F_CREATE | NLM_F_REPLACE,
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn ensure_ifb_link(handle: &rtnetlink::Handle, ifb_name: &str) -> Result<u32, DataplaneError> {
+    use futures::TryStreamExt;
+    use netlink_packet_route::link::{InfoKind, LinkAttribute, LinkInfo, LinkMessage};
+
+    let links: Vec<LinkMessage> = handle
+        .link()
+        .get()
+        .execute()
+        .try_collect()
+        .await
+        .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+
+    let find_idx = |list: &[LinkMessage]| -> Option<u32> {
+        list.iter().find_map(|l| {
+            let matches = l.attributes.iter().any(|a| {
+                matches!(a, LinkAttribute::IfName(n) if n == ifb_name)
+            });
+            matches.then_some(l.header.index)
+        })
+    };
+
+    let idx = if let Some(existing) = find_idx(&links) {
+        existing
+    } else {
+        let mut msg = LinkMessage::default();
+        msg.attributes.push(LinkAttribute::IfName(ifb_name.to_owned()));
+        msg.attributes
+            .push(LinkAttribute::LinkInfo(vec![LinkInfo::Kind(InfoKind::Ifb)]));
+        handle
+            .link()
+            .add()
+            .set_message(msg)
+            .execute()
+            .await
+            .map_err(|e| DataplaneError::Netlink(format!("create ifb {ifb_name}: {e}")))?;
+        let after: Vec<LinkMessage> = handle
+            .link()
+            .get()
+            .execute()
+            .try_collect()
+            .await
+            .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+        find_idx(&after).ok_or_else(|| {
+            DataplaneError::Netlink(format!("ifb `{ifb_name}` missing after add"))
+        })?
+    };
+
+    handle
+        .link()
+        .set(idx)
+        .up()
+        .execute()
+        .await
+        .map_err(|e| DataplaneError::Netlink(format!("up {ifb_name}: {e}")))?;
+    Ok(idx)
+}
+
+#[cfg(target_os = "linux")]
+async fn reconcile_qos_async(config: &Config) -> Result<(), DataplaneError> {
+    use futures::TryStreamExt;
+    use netlink_packet_route::link::{LinkAttribute, LinkMessage};
+    use netlink_packet_route::tc::TcHandle;
+
+    let (connection, mut handle, _) =
+        rtnetlink::new_connection().map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+    tokio::spawn(connection);
+
+    let links: Vec<LinkMessage> = handle
+        .link()
+        .get()
+        .execute()
+        .try_collect()
+        .await
+        .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+
+    for (ifname, q) in &config.service.qos {
+        let Some(ifindex) = links.iter().find_map(|l| {
+            l.attributes
+                .iter()
+                .any(|a| matches!(a, LinkAttribute::IfName(n) if n == ifname))
+                .then_some(l.header.index as i32)
+        }) else {
+            return Err(DataplaneError::Netlink(format!(
+                "qos interface `{ifname}` not found"
+            )));
+        };
+
+        let has_host_ul = q.host.values().any(|h| h.upload_mbps.is_some());
+        let has_host_dl = q.host.values().any(|h| h.download_mbps.is_some());
+
+        if has_host_ul {
+            let total_ul = q.upload_mbps.unwrap_or(1000);
+            apply_htb_tree(&mut handle, ifindex, total_ul, q, false).await?;
+        } else if let Some(ul) = q.upload_mbps {
+            apply_cake_qdisc(&mut handle, ifindex, ul, q, false).await?;
+        } else {
+            del_qdisc_best_effort(&mut handle, ifindex, u32::from(TcHandle::ROOT), 0).await;
+        }
+
+        let ifb_name = format!("ifb_{ifname}");
+        if q.download_mbps.is_some() || has_host_dl {
+            let ifb_idx = ensure_ifb_link(&handle, &ifb_name).await?;
+            let ingress_parent = u32::from(TcHandle {
+                major: 0xffff,
+                minor: TcHandle::MIN_INGRESS,
+            });
+            del_qdisc_best_effort(&mut handle, ifindex, ingress_parent, 0xffff_0000).await;
+            handle
+                .qdisc()
+                .add(ifindex)
+                .ingress()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("add ingress on {ifname}: {e}")))?;
+            handle
+                .traffic_filter(ifindex)
+                .add()
+                .ingress()
+                .protocol((libc::ETH_P_ALL as u16).to_be())
+                .redirect(ifb_idx)
+                .map_err(|e| DataplaneError::Netlink(format!("build redirect: {e}")))?
+                .execute()
+                .await
+                .map_err(|e| {
+                    DataplaneError::Netlink(format!("redirect {ifname} -> {ifb_name}: {e}"))
+                })?;
+
+            if has_host_dl {
+                let total_dl = q.download_mbps.unwrap_or(1000);
+                apply_htb_tree(&mut handle, ifb_idx as i32, total_dl, q, true).await?;
+            } else if let Some(dl) = q.download_mbps {
+                apply_cake_qdisc(&mut handle, ifb_idx as i32, dl, q, true).await?;
+            }
+        } else {
+            let ingress_parent = u32::from(TcHandle {
+                major: 0xffff,
+                minor: TcHandle::MIN_INGRESS,
+            });
+            del_qdisc_best_effort(&mut handle, ifindex, ingress_parent, 0xffff_0000).await;
+            if let Some(ifb_idx) = links.iter().find_map(|l| {
+                l.attributes
+                    .iter()
+                    .any(|a| matches!(a, LinkAttribute::IfName(n) if n == &ifb_name))
+                    .then_some(l.header.index)
+            }) {
+                let _ = handle.link().del(ifb_idx).execute().await;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Query live `rtnetlink` qdisc and class statistics for configured QoS interfaces.
 pub fn query_qos_status(config: &Config) -> Result<String, DataplaneError> {
     #[cfg(not(target_os = "linux"))]
     {
@@ -276,47 +493,126 @@ pub fn query_qos_status(config: &Config) -> Result<String, DataplaneError> {
 
     #[cfg(target_os = "linux")]
     {
-        use std::fmt::Write as _;
-        if config.service.qos.is_empty() {
-            return Ok("No QoS interfaces configured.\n".into());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+        rt.block_on(query_qos_status_async(config))
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn query_qos_status_async(config: &Config) -> Result<String, DataplaneError> {
+    use std::fmt::Write as _;
+
+    use futures::TryStreamExt;
+    use netlink_packet_route::link::{LinkAttribute, LinkMessage};
+    use netlink_packet_route::tc::{TcAttribute, TcMessage, TcStats2};
+
+    if config.service.qos.is_empty() {
+        return Ok("No QoS interfaces configured.\n".into());
+    }
+
+    let (connection, handle, _) =
+        rtnetlink::new_connection().map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+    tokio::spawn(connection);
+
+    let links: Vec<LinkMessage> = handle
+        .link()
+        .get()
+        .execute()
+        .try_collect()
+        .await
+        .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+    let qdiscs: Vec<TcMessage> = handle
+        .qdisc()
+        .get()
+        .execute()
+        .try_collect()
+        .await
+        .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+
+    let format_tc_row = |out: &mut String, label: &str, m: &TcMessage| {
+        let kind = m
+            .attributes
+            .iter()
+            .find_map(|a| match a {
+                TcAttribute::Kind(k) => Some(k.as_str()),
+                _ => None,
+            })
+            .unwrap_or("?");
+        let mut bytes = 0u64;
+        let mut pkts = 0u32;
+        let mut drops = 0u32;
+        let mut over = 0u32;
+        for a in &m.attributes {
+            match a {
+                TcAttribute::Stats(s) => {
+                    bytes = s.bytes;
+                    pkts = s.packets;
+                    drops = s.drops;
+                    over = s.overlimits;
+                }
+                TcAttribute::Stats2(list) => {
+                    for s2 in list {
+                        match s2 {
+                            TcStats2::StatsBasic(b) => {
+                                bytes = b.bytes;
+                                pkts = b.packets;
+                            }
+                            TcStats2::StatsQueue(q) => {
+                                drops = q.drops;
+                                over = q.overlimits;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
-        let mut out = String::new();
-        for (ifname, q) in &config.service.qos {
-            writeln!(out, "=== {ifname} (egress) ===").ok();
-            if let Ok(res) = std::process::Command::new("tc")
-                .args(["-s", "qdisc", "show", "dev", ifname])
-                .output()
-            {
-                out.push_str(&String::from_utf8_lossy(&res.stdout));
+        writeln!(
+            out,
+            "  {label} {kind:<8} handle={:x}:{:x} parent={:x}:{:x} sent {} ({pkts} pkts, {drops} drops, {over} overlimits)",
+            m.header.handle.major,
+            m.header.handle.minor,
+            m.header.parent.major,
+            m.header.parent.minor,
+            format_bytes(bytes),
+        )
+        .ok();
+    };
+
+    let mut out = String::new();
+    for ifname in config.service.qos.keys() {
+        let ifb_name = format!("ifb_{ifname}");
+        for (tag, dev_name) in [("egress", ifname.as_str()), ("ingress", ifb_name.as_str())] {
+            let Some(idx) = links.iter().find_map(|l| {
+                l.attributes
+                    .iter()
+                    .any(|a| matches!(a, LinkAttribute::IfName(n) if n == dev_name))
+                    .then_some(l.header.index as i32)
+            }) else {
+                continue;
+            };
+            writeln!(out, "=== {dev_name} ({tag}) ===").ok();
+            for qm in qdiscs.iter().filter(|m| m.header.index == idx) {
+                format_tc_row(&mut out, "qdisc", qm);
             }
-            if !q.host.is_empty()
-                && let Ok(res) = std::process::Command::new("tc")
-                    .args(["-s", "class", "show", "dev", ifname])
-                    .output()
-                && !res.stdout.is_empty()
+            if let Ok(classes) = handle
+                .traffic_class(idx)
+                .get()
+                .execute()
+                .try_collect::<Vec<TcMessage>>()
+                .await
             {
-                out.push_str(&String::from_utf8_lossy(&res.stdout));
-            }
-            let ifb = format!("ifb_{ifname}");
-            if let Ok(res) = std::process::Command::new("tc")
-                .args(["-s", "qdisc", "show", "dev", &ifb])
-                .output()
-                && !res.stdout.is_empty()
-            {
-                writeln!(out, "=== {ifname} -> {ifb} (ingress) ===").ok();
-                out.push_str(&String::from_utf8_lossy(&res.stdout));
-                if !q.host.is_empty()
-                    && let Ok(cls) = std::process::Command::new("tc")
-                        .args(["-s", "class", "show", "dev", &ifb])
-                        .output()
-                    && !cls.stdout.is_empty()
-                {
-                    out.push_str(&String::from_utf8_lossy(&cls.stdout));
+                for cm in &classes {
+                    format_tc_row(&mut out, "class", cm);
                 }
             }
         }
-        Ok(out)
     }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,8 +671,6 @@ pub fn parse_conntrack_accounting(contents: &str) -> Vec<HostBandwidth> {
     let mut by_ip: BTreeMap<String, HostBandwidth> = BTreeMap::new();
     for line in contents.lines() {
         let tokens: Vec<&str> = line.split_whitespace().collect();
-        // Each conntrack line has original tuple (first src=/dst=/packets=/bytes=)
-        // and reply tuple (second src=/dst=/packets=/bytes=).
         let mut srcs = Vec::new();
         let mut pkts = Vec::new();
         let mut bytes = Vec::new();
@@ -446,6 +740,7 @@ pub fn query_bandwidth_report(section: Option<&str>) -> Result<String, Dataplane
     #[cfg(target_os = "linux")]
     {
         use std::fmt::Write as _;
+
         let show_ifaces = matches!(section, None | Some("interfaces"));
         let show_hosts = matches!(section, None | Some("hosts"));
         let mut out = String::new();
@@ -513,12 +808,10 @@ pub fn query_bandwidth_report(section: Option<&str>) -> Result<String, Dataplane
 
 #[cfg(test)]
 mod tests {
-    use bramble_config::schema::QosHostConfig;
-
     use super::*;
 
     #[test]
-    fn builds_cake_egress_and_ingress_args() {
+    fn builds_cake_and_htb_netlink_payloads() {
         let cfg = QosInterfaceConfig {
             download_mbps: Some(300),
             upload_mbps: Some(50),
@@ -526,44 +819,17 @@ mod tests {
             ack_filter: true,
             ..Default::default()
         };
-        let up = build_cake_args("eth0", 50, &cfg, false);
-        assert_eq!(
-            up,
-            vec![
-                "qdisc", "replace", "dev", "eth0", "root", "cake", "bandwidth", "50mbit",
-                "diffserv4", "overhead", "18", "ack-filter"
-            ]
-        );
-        let down = build_cake_args("ifb_eth0", 300, &cfg, true);
-        assert!(down.contains(&"ingress".to_owned()));
-        assert!(down.contains(&"300mbit".to_owned()));
-    }
+        let cake = build_cake_options_nla(50, &cfg, false);
+        assert!(!cake.is_empty());
+        assert_eq!(cake.len() % 4, 0);
 
-    #[test]
-    fn builds_htb_fq_codel_per_host_commands() {
-        let mut cfg = QosInterfaceConfig {
-            download_mbps: Some(500),
-            upload_mbps: Some(100),
-            ..Default::default()
-        };
-        cfg.host.insert(
-            "10.10.1.50".into(),
-            QosHostConfig {
-                download_mbps: Some(50),
-                upload_mbps: Some(25),
-                ceil_download_mbps: Some(100),
-                ..Default::default()
-            },
-        );
-        let dl_cmds = build_htb_commands("ifb_eth1", 500, &cfg, true);
-        assert!(dl_cmds.iter().any(|c| c.contains(&"htb".to_owned())));
-        assert!(dl_cmds.iter().any(|c| c.contains(&"fq_codel".to_owned())));
-        assert!(
-            dl_cmds
-                .iter()
-                .any(|c| c.contains(&"dst".to_owned()) && c.contains(&"10.10.1.50".to_owned()))
-        );
-        assert!(dl_cmds.iter().any(|c| c.contains(&"100mbit".to_owned())));
+        let init = build_htb_init_nla(0x999);
+        assert_eq!(init.len(), 20);
+
+        let (parms, r64, c64) = build_htb_class_parms(100, 200);
+        assert_eq!(parms.len(), 44);
+        assert_eq!(r64, 12_500_000);
+        assert_eq!(c64, 25_000_000);
     }
 
     #[test]

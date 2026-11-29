@@ -30,6 +30,7 @@ if [ -d "/lib/modules/$KVER" ]; then
         modprobe "$mod" 2>/dev/null || true
     done
 fi
+[ -e /dev/ppp ] || mknod /dev/ppp c 108 0 2>/dev/null || true
 
 # Wait up to 5s for block devices (especially USB storage) to settle, then mount BRAMBLE_CFG
 CFG_DEV=""

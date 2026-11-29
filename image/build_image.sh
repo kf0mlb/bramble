@@ -45,26 +45,6 @@ BLKID_BIN="$(command -v blkid)"
 cp "$BLKID_BIN" "$ROOTFS/sbin/blkid"
 chmod +x "$ROOTFS/sbin/blkid"
 
-# Copy tc (iproute2) for SQM/CAKE QoS shaping if installed
-TC_BIN="$(command -v tc || true)"
-if [[ -n "$TC_BIN" ]]; then
-    cp "$TC_BIN" "$ROOTFS/sbin/tc"
-    chmod +x "$ROOTFS/sbin/tc"
-fi
-
-# Copy pppd + rp-pppoe.so plugin for PPPoE WAN/VIF support if installed
-PPPD_BIN="$(command -v pppd || true)"
-RP_PPPOE_SO="$(find /usr/lib/pppd -name 'rp-pppoe.so' 2>/dev/null | head -n 1 || true)"
-if [[ -n "$PPPD_BIN" ]]; then
-    cp "$PPPD_BIN" "$ROOTFS/usr/sbin/pppd"
-    chmod +x "$ROOTFS/usr/sbin/pppd"
-    if [[ -n "$RP_PPPOE_SO" && -f "$RP_PPPOE_SO" ]]; then
-        dest="$ROOTFS$(dirname "$RP_PPPOE_SO")"
-        mkdir -p "$dest"
-        cp -L "$RP_PPPOE_SO" "$dest/"
-    fi
-fi
-
 cp "$BIN" "$ROOTFS/usr/bin/brambled"
 chmod +x "$ROOTFS/usr/bin/brambled"
 
@@ -72,9 +52,6 @@ chmod +x "$ROOTFS/usr/bin/brambled"
 {
     ldd "$BIN"
     ldd "$BLKID_BIN"
-    if [[ -n "$TC_BIN" ]]; then ldd "$TC_BIN"; fi
-    if [[ -n "$PPPD_BIN" ]]; then ldd "$PPPD_BIN"; fi
-    if [[ -n "$RP_PPPOE_SO" ]]; then ldd "$RP_PPPOE_SO"; fi
 } | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do
     if [[ -f "$lib" ]]; then
         dest="$ROOTFS$(dirname "$lib")"
