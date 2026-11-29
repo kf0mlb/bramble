@@ -439,13 +439,7 @@ pub fn render_curly(config: &Config) -> String {
     }
 
     // nat
-    let pf = &config.nat.port_forward;
-    let has_pf = pf.wan_interface.is_some()
-        || !pf.lan_interface.is_empty()
-        || !pf.auto_firewall
-        || pf.hairpin_nat
-        || !pf.rules.is_empty();
-    if !config.nat.source.is_empty() || !config.nat.destination.is_empty() || has_pf {
+    if !config.nat.source.is_empty() || !config.nat.destination.is_empty() {
         writeln!(out, "nat {{").ok();
         if !config.nat.source.is_empty() {
             writeln!(out, "    source {{").ok();
@@ -491,50 +485,6 @@ pub fn render_curly(config: &Config) -> String {
                 }
                 if rule.hairpin {
                     writeln!(out, "            hairpin true").ok();
-                }
-                if rule.disable {
-                    writeln!(out, "            disable").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
-        if has_pf {
-            writeln!(out, "    port-forward {{").ok();
-            if let Some(wan) = &pf.wan_interface {
-                writeln!(out, "        wan-interface {}", quote(wan)).ok();
-            }
-            for lan in &pf.lan_interface {
-                writeln!(out, "        lan-interface {}", quote(lan)).ok();
-            }
-            writeln!(
-                out,
-                "        auto-firewall {}",
-                if pf.auto_firewall { "enable" } else { "disable" }
-            )
-            .ok();
-            writeln!(
-                out,
-                "        hairpin-nat {}",
-                if pf.hairpin_nat { "enable" } else { "disable" }
-            )
-            .ok();
-            for (rnum, rule) in &pf.rules {
-                writeln!(out, "        rule {rnum} {{").ok();
-                if let Some(desc) = &rule.description {
-                    writeln!(out, "            description {}", quote(desc)).ok();
-                }
-                if let Some(proto) = &rule.protocol {
-                    writeln!(out, "            protocol {}", quote(proto)).ok();
-                }
-                if let Some(op) = &rule.original_port {
-                    writeln!(out, "            original-port {}", quote(op)).ok();
-                }
-                if let Some(addr) = &rule.forward_to_address {
-                    writeln!(out, "            forward-to address {}", quote(addr)).ok();
-                }
-                if let Some(port) = &rule.forward_to_port {
-                    writeln!(out, "            forward-to port {}", quote(port)).ok();
                 }
                 if rule.disable {
                     writeln!(out, "            disable").ok();
@@ -1053,39 +1003,6 @@ pub fn render_commands(config: &Config) -> String {
         }
         if rule.disable {
             writeln!(out, "set nat destination rule {rnum} disable").ok();
-        }
-    }
-    let pf = &config.nat.port_forward;
-    if let Some(wan) = &pf.wan_interface {
-        writeln!(out, "set nat port-forward wan-interface {}", quote(wan)).ok();
-    }
-    for lan in &pf.lan_interface {
-        writeln!(out, "set nat port-forward lan-interface {}", quote(lan)).ok();
-    }
-    if !pf.auto_firewall {
-        writeln!(out, "set nat port-forward auto-firewall disable").ok();
-    }
-    if pf.hairpin_nat {
-        writeln!(out, "set nat port-forward hairpin-nat enable").ok();
-    }
-    for (rnum, rule) in &pf.rules {
-        if let Some(desc) = &rule.description {
-            writeln!(out, "set nat port-forward rule {rnum} description {}", quote(desc)).ok();
-        }
-        if let Some(proto) = &rule.protocol {
-            writeln!(out, "set nat port-forward rule {rnum} protocol {}", quote(proto)).ok();
-        }
-        if let Some(op) = &rule.original_port {
-            writeln!(out, "set nat port-forward rule {rnum} original-port {}", quote(op)).ok();
-        }
-        if let Some(addr) = &rule.forward_to_address {
-            writeln!(out, "set nat port-forward rule {rnum} forward-to address {}", quote(addr)).ok();
-        }
-        if let Some(port) = &rule.forward_to_port {
-            writeln!(out, "set nat port-forward rule {rnum} forward-to port {}", quote(port)).ok();
-        }
-        if rule.disable {
-            writeln!(out, "set nat port-forward rule {rnum} disable").ok();
         }
     }
 

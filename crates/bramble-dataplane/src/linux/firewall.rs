@@ -177,7 +177,6 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
         add_flowtable_offload_rule(&mut batch, &forward_chain)?;
     }
     add_conntrack_rules(&mut batch, &forward_chain)?;
-    add_port_forward_auto_allows(&mut batch, &forward_chain, plan)?;
     if plan.syn_flood_protection {
         add_syn_flood_protection(&mut batch, &forward_chain);
     }
@@ -469,33 +468,6 @@ fn add_dnat_l4_and_action(
                 ip_register: Register::Reg1,
                 port_register: port_reg,
             });
-        }
-    }
-    Ok(())
-}
-
-fn add_port_forward_auto_allows<'a>(
-    batch: &mut Batch,
-    forward_chain: &'a Chain<'a>,
-    plan: &FirewallPlan,
-) -> Result<(), DataplaneError> {
-    for allow in &plan.port_forward_allows {
-        for pnum in expand_protocols(allow.protocol.as_deref())? {
-            let mut r = Rule::new(forward_chain);
-            if let Some(iif) = &allow.inbound_interface {
-                r.add_expr(&nft_expr!(meta iifname));
-                r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(iif)?.as_slice()));
-            }
-            add_cidr_match(&mut r, &allow.target_address, false)?;
-            if let Some(p) = pnum {
-                r.add_expr(&nft_expr!(meta l4proto));
-                r.add_expr(&Cmp::new(CmpOp::Eq, &[p][..]));
-            }
-            if let Some(tp) = &allow.target_port {
-                add_l4_dport_match(&mut r, pnum, tp)?;
-            }
-            r.add_expr(&Verdict::Accept);
-            batch.add(&r, MsgType::Add);
         }
     }
     Ok(())

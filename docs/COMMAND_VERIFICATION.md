@@ -73,4 +73,4 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [ ] LACP bonding (`set interfaces bonding bond0 mode 802.3ad` + `member` + `lacp-rate` + `vif`)
 - [ ] Layer-2 bridging (`set interfaces bridge br0 stp true` + `member` + `address`)
 - [ ] PPPoE client (`set interfaces ethernet eth0 vif 201 pppoe 0 user-id ... password ...`)
-- [ ] Port forwarding & Hairpin NAT (`set nat port-forward ...` + `set nat destination rule ... hairpin true`)
+- [ ] DNAT & Hairpin NAT (`set nat destination rule ... hairpin true` + `set firewall policy from wan to lan ...`)

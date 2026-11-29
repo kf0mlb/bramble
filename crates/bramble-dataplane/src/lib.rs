@@ -241,26 +241,22 @@ mod tests {
     }
 
     #[test]
-    fn firewall_plan_compiles_port_forward_and_hairpin_nat() {
+    fn firewall_plan_compiles_dnat_and_hairpin_nat() {
         let mut store = ConfigStore::default();
         store.set(&tok("firewall zone wan interface eth0")).unwrap();
         store.set(&tok("firewall zone lan interface eth1")).unwrap();
-        store.set(&tok("nat port-forward wan-interface eth0")).unwrap();
-        store.set(&tok("nat port-forward hairpin-nat enable")).unwrap();
-        store.set(&tok("nat port-forward rule 1 protocol tcp")).unwrap();
-        store.set(&tok("nat port-forward rule 1 original-port 443")).unwrap();
-        store.set(&tok("nat port-forward rule 1 forward-to address 10.10.1.50")).unwrap();
-        store.set(&tok("nat port-forward rule 1 forward-to port 8443")).unwrap();
+        store.set(&tok("nat destination rule 10 inbound-interface eth0")).unwrap();
+        store.set(&tok("nat destination rule 10 protocol tcp")).unwrap();
+        store.set(&tok("nat destination rule 10 destination port 443")).unwrap();
+        store.set(&tok("nat destination rule 10 translation address 10.10.1.50")).unwrap();
+        store.set(&tok("nat destination rule 10 translation port 8443")).unwrap();
+        store.set(&tok("nat destination rule 10 hairpin true")).unwrap();
         store.commit().unwrap();
 
         let plan = compile_firewall_plan(store.running());
         assert_eq!(plan.dnat_rules.len(), 1);
         assert!(plan.dnat_rules[0].1.hairpin);
         assert_eq!(plan.dnat_rules[0].1.translation_port.as_deref(), Some("8443"));
-        assert_eq!(plan.port_forward_allows.len(), 1);
-        assert_eq!(plan.port_forward_allows[0].target_address, "10.10.1.50");
-        assert_eq!(plan.port_forward_allows[0].target_port.as_deref(), Some("8443"));
-        // Falls back to non-WAN zone interfaces when lan-interface is omitted.
         assert_eq!(plan.hairpin_lan_interfaces, vec!["eth1"]);
     }
 }

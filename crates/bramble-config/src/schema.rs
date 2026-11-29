@@ -255,21 +255,6 @@ impl Config {
             }
         }
 
-        if !self.nat.port_forward.rules.is_empty()
-            && self.nat.port_forward.wan_interface.is_none()
-        {
-            return Err(ConfigError::Validation(
-                "nat port-forward requires `wan-interface` when rules are configured".into(),
-            ));
-        }
-        for (&rnum, rule) in &self.nat.port_forward.rules {
-            if !rule.disable && rule.forward_to_address.is_none() {
-                return Err(ConfigError::Validation(format!(
-                    "nat port-forward rule {rnum} requires `forward-to address`"
-                )));
-            }
-        }
-
         Ok(())
     }
 
@@ -848,13 +833,12 @@ pub struct RuleEndpoint {
     pub geoip: Option<String>,
 }
 
-/// Source, destination, and port-forwarding NAT configuration.
+/// Source and destination NAT configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NatConfig {
     pub source: BTreeMap<u32, SourceNatRule>,
     pub destination: BTreeMap<u32, DestNatRule>,
-    pub port_forward: PortForwardConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -889,47 +873,6 @@ pub struct DestNatRule {
     pub translation_port: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hairpin: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub disable: bool,
-}
-
-/// EdgeOS/VyOS-style port-forwarding configuration with optional Hairpin NAT and auto-firewall.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PortForwardConfig {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wan_interface: Option<String>,
-    pub lan_interface: Vec<String>,
-    pub auto_firewall: bool,
-    pub hairpin_nat: bool,
-    pub rules: BTreeMap<u32, PortForwardRule>,
-}
-
-impl Default for PortForwardConfig {
-    fn default() -> Self {
-        Self {
-            wan_interface: None,
-            lan_interface: Vec::new(),
-            auto_firewall: true,
-            hairpin_nat: false,
-            rules: BTreeMap::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PortForwardRule {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub protocol: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub original_port: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub forward_to_address: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub forward_to_port: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disable: bool,
 }
