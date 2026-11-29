@@ -67,13 +67,13 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [ ] Login banners (`set system login banner pre-login | motd | post-login <text>`)
 
 ## 9. Milestone 7 (`0.7.0`) — Performance & Multi-WAN
-- [ ] `nf_tables` flowtable offload (`set firewall flowtable-offload software|hardware`)
-- [ ] SQM/CAKE QoS (`set service qos interface eth0 download 300` / `upload 50` + `show qos`)
-- [ ] 802.1Q VLANs (`set interfaces ethernet eth0 vif 201 address dhcp`)
+- [x] `nf_tables` flowtable offload (`set firewall flowtable-offload software|hardware`)
+- [x] SQM/CAKE QoS (`set service qos interface eth0 download 300` / `upload 50` + `show qos`)
+- [x] 802.1Q VLANs (`set interfaces ethernet eth0 vif 201 address dhcp`)
 - [ ] LACP bonding (`set interfaces bonding bond0 mode 802.3ad` + `member` + `lacp-rate` + `vif`)
 - [ ] Layer-2 bridging (`set interfaces bridge br0 stp true` + `member` + `address`)
 - [ ] PPPoE client (`set interfaces ethernet eth0 vif 201 pppoe 0 user-id ... password ...`)
 - [ ] DNAT & Hairpin NAT (`set nat destination rule ... hairpin true` + `set firewall policy from wan to lan ...`)
-- [ ] Per-host HTB/FQ-CoDel & bandwidth accounting (`set service qos interface eth1 host ...` + `show bandwidth`)
+- [x] Per-host HTB/FQ-CoDel & bandwidth accounting (`set service qos interface eth1 host ...` + `show bandwidth`)
 - [ ] Dual-WAN failover & PBR (`set routing table 20 ...`, `set routing policy rule 10 ...`, `set routing wan-failover ...`, `show wan-failover`)
 - [ ] VRRP HA (`set service vrrp group lan1 ...`, `show vrrp`)

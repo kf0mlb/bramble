@@ -2448,17 +2448,21 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["interfaces", "ethernet", _, "description"] => {
             vec![PathOption::new("<text>", "Quoted description string")]
         }
-        ["interfaces", "ethernet", ifname, "vif"] => config
-            .interfaces
-            .ethernet
-            .get(*ifname)
-            .map(|e| {
-                e.vif
-                    .keys()
-                    .map(|v| PathOption::new(v.to_string(), "Configured VLAN ID"))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        ["interfaces", "ethernet", ifname, "vif"] => {
+            let mut opts: Vec<PathOption> = config
+                .interfaces
+                .ethernet
+                .get(*ifname)
+                .map(|e| {
+                    e.vif
+                        .keys()
+                        .map(|v| PathOption::new(v.to_string(), "Configured VLAN ID"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            opts.insert(0, PathOption::new("<1-4094>", "802.1Q VLAN ID (1-4094)"));
+            opts
+        }
         ["interfaces", "ethernet" | "bonding", _, "vif", _] => vec![
             PathOption::new("description", "VLAN description"),
             PathOption::new("mtu", "VLAN MTU in bytes (68-9216)"),
@@ -2540,17 +2544,21 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             .keys()
             .map(|k| PathOption::new(k, "Ethernet member interface"))
             .collect(),
-        ["interfaces", "bonding", ifname, "vif"] => config
-            .interfaces
-            .bonding
-            .get(*ifname)
-            .map(|b| {
-                b.vif
-                    .keys()
-                    .map(|v| PathOption::new(v.to_string(), "Configured VLAN ID"))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        ["interfaces", "bonding", ifname, "vif"] => {
+            let mut opts: Vec<PathOption> = config
+                .interfaces
+                .bonding
+                .get(*ifname)
+                .map(|b| {
+                    b.vif
+                        .keys()
+                        .map(|v| PathOption::new(v.to_string(), "Configured VLAN ID"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            opts.insert(0, PathOption::new("<1-4094>", "802.1Q VLAN ID (1-4094)"));
+            opts
+        }
         ["interfaces", "bridge"] => config
             .interfaces
             .bridge
