@@ -42,7 +42,7 @@ fn pad_ifname(name: &str) -> Result<[u8; IFNAMSIZ], DataplaneError> {
     Ok(buf)
 }
 
-fn send_batch(batch: FinalizedBatch) -> Result<(), DataplaneError> {
+fn open_netfilter_socket() -> Result<mnl::Socket, DataplaneError> {
     use std::os::unix::io::AsRawFd;
 
     let sock = mnl::Socket::new(mnl::Bus::Netfilter)
@@ -60,6 +60,11 @@ fn send_batch(batch: FinalizedBatch) -> Result<(), DataplaneError> {
             std::mem::size_of::<libc::timeval>() as libc::socklen_t,
         );
     }
+    Ok(sock)
+}
+
+fn send_batch(batch: FinalizedBatch) -> Result<(), DataplaneError> {
+    let sock = open_netfilter_socket()?;
     let portid = sock.portid();
 
     sock.send_all(&batch)
@@ -101,15 +106,31 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     let table_name = cstr(TABLE_NAME)?;
     let table = Table::new(&table_name, ProtoFamily::Inet);
 
-    // Step 1: Ensure `inet bramble` exists so the delete+recreate batch below is always atomic.
+    // Step 1: Ensure `inet bramble` exists, then atomically delete and recreate it.
     let mut init_batch = Batch::new();
     init_batch.add(&table, MsgType::Add);
     send_batch(init_batch.finalize())?;
 
-    // Step 2: Atomically delete and recreate `inet bramble` with all chains & rules.
+    let mut reset_batch = Batch::new();
+    reset_batch.add(&table, MsgType::Del);
+    reset_batch.add(&table, MsgType::Add);
+    send_batch(reset_batch.finalize())?;
+
+    // Step 2: Create flowtable BEFORE adding `flow offload @ft_fastpath` rules.
+    let mut flowtable_ready = false;
+    if plan.flowtable_offload != bramble_config::FlowtableOffloadMode::Off
+        && !plan.iface_to_zone.is_empty()
+    {
+        let devs: Vec<&str> = plan.iface_to_zone.keys().map(String::as_str).collect();
+        let hw = plan.flowtable_offload == bramble_config::FlowtableOffloadMode::Hardware;
+        if create_flowtable(&devs, hw).is_ok() {
+            flowtable_ready = true;
+        } else if hw && create_flowtable(&devs, false).is_ok() {
+            flowtable_ready = true;
+        }
+    }
+
     let mut batch = Batch::new();
-    batch.add(&table, MsgType::Del);
-    batch.add(&table, MsgType::Add);
 
     // Create object chains (`obj_<name>_s` / `_d`) before zone-pair chains so rules can jump to them.
     for obj_name in &plan.object_names {
@@ -171,9 +192,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     forward_chain.set_type(ChainType::Filter);
     forward_chain.set_policy(Policy::Drop);
     batch.add(&forward_chain, MsgType::Add);
-    if plan.flowtable_offload != bramble_config::FlowtableOffloadMode::Off
-        && !plan.iface_to_zone.is_empty()
-    {
+    if flowtable_ready {
         add_flowtable_offload_rule(&mut batch, &forward_chain)?;
     }
     add_conntrack_rules(&mut batch, &forward_chain)?;
@@ -359,21 +378,6 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
 
     send_batch(batch.finalize())?;
 
-    if plan.flowtable_offload != bramble_config::FlowtableOffloadMode::Off
-        && !plan.iface_to_zone.is_empty()
-    {
-        let devs: Vec<&str> = plan.iface_to_zone.keys().map(String::as_str).collect();
-        let hw = plan.flowtable_offload == bramble_config::FlowtableOffloadMode::Hardware;
-        if let Err(err) = create_flowtable(&devs, hw) {
-            if hw {
-                // Fall back to software flowtable if NIC doesn't support hw offload.
-                let _ = create_flowtable(&devs, false);
-            } else {
-                return Err(err);
-            }
-        }
-    }
-
     Ok(())
 }
 
@@ -551,8 +555,21 @@ fn push_nla(buf: &mut Vec<u8>, attr_type: u16, payload: &[u8]) {
     }
 }
 
+fn batch_ctrl_msg(msg_type: u16, seq: u32) -> [u8; 20] {
+    let mut m = [0u8; 20];
+    m[0..4].copy_from_slice(&20u32.to_ne_bytes());
+    m[4..6].copy_from_slice(&msg_type.to_ne_bytes());
+    m[6..8].copy_from_slice(&(libc::NLM_F_REQUEST as u16).to_ne_bytes());
+    m[8..12].copy_from_slice(&seq.to_ne_bytes());
+    // nfgenmsg: nfgen_family = 0, version = 0, res_id = NFNL_SUBSYS_NFTABLES (10) in BE
+    m[18..20].copy_from_slice(&10u16.to_be_bytes());
+    m
+}
+
 fn create_flowtable(devices: &[&str], hw_offload: bool) -> Result<(), DataplaneError> {
     const NFNL_SUBSYS_NFTABLES: u16 = 10;
+    const NFNL_MSG_BATCH_BEGIN: u16 = 0x0010;
+    const NFNL_MSG_BATCH_END: u16 = 0x0011;
     const NFT_MSG_NEWFLOWTABLE: u16 = 23;
     const NFTA_FLOWTABLE_TABLE: u16 = 1;
     const NFTA_FLOWTABLE_NAME: u16 = 2;
@@ -591,32 +608,39 @@ fn create_flowtable(devices: &[&str], hw_offload: bool) -> Result<(), DataplaneE
         push_nla(&mut attrs, NFTA_FLOWTABLE_FLAGS, &1u32.to_be_bytes());
     }
 
-    let total_len = (16 + 4 + attrs.len()) as u32;
-    let mut msg = Vec::with_capacity(total_len as usize);
-    msg.extend_from_slice(&total_len.to_ne_bytes());
-    msg.extend_from_slice(&((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWFLOWTABLE).to_ne_bytes());
+    let ft_len = (16 + 4 + attrs.len()) as u32;
+    let mut ft_msg = Vec::with_capacity(ft_len as usize);
+    ft_msg.extend_from_slice(&ft_len.to_ne_bytes());
+    ft_msg.extend_from_slice(&((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWFLOWTABLE).to_ne_bytes());
     let flags = (libc::NLM_F_REQUEST | libc::NLM_F_CREATE | libc::NLM_F_ACK) as u16;
-    msg.extend_from_slice(&flags.to_ne_bytes());
-    msg.extend_from_slice(&1u32.to_ne_bytes());
-    msg.extend_from_slice(&0u32.to_ne_bytes());
-    msg.push(1); // NFPROTO_INET
-    msg.push(0);
-    msg.extend_from_slice(&0u16.to_ne_bytes());
-    msg.extend_from_slice(&attrs);
+    ft_msg.extend_from_slice(&flags.to_ne_bytes());
+    ft_msg.extend_from_slice(&1u32.to_ne_bytes());
+    ft_msg.extend_from_slice(&0u32.to_ne_bytes());
+    ft_msg.push(1); // NFPROTO_INET
+    ft_msg.push(0);
+    ft_msg.extend_from_slice(&0u16.to_ne_bytes());
+    ft_msg.extend_from_slice(&attrs);
 
-    let sock = mnl::Socket::new(mnl::Bus::Netfilter)
-        .map_err(|e| DataplaneError::Nftables(format!("open netfilter socket: {e}")))?;
+    let mut batch_buf = Vec::with_capacity(20 + ft_msg.len() + 20);
+    batch_buf.extend_from_slice(&batch_ctrl_msg(NFNL_MSG_BATCH_BEGIN, 0));
+    batch_buf.extend_from_slice(&ft_msg);
+    batch_buf.extend_from_slice(&batch_ctrl_msg(NFNL_MSG_BATCH_END, 2));
+
+    let sock = open_netfilter_socket()?;
     let portid = sock.portid();
-    sock.send(&msg)
-        .map_err(|e| DataplaneError::Nftables(format!("send NEWFLOWTABLE: {e}")))?;
+    sock.send_all(&batch_buf)
+        .map_err(|e| DataplaneError::Nftables(format!("send NEWFLOWTABLE batch: {e}")))?;
     let mut buf = vec![0u8; 4096];
-    if let Ok(len) = sock.recv(&mut buf)
-        && len > 0
-        && let Err(e) = mnl::cb_run(&buf[..len], 1, portid)
-    {
-        return Err(DataplaneError::Nftables(format!(
-            "kernel rejected flowtable: {e}"
-        )));
+    while let Some(len) = sock.recv(&mut buf).ok().filter(|&n| n > 0) {
+        match mnl::cb_run(&buf[..len], 0, portid) {
+            Ok(mnl::CbResult::Stop) => break,
+            Ok(mnl::CbResult::Ok) => continue,
+            Err(e) => {
+                return Err(DataplaneError::Nftables(format!(
+                    "kernel rejected flowtable: {e}"
+                )));
+            }
+        }
     }
     Ok(())
 }
