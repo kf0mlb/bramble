@@ -196,6 +196,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             "vpn",
             "snmp",
             "metrics",
+            "api",
             "mdns",
             "ssdp",
             "bgp",

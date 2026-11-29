@@ -768,6 +768,9 @@ pub fn render_curly(config: &Config) -> String {
         || config.service.metrics.enable
         || !config.service.mdns.repeater.interface.is_empty()
         || !config.service.ssdp_relay.interface.is_empty()
+        || config.service.api.enable
+        || config.service.api.listen_address.is_some()
+        || config.service.api.port != 8080
     {
         writeln!(out, "service {{").ok();
         let d = &config.service.dhcp_server;
@@ -1066,6 +1069,23 @@ pub fn render_curly(config: &Config) -> String {
             }
             if ssdp.disable {
                 writeln!(out, "        disable").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let api = &config.service.api;
+        if api.enable || api.listen_address.is_some() || api.port != 8080 || api.cors_allow_origin.is_some() {
+            writeln!(out, "    api {{").ok();
+            if api.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            if let Some(la) = &api.listen_address {
+                writeln!(out, "        listen-address {}", quote(la)).ok();
+            }
+            if api.port != 8080 {
+                writeln!(out, "        port {}", api.port).ok();
+            }
+            if let Some(cors) = &api.cors_allow_origin {
+                writeln!(out, "        cors-allow-origin {}", quote(cors)).ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -2063,6 +2083,19 @@ pub fn render_commands(config: &Config) -> String {
     }
     if config.service.ssdp_relay.disable {
         writeln!(out, "set service ssdp-relay disable").ok();
+    }
+    let api = &config.service.api;
+    if api.enable {
+        writeln!(out, "set service api enable true").ok();
+    }
+    if let Some(la) = &api.listen_address {
+        writeln!(out, "set service api listen-address {}", quote(la)).ok();
+    }
+    if api.port != 8080 {
+        writeln!(out, "set service api port {}", api.port).ok();
+    }
+    if let Some(cors) = &api.cors_allow_origin {
+        writeln!(out, "set service api cors-allow-origin {}", quote(cors)).ok();
     }
 
     for (gname, grp) in &config.vpn.ipsec.ike_group {

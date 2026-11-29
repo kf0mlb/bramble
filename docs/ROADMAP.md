@@ -79,7 +79,7 @@
 - [x] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint
 
 ## Milestone 9 (0.9.0) — API & Management UI
-- [ ] REST/WebSocket API for a future Web UI or WinBox-style desktop client
+- [x] REST/WebSocket API for a future Web UI or WinBox-style desktop client
 
 ## Milestone 10 (0.10.0) — New Hardware Platforms
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)

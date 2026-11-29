@@ -863,4 +863,24 @@ mod tests {
         store.set(&tok("routing ipv6 dhcpv6-pd eth0 prefix-length 32")).unwrap();
         assert!(store.commit().is_err());
     }
+
+    #[test]
+    fn service_api_config_and_render() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("service api enable true")).unwrap();
+        store.set(&tok("service api listen-address 10.10.1.1")).unwrap();
+        store.set(&tok("service api port 8443")).unwrap();
+        store.set(&tok("service api cors-allow-origin *")).unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service api enable true"));
+        assert!(cmds.contains("set service api listen-address 10.10.1.1"));
+        assert!(cmds.contains("set service api port 8443"));
+        assert!(cmds.contains("set service api cors-allow-origin \"*\""));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("api {"));
+        assert!(curly.contains("port 8443"));
+    }
 }

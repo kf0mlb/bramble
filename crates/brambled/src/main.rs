@@ -103,6 +103,9 @@ fn main() {
             let ssh_store = Arc::clone(&store);
             let ssh_cfg_path = Some(args.config_path.clone());
             let ssh_svc = Some(Arc::clone(&mgr));
+            let api_store = Arc::clone(&store);
+            let api_cfg_path = Some(args.config_path.clone());
+            let api_svc = Some(Arc::clone(&mgr));
             mgr.runtime().spawn(async move {
                 if let Err(err) = bramble_cli::ssh::run_ssh_server(
                     ssh_port,
@@ -115,6 +118,9 @@ fn main() {
                 {
                     eprintln!("ssh server error: {err}");
                 }
+            });
+            mgr.runtime().spawn(async move {
+                bramble_cli::api::run_api_server(api_store, api_cfg_path, api_svc).await;
             });
             Some(mgr)
         }

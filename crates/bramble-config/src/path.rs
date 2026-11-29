@@ -2634,6 +2634,31 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             }
             other => return Err(ConfigError::InvalidPath(format!("ssdp-relay {other}"))),
         },
+        "api" => match need(path, 1, "api field")? {
+            "enable" => config.service.api.enable = parse_bool_flag(path, 2, "api enable")?,
+            "listen-address" => {
+                let ip = need(path, 2, "listen-address")?;
+                ip.parse::<std::net::IpAddr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "listen-address".into(),
+                    value: ip.into(),
+                    reason: "expected IP address".into(),
+                })?;
+                config.service.api.listen_address = Some(ip.to_owned());
+            }
+            "port" => {
+                let s = need(path, 2, "port")?;
+                config.service.api.port = s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                    field: "port".into(),
+                    value: s.into(),
+                    reason: "expected TCP port 1-65535".into(),
+                })?;
+            }
+            "cors-allow-origin" => {
+                config.service.api.cors_allow_origin =
+                    Some(need(path, 2, "cors-allow-origin")?.to_owned());
+            }
+            other => return Err(ConfigError::InvalidPath(format!("api {other}"))),
+        },
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
     }
     Ok(())
@@ -2994,6 +3019,19 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     }
                     "disable" => config.service.ssdp_relay.disable = false,
                     other => return Err(ConfigError::InvalidPath(format!("ssdp-relay {other}"))),
+                }
+            }
+        }
+        "api" => {
+            if path.len() == 1 {
+                config.service.api = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.service.api.enable = false,
+                    "listen-address" => config.service.api.listen_address = None,
+                    "port" => config.service.api.port = 8080,
+                    "cors-allow-origin" => config.service.api.cors_allow_origin = None,
+                    other => return Err(ConfigError::InvalidPath(format!("api {other}"))),
                 }
             }
         }
@@ -4071,6 +4109,13 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("metrics", "Prometheus /metrics HTTP exporter"),
             PathOption::new("mdns", "mDNS (224.0.0.251:5353) repeater across VLANs"),
             PathOption::new("ssdp-relay", "SSDP (239.255.255.250:1900) relay across VLANs"),
+            PathOption::new("api", "REST & WebSocket Management API"),
+        ],
+        ["service", "api"] => vec![
+            PathOption::new("enable", "Enable REST & WebSocket API server"),
+            PathOption::new("listen-address", "Local IP to bind (default 0.0.0.0)"),
+            PathOption::new("port", "TCP listen port (default 8080)"),
+            PathOption::new("cors-allow-origin", "CORS Access-Control-Allow-Origin header"),
         ],
         ["service", "mdns"] => vec![PathOption::new("repeater", "mDNS multicast repeater")],
         ["service", "mdns", "repeater"] => vec![

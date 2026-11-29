@@ -1153,6 +1153,7 @@ pub struct ServiceConfig {
     pub metrics: MetricsConfig,
     pub mdns: MdnsConfig,
     pub ssdp_relay: SsdpRelayConfig,
+    pub api: ApiConfig,
 }
 
 /// VRRP active/passive high availability configuration.
@@ -1813,6 +1814,30 @@ impl Default for Dhcpv6PdConfig {
             prefix_len: 56,
             delegate_to: BTreeMap::new(),
             disable: false,
+        }
+    }
+}
+
+/// REST & WebSocket Management API configuration (`service api`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApiConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_address: Option<String>,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cors_allow_origin: Option<String>,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            listen_address: None,
+            port: 8080,
+            cors_allow_origin: None,
         }
     }
 }

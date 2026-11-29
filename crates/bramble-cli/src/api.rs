@@ -1,0 +1,625 @@
+//! Pure-Rust REST (HTTP/1.1 + JSON) & WebSocket (RFC 6455) Management API for Bramble.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use bramble_config::{ConfigStore, render_curly, render_diff, verify_password};
+use bramble_services::ServiceManager;
+use hmac::{Hmac, Mac};
+use rand_core::{OsRng, RngCore};
+use serde::{Deserialize, Serialize};
+use sha1::{Digest as Sha1Digest, Sha1};
+use sha2::Sha256;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+type HmacSha256 = Hmac<Sha256>;
+
+const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+#[derive(Deserialize)]
+struct LoginReq {
+    username: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct ConfigMutReq {
+    path: Option<Vec<String>>,
+    command: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RollbackReq {
+    revision: usize,
+}
+
+#[derive(Serialize)]
+struct ApiErrorBody {
+    error: String,
+}
+
+/// Issue a signed HMAC-SHA256 bearer token (`base64(user:exp).base64(mac)`).
+pub fn issue_token(secret: &[u8; 32], username: &str, ttl_secs: u64) -> String {
+    let exp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        + ttl_secs;
+    let payload = format!("{username}:{exp}");
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(secret).expect("hmac key");
+    mac.update(payload.as_bytes());
+    let sig = mac.finalize().into_bytes();
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    format!("{}.{}", b64.encode(payload.as_bytes()), b64.encode(sig))
+}
+
+/// Verify an HMAC-SHA256 bearer token and return the authenticated username.
+pub fn verify_token(secret: &[u8; 32], token: &str) -> Option<String> {
+    let (p_b64, s_b64) = token.split_once('.')?;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let payload_bytes = b64.decode(p_b64).ok()?;
+    let sig_bytes = b64.decode(s_b64).ok()?;
+
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(secret).ok()?;
+    mac.update(&payload_bytes);
+    mac.verify_slice(&sig_bytes).ok()?;
+
+    let payload = String::from_utf8(payload_bytes).ok()?;
+    let (user, exp_s) = payload.rsplit_once(':')?;
+    let exp: u64 = exp_s.parse().ok()?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if now > exp {
+        return None;
+    }
+    Some(user.to_owned())
+}
+
+/// Compute RFC 6455 `Sec-WebSocket-Accept` header value.
+pub fn websocket_accept_key(client_key: &str) -> String {
+    let mut hasher = Sha1::new();
+    hasher.update(client_key.trim().as_bytes());
+    hasher.update(WS_GUID.as_bytes());
+    base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+}
+
+/// Encode a UTF-8 text payload as an unmasked RFC 6455 WebSocket frame.
+pub fn encode_ws_text_frame(text: &str) -> Vec<u8> {
+    let payload = text.as_bytes();
+    let mut out = Vec::with_capacity(10 + payload.len());
+    out.push(0x81); // FIN + text frame
+    if payload.len() < 126 {
+        out.push(payload.len() as u8);
+    } else if payload.len() <= u16::MAX as usize {
+        out.push(126);
+        out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        out.push(127);
+        out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    out.extend_from_slice(payload);
+    out
+}
+
+fn json_resp(status: &str, body: &str, cors: Option<&str>) -> Vec<u8> {
+    let cors_hdr = cors
+        .map(|o| format!("Access-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"))
+        .unwrap_or_default();
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{cors_hdr}Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+fn err_resp(status: &str, msg: &str, cors: Option<&str>) -> Vec<u8> {
+    let body = serde_json::to_string(&ApiErrorBody {
+        error: msg.to_owned(),
+    })
+    .unwrap_or_else(|_| "{\"error\":\"internal error\"}".into());
+    json_resp(status, &body, cors)
+}
+
+fn split_tokens(line: &str) -> Vec<String> {
+    line.split_whitespace().map(str::to_owned).collect()
+}
+
+fn apply_commit_and_reconcile(
+    store: &Arc<Mutex<ConfigStore>>,
+    config_path: Option<&PathBuf>,
+    services: Option<&Arc<ServiceManager>>,
+) -> Result<Option<usize>, String> {
+    let (rev, running) = {
+        let mut guard = store.lock().expect("config store lock");
+        let rev = guard.commit().map_err(|e| e.to_string())?;
+        if let Some(path) = config_path {
+            guard.save_json_file(path).map_err(|e| e.to_string())?;
+        }
+        (rev, guard.running().clone())
+    };
+    if bramble_dataplane::is_supported() {
+        bramble_dataplane::reconcile_all(&running).map_err(|e| e.to_string())?;
+    }
+    if let Some(svc) = services {
+        svc.reconcile(&running).map_err(|e| e.to_string())?;
+    }
+    Ok(rev)
+}
+
+fn build_telemetry_snapshot(
+    store: &Arc<Mutex<ConfigStore>>,
+    services: Option<&Arc<ServiceManager>>,
+) -> serde_json::Value {
+    let guard = store.lock().expect("config store lock");
+    let running = guard.running();
+    let hostname = running.system.host_name.clone();
+    let revision = guard.history().last().map(|r| r.id).unwrap_or(0);
+    drop(guard);
+
+    let leases = services
+        .map(|s| s.leases().list_active().len())
+        .unwrap_or(0);
+    let ipsec_up = services
+        .map(|s| {
+            s.ipsec_status()
+                .snapshot()
+                .into_iter()
+                .filter(|t| t.state == "up")
+                .count()
+        })
+        .unwrap_or(0);
+    let bgp_est = services
+        .map(|s| {
+            s.routing_status()
+                .snapshot()
+                .bgp_peers
+                .into_iter()
+                .filter(|p| p.state == "Established")
+                .count()
+        })
+        .unwrap_or(0);
+
+    serde_json::json!({
+        "hostname": hostname,
+        "version": env!("CARGO_PKG_VERSION"),
+        "revision": revision,
+        "dhcp_active_leases": leases,
+        "ipsec_tunnels_up": ipsec_up,
+        "bgp_peers_established": bgp_est,
+    })
+}
+
+async fn handle_http_client(
+    mut stream: TcpStream,
+    secret: [u8; 32],
+    store: Arc<Mutex<ConfigStore>>,
+    config_path: Option<PathBuf>,
+    services: Option<Arc<ServiceManager>>,
+    cors: Option<String>,
+) {
+    let mut buf = vec![0u8; 65536];
+    let Ok(n) = stream.read(&mut buf).await else {
+        return;
+    };
+    if n == 0 {
+        return;
+    }
+    let raw = String::from_utf8_lossy(&buf[..n]);
+    let Some((head, body)) = raw.split_once("\r\n\r\n").or_else(|| raw.split_once("\n\n")) else {
+        return;
+    };
+    let mut lines = head.lines();
+    let req_line = lines.next().unwrap_or("");
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("/");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+
+    let mut headers: HashMap<String, String> = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+        }
+    }
+
+    let cors_ref = cors.as_deref();
+    if method == "OPTIONS" {
+        let _ = stream.write_all(&json_resp("204 No Content", "", cors_ref)).await;
+        return;
+    }
+
+    // Public login endpoint
+    if method == "POST" && path == "/api/v1/auth/login" {
+        let Ok(req) = serde_json::from_str::<LoginReq>(body) else {
+            let _ = stream
+                .write_all(&err_resp("400 Bad Request", "invalid JSON login payload", cors_ref))
+                .await;
+            return;
+        };
+        let authed = {
+            let guard = store.lock().expect("config store lock");
+            let users = &guard.running().system.login.user;
+            if users.is_empty() {
+                true
+            } else if let Some(u) = users.get(&req.username)
+                && let Some(hash) = &u.encrypted_password
+            {
+                verify_password(hash, &req.password)
+            } else {
+                false
+            }
+        };
+        if !authed {
+            let _ = stream
+                .write_all(&err_resp("401 Unauthorized", "invalid credentials", cors_ref))
+                .await;
+            return;
+        }
+        let token = issue_token(&secret, &req.username, 86_400);
+        let resp_body = serde_json::json!({ "token": token, "username": req.username }).to_string();
+        let _ = stream.write_all(&json_resp("200 OK", &resp_body, cors_ref)).await;
+        return;
+    }
+
+    // Authenticate all other /api/v1/* endpoints
+    let bearer = headers
+        .get("authorization")
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(str::to_owned)
+        .or_else(|| {
+            query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("token=").map(str::to_owned))
+        });
+    let Some(tok) = bearer else {
+        let _ = stream
+            .write_all(&err_resp("401 Unauthorized", "missing bearer token", cors_ref))
+            .await;
+        return;
+    };
+    if verify_token(&secret, &tok).is_none() {
+        let _ = stream
+            .write_all(&err_resp("401 Unauthorized", "invalid or expired token", cors_ref))
+            .await;
+        return;
+    }
+
+    // WebSocket live telemetry stream
+    if method == "GET" && path == "/api/v1/ws" {
+        if let Some(ws_key) = headers.get("sec-websocket-key") {
+            let accept = websocket_accept_key(ws_key);
+            let upgrade = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            if stream.write_all(upgrade.as_bytes()).await.is_err() {
+                return;
+            }
+            loop {
+                let snap = build_telemetry_snapshot(&store, services.as_ref());
+                let frame = encode_ws_text_frame(&snap.to_string());
+                if stream.write_all(&frame).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            return;
+        }
+        let _ = stream
+            .write_all(&err_resp("400 Bad Request", "missing Sec-WebSocket-Key", cors_ref))
+            .await;
+        return;
+    }
+
+    let reply = match (method, path) {
+        ("GET", "/api/v1/config") => {
+            let guard = store.lock().expect("config store lock");
+            let json = serde_json::json!({
+                "revision": guard.history().last().map(|r| r.id).unwrap_or(0),
+                "curly": render_curly(guard.running()),
+                "config": guard.running(),
+            });
+            json_resp("200 OK", &json.to_string(), cors_ref)
+        }
+        ("GET", "/api/v1/config/candidate") => {
+            let guard = store.lock().expect("config store lock");
+            let diff = render_diff(guard.running(), guard.candidate());
+            let json = serde_json::json!({
+                "has_changes": !diff.is_empty(),
+                "diff": diff,
+                "config": guard.candidate(),
+            });
+            json_resp("200 OK", &json.to_string(), cors_ref)
+        }
+        ("POST", "/api/v1/config/set") => match serde_json::from_str::<ConfigMutReq>(body) {
+            Ok(req) => {
+                let tokens = if let Some(p) = req.path {
+                    p
+                } else if let Some(cmd) = req.command {
+                    let t = split_tokens(&cmd);
+                    if t.first().map(String::as_str) == Some("set") {
+                        t[1..].to_vec()
+                    } else {
+                        t
+                    }
+                } else {
+                    Vec::new()
+                };
+                let mut guard = store.lock().expect("config store lock");
+                match guard.set(&tokens) {
+                    Ok(()) => json_resp("200 OK", "{\"ok\":true}", cors_ref),
+                    Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+                }
+            }
+            Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+        },
+        ("POST", "/api/v1/config/delete") => match serde_json::from_str::<ConfigMutReq>(body) {
+            Ok(req) => {
+                let tokens = if let Some(p) = req.path {
+                    p
+                } else if let Some(cmd) = req.command {
+                    let t = split_tokens(&cmd);
+                    if t.first().map(String::as_str) == Some("delete") {
+                        t[1..].to_vec()
+                    } else {
+                        t
+                    }
+                } else {
+                    Vec::new()
+                };
+                let mut guard = store.lock().expect("config store lock");
+                match guard.delete(&tokens) {
+                    Ok(()) => json_resp("200 OK", "{\"ok\":true}", cors_ref),
+                    Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+                }
+            }
+            Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+        },
+        ("POST", "/api/v1/config/commit") => {
+            match apply_commit_and_reconcile(&store, config_path.as_ref(), services.as_ref()) {
+                Ok(rev) => json_resp(
+                    "200 OK",
+                    &serde_json::json!({ "revision": rev }).to_string(),
+                    cors_ref,
+                ),
+                Err(e) => err_resp("400 Bad Request", &e, cors_ref),
+            }
+        }
+        ("POST", "/api/v1/config/discard") => {
+            let mut guard = store.lock().expect("config store lock");
+            guard.discard();
+            json_resp("200 OK", "{\"ok\":true}", cors_ref)
+        }
+        ("GET", "/api/v1/config/history") => {
+            let guard = store.lock().expect("config store lock");
+            let entries: Vec<_> = guard
+                .history()
+                .iter()
+                .map(|r| serde_json::json!({ "revision": r.id, "timestamp": r.timestamp_unix }))
+                .collect();
+            json_resp("200 OK", &serde_json::Value::Array(entries).to_string(), cors_ref)
+        }
+        ("POST", "/api/v1/config/rollback") => match serde_json::from_str::<RollbackReq>(body) {
+            Ok(req) => {
+                let res = {
+                    let mut guard = store.lock().expect("config store lock");
+                    guard.rollback(req.revision).map_err(|e| e.to_string())
+                };
+                match res {
+                    Ok(()) => match apply_commit_and_reconcile(
+                        &store,
+                        config_path.as_ref(),
+                        services.as_ref(),
+                    ) {
+                        Ok(rev) => json_resp(
+                            "200 OK",
+                            &serde_json::json!({ "revision": rev }).to_string(),
+                            cors_ref,
+                        ),
+                        Err(e) => err_resp("500 Internal Server Error", &e, cors_ref),
+                    },
+                    Err(e) => err_resp("400 Bad Request", &e, cors_ref),
+                }
+            }
+            Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+        },
+        ("GET", "/api/v1/system/status") => {
+            let snap = build_telemetry_snapshot(&store, services.as_ref());
+            json_resp("200 OK", &snap.to_string(), cors_ref)
+        }
+        ("GET", "/api/v1/interfaces") => match bramble_dataplane::query_interfaces() {
+            Ok(list) => {
+                let rows: Vec<_> = list
+                    .into_iter()
+                    .map(|i| {
+                        serde_json::json!({
+                            "name": i.name,
+                            "up": i.up,
+                            "mac": i.mac,
+                            "addresses": i.addresses,
+                        })
+                    })
+                    .collect();
+                json_resp("200 OK", &serde_json::Value::Array(rows).to_string(), cors_ref)
+            }
+            Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+        },
+        ("GET", "/api/v1/routes") => match bramble_dataplane::query_routes() {
+            Ok(list) => {
+                let rows: Vec<_> = list
+                    .into_iter()
+                    .map(|r| {
+                        serde_json::json!({
+                            "prefix": r.prefix,
+                            "next_hop": r.next_hop,
+                            "interface": r.interface,
+                        })
+                    })
+                    .collect();
+                json_resp("200 OK", &serde_json::Value::Array(rows).to_string(), cors_ref)
+            }
+            Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+        },
+        ("GET", "/api/v1/dhcp/leases") => {
+            let leases = services
+                .map(|s| s.leases().list_active())
+                .unwrap_or_default();
+            let rows: Vec<_> = leases
+                .into_iter()
+                .map(|l| {
+                    serde_json::json!({
+                        "ip": l.ip.to_string(),
+                        "mac": l.mac,
+                        "hostname": l.hostname,
+                    })
+                })
+                .collect();
+            json_resp("200 OK", &serde_json::Value::Array(rows).to_string(), cors_ref)
+        }
+        ("GET", "/api/v1/vpn/ipsec") => {
+            let guard = store.lock().expect("config store lock");
+            let text = services
+                .map(|s| bramble_services::ipsec::format_ipsec_status(guard.running(), s.ipsec_status()))
+                .unwrap_or_default();
+            json_resp("200 OK", &serde_json::json!({ "status": text }).to_string(), cors_ref)
+        }
+        ("GET", "/api/v1/routing") => {
+            let guard = store.lock().expect("config store lock");
+            let running = guard.running();
+            let (bgp, ospf, rip) = if let Some(s) = services {
+                let st = s.routing_status();
+                (
+                    bramble_services::routing_proto::format_bgp_summary(running, st),
+                    bramble_services::routing_proto::format_ospf_neighbors(running, st),
+                    bramble_services::routing_proto::format_rip_routes(running, st),
+                )
+            } else {
+                (String::new(), String::new(), String::new())
+            };
+            json_resp(
+                "200 OK",
+                &serde_json::json!({ "bgp": bgp, "ospf": ospf, "rip": rip }).to_string(),
+                cors_ref,
+            )
+        }
+        ("GET", "/api/v1/logs") => {
+            let entries = services
+                .map(|s| s.logger().recent(Some(100)))
+                .unwrap_or_default();
+            let rows: Vec<_> = entries
+                .into_iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "timestamp": e.timestamp_unix,
+                        "level": e.level.as_str(),
+                        "facility": e.facility,
+                        "message": e.message,
+                    })
+                })
+                .collect();
+            json_resp("200 OK", &serde_json::Value::Array(rows).to_string(), cors_ref)
+        }
+        _ => err_resp("404 Not Found", "unknown API endpoint", cors_ref),
+    };
+
+    let _ = stream.write_all(&reply).await;
+}
+
+/// Run the REST & WebSocket API server when `service.api.enable` is true.
+pub async fn run_api_server(
+    store: Arc<Mutex<ConfigStore>>,
+    config_path: Option<PathBuf>,
+    services: Option<Arc<ServiceManager>>,
+) {
+    let mut secret = [0u8; 32];
+    OsRng.fill_bytes(&mut secret);
+
+    let mut current_bind: Option<SocketAddr> = None;
+    let mut listener: Option<TcpListener> = None;
+
+    loop {
+        let (enable, desired_addr, cors) = {
+            let guard = store.lock().expect("config store lock");
+            let api = &guard.running().service.api;
+            let ip: IpAddr = api
+                .listen_address
+                .as_deref()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+            (api.enable, SocketAddr::new(ip, api.port), api.cors_allow_origin.clone())
+        };
+
+        if !enable {
+            listener = None;
+            current_bind = None;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+
+        if current_bind != Some(desired_addr) {
+            match TcpListener::bind(desired_addr).await {
+                Ok(l) => {
+                    if let Some(svc) = services.as_ref() {
+                        svc.logger().info(
+                            "api",
+                            format!("REST & WebSocket API listening on http://{desired_addr}/api/v1"),
+                        );
+                    }
+                    listener = Some(l);
+                    current_bind = Some(desired_addr);
+                }
+                Err(e) => {
+                    if let Some(svc) = services.as_ref() {
+                        svc.logger()
+                            .warn("api", format!("failed to bind {desired_addr}: {e}"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+            }
+        }
+
+        if let Some(ref l) = listener {
+            match tokio::time::timeout(Duration::from_secs(2), l.accept()).await {
+                Ok(Ok((stream, _))) => {
+                    let st = Arc::clone(&store);
+                    let cp = config_path.clone();
+                    let sv = services.clone();
+                    let cr = cors.clone();
+                    tokio::spawn(handle_http_client(stream, secret, st, cp, sv, cr));
+                }
+                Ok(Err(_)) | Err(_) => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bearer_token_issue_and_verify_roundtrip() {
+        let secret = [0x42u8; 32];
+        let tok = issue_token(&secret, "admin", 3600);
+        assert_eq!(verify_token(&secret, &tok).as_deref(), Some("admin"));
+        assert_eq!(verify_token(&[0x99u8; 32], &tok), None);
+    }
+
+    #[test]
+    fn websocket_accept_and_frame_encoding() {
+        // RFC 6455 Section 1.3 example key
+        assert_eq!(
+            websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+        let frame = encode_ws_text_frame("hello");
+        assert_eq!(frame, vec![0x81, 5, b'h', b'e', b'l', b'l', b'o']);
+    }
+}

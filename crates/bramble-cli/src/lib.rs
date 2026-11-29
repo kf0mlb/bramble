@@ -1,5 +1,6 @@
 //! Interactive VyOS-style CLI and command parser for Bramble.
 
+pub mod api;
 pub mod backup;
 pub mod diag;
 pub mod speedtest;
@@ -214,6 +215,10 @@ impl ShellState {
                     PathOption {
                         name: "metrics".into(),
                         description: "Show Prometheus /metrics exporter status",
+                    },
+                    PathOption {
+                        name: "api".into(),
+                        description: "Show REST & WebSocket API server status",
                     },
                     PathOption {
                         name: "mdns".into(),
@@ -891,6 +896,18 @@ impl ShellState {
                 }
                 let bind = m.listen_address.as_deref().unwrap_or("0.0.0.0");
                 Ok(format!("Prometheus /metrics exporter: http://{bind}:{}/metrics\n", m.port))
+            }
+            Some("api") => {
+                let guard = self.store.lock().expect("config store lock");
+                let api = &guard.running().service.api;
+                if !api.enable {
+                    return Ok("REST & WebSocket API is disabled.\n".into());
+                }
+                let bind = api.listen_address.as_deref().unwrap_or("0.0.0.0");
+                Ok(format!(
+                    "REST & WebSocket API: http://{bind}:{}/api/v1 (ws: /api/v1/ws)\n",
+                    api.port
+                ))
             }
             Some("mdns") => {
                 let guard = self.store.lock().expect("config store lock");
@@ -1622,6 +1639,7 @@ impl Completer for BrambleHelper {
                 "vpn",
                 "snmp",
                 "metrics",
+                "api",
                 "mdns",
                 "ssdp",
                 "bgp",
