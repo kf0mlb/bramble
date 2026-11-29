@@ -427,7 +427,7 @@ mod linux {
 
         let mut out = String::new();
         for ifname in config.interfaces.wireguard.keys() {
-            let dev = match wg_sock.get_device(DeviceInterface::from_ifname(ifname.as_str())) {
+            let dev = match wg_sock.get_device(DeviceInterface::from_name(ifname.as_str())) {
                 Ok(d) => d,
                 Err(e) => {
                     writeln!(out, "interface: {ifname} (error: {e})").ok();
