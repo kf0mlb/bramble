@@ -180,8 +180,8 @@ async fn apply_htb_tree(
     use netlink_packet_core::{NLM_F_CREATE, NLM_F_REPLACE};
     use netlink_packet_route::RouteNetlinkMessage;
     use netlink_packet_route::tc::{
-        TcAttribute, TcFilterU32, TcFilterU32Option, TcHandle, TcMessage, TcOption,
-        TcQdiscFqCodel, TcU32Key, TcU32Selector, TcU32SelectorFlag,
+        TcAttribute, TcFilterU32Option, TcHandle, TcMessage, TcOption, TcU32Key, TcU32Selector,
+        TcU32SelectorFlag,
     };
     use netlink_packet_utils::nla::DefaultNla;
 
@@ -250,7 +250,7 @@ async fn apply_htb_tree(
         major: 0x999,
         minor: 0,
     };
-    def_fq.attributes = vec![TcAttribute::Kind(TcQdiscFqCodel::KIND.into())];
+    def_fq.attributes = vec![TcAttribute::Kind("fq_codel".into())];
     tc_request(
         handle,
         RouteNetlinkMessage::NewQueueDiscipline(def_fq),
@@ -284,7 +284,7 @@ async fn apply_htb_tree(
             major: minor,
             minor: 0,
         };
-        leaf.attributes = vec![TcAttribute::Kind(TcQdiscFqCodel::KIND.into())];
+        leaf.attributes = vec![TcAttribute::Kind("fq_codel".into())];
         tc_request(
             handle,
             RouteNetlinkMessage::NewQueueDiscipline(leaf),
@@ -310,7 +310,7 @@ async fn apply_htb_tree(
                 minor: (libc::ETH_P_IP as u16).to_be(),
             });
             f.attributes = vec![
-                TcAttribute::Kind(TcFilterU32::KIND.into()),
+                TcAttribute::Kind("u32".into()),
                 TcAttribute::Options(vec![
                     TcOption::U32(TcFilterU32Option::ClassId(TcHandle {
                         major: 1,
