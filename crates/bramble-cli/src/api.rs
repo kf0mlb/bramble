@@ -39,6 +39,21 @@ struct RollbackReq {
     revision: usize,
 }
 
+#[derive(Deserialize)]
+struct CompleteReq {
+    prefix: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct HostReq {
+    host: String,
+}
+
+#[derive(Deserialize)]
+struct DhcpClearReq {
+    target: String,
+}
+
 #[derive(Serialize)]
 struct ApiErrorBody {
     error: String,
@@ -500,6 +515,113 @@ async fn handle_http_client(
                 .unwrap_or_default();
             json_resp("200 OK", &serde_json::json!({ "status": text }).to_string(), cors_ref)
         }
+        ("GET", "/api/v1/vpn/wireguard") => {
+            let guard = store.lock().expect("config store lock");
+            let text = bramble_services::wireguard::query_wireguard_status(guard.running())
+                .unwrap_or_else(|e| e.to_string());
+            json_resp(
+                "200 OK",
+                &serde_json::json!({ "status": text, "interfaces": guard.running().interfaces.wireguard }).to_string(),
+                cors_ref,
+            )
+        }
+        ("GET", "/api/v1/qos") => {
+            let guard = store.lock().expect("config store lock");
+            let text = bramble_dataplane::qos::query_qos_status(guard.running())
+                .unwrap_or_else(|e| e.to_string());
+            json_resp(
+                "200 OK",
+                &serde_json::json!({ "status": text, "qos": guard.running().service.qos }).to_string(),
+                cors_ref,
+            )
+        }
+        ("GET", "/api/v1/firewall") => {
+            let guard = store.lock().expect("config store lock");
+            let fw = &guard.running().firewall;
+            let stats = if bramble_dataplane::is_supported() {
+                bramble_dataplane::query_firewall_statistics(guard.running())
+                    .ok()
+                    .map(|rows| {
+                        rows.into_iter()
+                            .map(|r| {
+                                serde_json::json!({
+                                    "from_zone": r.from_zone,
+                                    "to_zone": r.to_zone,
+                                    "rule": r.rule_label,
+                                    "action": r.action.to_string(),
+                                    "packets": r.packets,
+                                    "bytes": r.bytes,
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+            } else {
+                None
+            };
+            json_resp(
+                "200 OK",
+                &serde_json::json!({ "firewall": fw, "statistics": stats }).to_string(),
+                cors_ref,
+            )
+        }
+        ("GET", "/api/v1/nat") => {
+            let guard = store.lock().expect("config store lock");
+            json_resp(
+                "200 OK",
+                &serde_json::json!({ "nat": guard.running().nat }).to_string(),
+                cors_ref,
+            )
+        }
+        ("POST", "/api/v1/dhcp/clear") => match serde_json::from_str::<DhcpClearReq>(body) {
+            Ok(req) => {
+                let removed = services
+                    .map(|s| {
+                        if req.target == "all" {
+                            s.leases().clear_all()
+                        } else {
+                            s.leases().clear_matching(&req.target)
+                        }
+                    })
+                    .unwrap_or(0);
+                json_resp("200 OK", &serde_json::json!({ "cleared": removed }).to_string(), cors_ref)
+            }
+            Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+        },
+        ("POST", "/api/v1/cli/complete") => match serde_json::from_str::<CompleteReq>(body) {
+            Ok(req) => {
+                let guard = store.lock().expect("config store lock");
+                let opts: Vec<_> = bramble_config::complete_path_options(guard.candidate(), &req.prefix)
+                    .into_iter()
+                    .map(|o| serde_json::json!({ "name": o.name, "description": o.description }))
+                    .collect();
+                json_resp("200 OK", &serde_json::Value::Array(opts).to_string(), cors_ref)
+            }
+            Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+        },
+        ("POST", "/api/v1/tools/wg-keygen") => {
+            match bramble_services::wireguard::generate_wireguard_keypair() {
+                Ok((priv_k, pub_k)) => json_resp(
+                    "200 OK",
+                    &serde_json::json!({ "private_key": priv_k, "public_key": pub_k }).to_string(),
+                    cors_ref,
+                ),
+                Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+            }
+        }
+        ("POST", "/api/v1/tools/ping") => match serde_json::from_str::<HostReq>(body) {
+            Ok(req) => match crate::diag::run_ping(&[req.host]) {
+                Ok(out) => json_resp("200 OK", &serde_json::json!({ "output": out }).to_string(), cors_ref),
+                Err(e) => err_resp("400 Bad Request", &e, cors_ref),
+            },
+            Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+        },
+        ("POST", "/api/v1/tools/traceroute") => match serde_json::from_str::<HostReq>(body) {
+            Ok(req) => match crate::diag::run_traceroute(&[req.host]) {
+                Ok(out) => json_resp("200 OK", &serde_json::json!({ "output": out }).to_string(), cors_ref),
+                Err(e) => err_resp("400 Bad Request", &e, cors_ref),
+            },
+            Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+        },
         ("GET", "/api/v1/routing") => {
             let guard = store.lock().expect("config store lock");
             let running = guard.running();

@@ -38,7 +38,7 @@
     display: flex;
     align-items: center;
     padding: 0 14px;
-    gap: 12px;
+    gap: 10px;
     flex-shrink: 0;
   }
   .brand { font-weight: 700; font-size: 15px; color: var(--accent); letter-spacing: 0.4px; }
@@ -65,17 +65,18 @@
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent-2); border-color: var(--accent); color: #fff; font-weight: 600; }
   button.danger { border-color: rgba(239,68,68,0.6); color: #fca5a5; }
-  input, select, textarea {
+  button.sm { padding: 2px 7px; font-size: 11px; }
+  input, select {
     background: #0b0f14;
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 4px;
-    padding: 6px 8px;
+    padding: 5px 8px;
     font-size: 12px;
   }
   .main { display: flex; flex: 1; min-height: 0; }
   nav {
-    width: 190px;
+    width: 195px;
     background: var(--panel);
     border-right: 1px solid var(--border);
     padding: 8px 6px;
@@ -97,9 +98,6 @@
     border-radius: 4px;
     cursor: pointer;
     color: var(--text);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
   }
   .nav-item:hover { background: var(--panel-2); }
   .nav-item.active { background: rgba(56,189,248,0.14); color: var(--accent); font-weight: 600; }
@@ -109,6 +107,7 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    position: relative;
   }
   .tabbar {
     height: 32px;
@@ -118,21 +117,15 @@
     align-items: center;
     padding: 0 8px;
     gap: 4px;
-    overflow-x: auto;
     flex-shrink: 0;
   }
   .tab {
     padding: 4px 10px;
     border-radius: 4px 4px 0 0;
     font-size: 12px;
-    cursor: pointer;
-    color: var(--muted);
-    border: 1px solid transparent;
-  }
-  .tab.active {
     background: var(--bg);
     color: var(--text);
-    border-color: var(--border);
+    border: 1px solid var(--border);
     border-bottom-color: var(--bg);
   }
   .content {
@@ -143,15 +136,16 @@
     flex-direction: column;
     gap: 12px;
   }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
   .card {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 6px;
     padding: 12px;
   }
-  .card-title { font-size: 11px; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; }
+  .card-title { font-size: 11px; color: var(--muted); text-transform: uppercase; margin-bottom: 8px; font-weight: 600; }
   .card-val { font-size: 20px; font-weight: 700; color: var(--text); }
+  .form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td {
     text-align: left;
@@ -172,6 +166,24 @@
     overflow-x: auto;
     white-space: pre-wrap;
   }
+  .cmdwrap { position: relative; flex-shrink: 0; }
+  .autocomplete {
+    position: absolute;
+    bottom: 100%;
+    left: 12px;
+    right: 12px;
+    max-height: 220px;
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--accent);
+    border-radius: 4px;
+    z-index: 40;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+  .ac-item { padding: 5px 10px; display: flex; justify-content: space-between; cursor: pointer; border-bottom: 1px solid var(--border); }
+  .ac-item:hover { background: var(--panel-2); }
+  .ac-desc { color: var(--muted); font-family: sans-serif; }
   .cmdbar {
     background: var(--panel);
     border-top: 1px solid var(--border);
@@ -179,7 +191,6 @@
     display: flex;
     gap: 8px;
     align-items: center;
-    flex-shrink: 0;
   }
   .cmdbar input { flex: 1; font-family: var(--font-mono); }
   .badge-up { color: var(--ok); font-weight: 600; }
@@ -204,7 +215,6 @@
     gap: 10px;
   }
   .hidden { display: none !important; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .toast { font-size: 12px; color: var(--accent); }
 </style>
 </head>
@@ -216,33 +226,39 @@
   <span class="pill hidden" id="dirty-pill">Uncommitted changes</span>
   <div class="spacer"></div>
   <span class="toast" id="toast"></span>
-  <button id="btn-diff" onclick="openTab('config')">Diff</button>
-  <button class="primary" id="btn-commit" onclick="commitConfig()">Commit</button>
-  <button class="danger" id="btn-discard" onclick="discardConfig()">Discard</button>
+  <button onclick="openTab('config')">Diff</button>
+  <button class="primary" onclick="commitConfig()">Commit</button>
+  <button class="danger" onclick="discardConfig()">Discard</button>
   <button onclick="logout()">Logout</button>
 </header>
 
 <div class="main">
   <nav>
-    <div class="nav-sec">Monitor</div>
+    <div class="nav-sec">Monitor & Network</div>
     <div class="nav-item active" data-tab="dashboard" onclick="openTab('dashboard')">Dashboard</div>
-    <div class="nav-item" data-tab="interfaces" onclick="openTab('interfaces')">Interfaces</div>
-    <div class="nav-item" data-tab="dhcp" onclick="openTab('dhcp')">DHCP Leases</div>
-    <div class="nav-item" data-tab="routing" onclick="openTab('routing')">Routing & BGP/OSPF</div>
-    <div class="nav-item" data-tab="vpn" onclick="openTab('vpn')">VPN (IPsec / WG)</div>
-    <div class="nav-sec">Configure</div>
-    <div class="nav-item" data-tab="config" onclick="openTab('config')">Configuration & Diff</div>
+    <div class="nav-item" data-tab="interfaces" onclick="openTab('interfaces')">Interfaces & VLANs</div>
+    <div class="nav-item" data-tab="firewall" onclick="openTab('firewall')">Firewall & NAT</div>
+    <div class="nav-item" data-tab="dhcp" onclick="openTab('dhcp')">DHCP & DNS</div>
+    <div class="nav-item" data-tab="routing" onclick="openTab('routing')">Routing & ECMP</div>
+    <div class="nav-item" data-tab="vpn" onclick="openTab('vpn')">VPN (WG / IPsec)</div>
+    <div class="nav-item" data-tab="qos" onclick="openTab('qos')">QoS & Telemetry</div>
+    <div class="nav-sec">Tools & System</div>
+    <div class="nav-item" data-tab="diag" onclick="openTab('diag')">Ping / Traceroute</div>
+    <div class="nav-item" data-tab="config" onclick="openTab('config')">Config & Diff</div>
     <div class="nav-item" data-tab="history" onclick="openTab('history')">Commit History</div>
     <div class="nav-item" data-tab="logs" onclick="openTab('logs')">System Logs</div>
   </nav>
 
   <div class="workspace">
-    <div class="tabbar" id="tabbar"></div>
+    <div class="tabbar"><div class="tab" id="tab-title">DASHBOARD</div></div>
     <div class="content" id="content"></div>
-    <div class="cmdbar">
-      <span style="color:var(--accent);font-family:var(--font-mono)">#</span>
-      <input id="cli-input" placeholder="Enter set/delete command (e.g. set interfaces ethernet eth1 description LAN)" onkeydown="if(event.key==='Enter') runCliCmd()" />
-      <button onclick="runCliCmd()">Apply</button>
+    <div class="cmdwrap">
+      <div class="autocomplete hidden" id="ac-box"></div>
+      <div class="cmdbar">
+        <span style="color:var(--accent);font-family:var(--font-mono)">#</span>
+        <input id="cli-input" placeholder="Enter set/delete command (Tab or ? for schema help)..." oninput="fetchComplete()" onkeydown="handleCliKey(event)" />
+        <button onclick="runCliCmd()">Apply</button>
+      </div>
     </div>
   </div>
 </div>
@@ -267,7 +283,7 @@ let liveSnap = {};
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
-  setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 4000);
+  setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 4500);
 }
 
 async function api(path, opts = {}) {
@@ -283,6 +299,18 @@ async function api(path, opts = {}) {
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
+}
+
+async function stageSet(cmd) {
+  await api('/api/v1/config/set', { method: 'POST', body: JSON.stringify({ command: cmd }) });
+  toast('Staged: ' + cmd);
+  await renderTab();
+}
+
+async function stageDel(cmd) {
+  await api('/api/v1/config/delete', { method: 'POST', body: JSON.stringify({ command: cmd }) });
+  toast('Deleted: ' + cmd);
+  await renderTab();
 }
 
 async function doLogin() {
@@ -333,9 +361,8 @@ function connectWs() {
 
 function openTab(name) {
   activeTab = name;
-  document.querySelectorAll('.nav-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.tab === name);
-  });
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.tab === name));
+  document.getElementById('tab-title').textContent = name.toUpperCase();
   renderTab();
 }
 
@@ -362,8 +389,8 @@ function updateDashboardCards() {
 
 async function renderTab() {
   const c = document.getElementById('content');
-  document.getElementById('tabbar').innerHTML = `<div class="tab active">${activeTab.toUpperCase()}</div>`;
-  await refreshDirty();
+  const cand = await refreshDirty();
+  const cfg = cand ? cand.config : null;
   try {
     if (activeTab === 'dashboard') {
       const [status, ifaces, logs] = await Promise.all([
@@ -381,22 +408,94 @@ async function renderTab() {
     } else if (activeTab === 'interfaces') {
       const ifaces = await api('/api/v1/interfaces');
       c.innerHTML = `<div class="card"><div class="card-title">Kernel Interfaces</div><table><thead><tr><th>Interface</th><th>State</th><th>MAC</th><th>Addresses</th></tr></thead>
-        <tbody>${ifaces.map(i => `<tr><td>${i.name}</td><td class="${i.up?'badge-up':'badge-down'}">${i.up?'UP':'DOWN'}</td><td>${i.mac}</td><td>${(i.addresses||[]).join(', ')}</td></tr>`).join('')}</tbody></table></div>`;
+        <tbody>${ifaces.map(i => `<tr><td>${i.name}</td><td class="${i.up?'badge-up':'badge-down'}">${i.up?'UP':'DOWN'}</td><td>${i.mac}</td><td>${(i.addresses||[]).join(', ')}</td></tr>`).join('')}</tbody></table></div>
+        <div class="card"><div class="card-title">Configure Ethernet / VLAN Interface</div>
+          <div class="form-row">
+            <input id="if-name" placeholder="eth1" style="width:90px" />
+            <input id="if-vif" placeholder="VIF (optional)" style="width:95px" />
+            <input id="if-addr" placeholder="10.10.10.1/24 or dhcp" style="width:160px" />
+            <input id="if-desc" placeholder="Description" style="width:140px" />
+            <button class="primary" onclick="applyIfForm()">Stage Set</button>
+          </div>
+        </div>`;
+    } else if (activeTab === 'firewall') {
+      const [fwRes, natRes] = await Promise.all([api('/api/v1/firewall'), api('/api/v1/nat')]);
+      const fw = fwRes.firewall || {};
+      const zones = Object.entries(fw.zones || {});
+      const pols = [];
+      for (const [fz, targets] of Object.entries(fw.policies || {})) {
+        for (const [tz, p] of Object.entries(targets || {})) {
+          for (const [rnum, r] of Object.entries(p.rules || {})) {
+            pols.push({ fz, tz, rnum, r });
+          }
+        }
+      }
+      const snat = Object.entries((natRes.nat || {}).source || {});
+      const dnat = Object.entries((natRes.nat || {}).destination || {});
+      c.innerHTML = `
+        <div class="card"><div class="card-title">Security Presets</div>
+          <div class="form-row">
+            <label>Flowtable Offload: <select id="fw-offload"><option value="off">off</option><option value="software" ${fw.flowtable_offload==='software'?'selected':''}>software</option><option value="hardware" ${fw.flowtable_offload==='hardware'?'selected':''}>hardware</option></select></label>
+            <button onclick="stageSet('set firewall flowtable-offload ' + document.getElementById('fw-offload').value)">Set Offload</button>
+            <button onclick="stageSet('set firewall syn-flood-protection enable')">Enable SYN Flood</button>
+            <button onclick="stageSet('set firewall wan-bogon-protection enable')">Enable WAN Bogon</button>
+          </div>
+        </div>
+        <div class="card"><div class="card-title">Firewall Zones</div>
+          <table><thead><tr><th>Zone</th><th>Interfaces</th></tr></thead>
+          <tbody>${zones.map(([z, d]) => `<tr><td>${z}</td><td>${(d.interfaces||[]).join(', ')}</td></tr>`).join('') || '<tr><td colspan="2">No zones</td></tr>'}</tbody></table>
+          <div class="form-row"><input id="z-name" placeholder="zone (e.g. lan)" /><input id="z-if" placeholder="interface (e.g. eth1)" /><button class="primary" onclick="stageSet('set firewall zone '+val('z-name')+' interface '+val('z-if'))">Add Zone Interface</button></div>
+        </div>
+        <div class="card"><div class="card-title">Firewall Policy Rules</div>
+          <table><thead><tr><th>From</th><th>To</th><th>Rule</th><th>Action</th><th>Proto</th><th>Log</th><th></th></tr></thead>
+          <tbody>${pols.map(x => `<tr><td>${x.fz}</td><td>${x.tz}</td><td>${x.rnum}</td><td>${x.r.action}</td><td>${x.r.protocol||'any'}</td><td>${x.r.log?'yes':'no'}</td><td><button class="sm danger" onclick="stageDel('delete firewall policy from ${x.fz} to ${x.tz} rule ${x.rnum}')">Del</button></td></tr>`).join('') || '<tr><td colspan="7">No rules</td></tr>'}</tbody></table>
+          <div class="form-row"><input id="pr-from" placeholder="from" style="width:75px"/><input id="pr-to" placeholder="to" style="width:75px"/><input id="pr-num" placeholder="rule #" style="width:65px"/><select id="pr-act"><option>accept</option><option>drop</option><option>reject</option></select><input id="pr-proto" placeholder="tcp/udp/all" style="width:90px"/><button class="primary" onclick="addFwRule()">Add Rule</button></div>
+        </div>
+        <div class="card"><div class="card-title">NAT Rules (SNAT / DNAT)</div>
+          <table><thead><tr><th>Type</th><th>Rule</th><th>Out/In If</th><th>Target / Port</th><th></th></tr></thead>
+          <tbody>
+            ${snat.map(([n, r]) => `<tr><td>SNAT</td><td>${n}</td><td>${r.outbound_interface||'-'}</td><td>${r.translation_address||'-'}</td><td><button class="sm danger" onclick="stageDel('delete nat source rule ${n}')">Del</button></td></tr>`).join('')}
+            ${dnat.map(([n, r]) => `<tr><td>DNAT</td><td>${n}</td><td>${r.inbound_interface||'-'}</td><td>${r.translation_address||'-'}:${r.translation_port||''}</td><td><button class="sm danger" onclick="stageDel('delete nat destination rule ${n}')">Del</button></td></tr>`).join('')}
+          </tbody></table>
+          <div class="form-row"><input id="sn-num" placeholder="SNAT rule #" style="width:95px"/><input id="sn-if" placeholder="out-if (eth0)" style="width:110px"/><button class="primary" onclick="addSnat()">Add Masquerade</button></div>
+        </div>`;
     } else if (activeTab === 'dhcp') {
       const leases = await api('/api/v1/dhcp/leases');
-      c.innerHTML = `<div class="card"><div class="card-title">Active DHCPv4 Leases (${leases.length})</div><table><thead><tr><th>IP</th><th>MAC</th><th>Hostname</th></tr></thead>
-        <tbody>${leases.map(l => `<tr><td>${l.ip}</td><td>${l.mac}</td><td>${l.hostname || '-'}</td></tr>`).join('') || '<tr><td colspan="3">No active leases</td></tr>'}</tbody></table></div>`;
+      const dns = (cfg && cfg.service && cfg.service.dns_forwarder) || {};
+      c.innerHTML = `
+        <div class="card"><div class="card-title">Active DHCPv4 Leases (${leases.length}) <button class="sm danger" style="float:right" onclick="clearDhcp('all')">Clear All</button></div>
+          <table><thead><tr><th>IP</th><th>MAC</th><th>Hostname</th><th></th></tr></thead>
+          <tbody>${leases.map(l => `<tr><td>${l.ip}</td><td>${l.mac}</td><td>${l.hostname || '-'}</td><td><button class="sm danger" onclick="clearDhcp('${l.ip}')">Clear</button></td></tr>`).join('') || '<tr><td colspan="4">No active leases</td></tr>'}</tbody></table>
+        </div>
+        <div class="card"><div class="card-title">DNS Forwarder & Blocklist</div>
+          <div style="color:var(--muted);margin-bottom:6px">Upstreams: ${(dns.upstream||[]).join(', ') || '-'} | Blocked domains: ${(dns.block_domain||[]).join(', ') || 'none'}</div>
+          <div class="form-row"><input id="dns-up" placeholder="Upstream IP (e.g. 1.1.1.1)" /><button class="primary" onclick="stageSet('set service dns-forwarder upstream '+val('dns-up'))">Add Upstream</button>
+          <input id="dns-blk" placeholder="Block domain" /><button onclick="stageSet('set service dns-forwarder block-domain '+val('dns-blk'))">Block Domain</button></div>
+        </div>`;
     } else if (activeTab === 'routing') {
       const [routes, dyn] = await Promise.all([api('/api/v1/routes'), api('/api/v1/routing')]);
       c.innerHTML = `<div class="card"><div class="card-title">Kernel Routing Table</div><table><thead><tr><th>Prefix</th><th>Next Hop</th><th>Interface</th></tr></thead>
-        <tbody>${routes.map(r => `<tr><td>${r.prefix}</td><td>${r.next_hop || '-'}</td><td>${r.interface || '-'}</td></tr>`).join('')}</tbody></table></div>
-        <div class="card"><div class="card-title">BGP / OSPF / RIP</div><pre>${dyn.bgp}\n${dyn.ospf}\n${dyn.rip}</pre></div>`;
+        <tbody>${routes.map(r => `<tr><td>${r.prefix}</td><td>${r.next_hop || '-'}</td><td>${r.interface || '-'}</td></tr>`).join('')}</tbody></table>
+        <div class="form-row"><input id="rt-pfx" placeholder="0.0.0.0/0" /><input id="rt-nh" placeholder="Next-hop IP" /><button class="primary" onclick="stageSet('set routing static route '+val('rt-pfx')+' next-hop '+val('rt-nh'))">Add Static Route</button></div></div>
+        <div class="card"><div class="card-title">BGP / OSPF / RIP Status</div><pre>${dyn.bgp}\n${dyn.ospf}\n${dyn.rip}</pre></div>`;
     } else if (activeTab === 'vpn') {
-      const vpn = await api('/api/v1/vpn/ipsec');
-      c.innerHTML = `<div class="card"><div class="card-title">IPsec Site-to-Site Status</div><pre>${vpn.status}</pre></div>`;
+      const [ipsec, wg] = await Promise.all([api('/api/v1/vpn/ipsec'), api('/api/v1/vpn/wireguard')]);
+      c.innerHTML = `<div class="card"><div class="card-title">WireGuard <button class="sm primary" style="float:right" onclick="genWgKey()">Generate X25519 Keypair</button></div>
+        <pre id="wg-keygen-out" class="hidden" style="margin-bottom:8px"></pre>
+        <pre>${wg.status}</pre>
+        <div class="form-row"><input id="wg-if" placeholder="wg0" style="width:70px"/><input id="wg-addr" placeholder="10.20.0.1/24" style="width:120px"/><input id="wg-port" placeholder="51820" style="width:75px"/><input id="wg-priv" placeholder="Private key (44 chars)" style="width:220px"/><button class="primary" onclick="addWgIf()">Add WireGuard</button></div></div>
+        <div class="card"><div class="card-title">IPsec Site-to-Site Status</div><pre>${ipsec.status}</pre></div>`;
+    } else if (activeTab === 'qos') {
+      const qos = await api('/api/v1/qos');
+      c.innerHTML = `<div class="card"><div class="card-title">SQM / CAKE QoS Status</div><pre>${qos.status}</pre>
+        <div class="form-row"><input id="q-if" placeholder="eth0" style="width:80px"/><input id="q-dl" placeholder="Download Mbps" style="width:120px"/><input id="q-ul" placeholder="Upload Mbps" style="width:120px"/><button class="primary" onclick="applyQos()">Set QoS</button></div></div>`;
+    } else if (activeTab === 'diag') {
+      c.innerHTML = `<div class="card"><div class="card-title">Network Diagnostics</div>
+        <div class="form-row"><input id="diag-host" placeholder="Host or IP (e.g. 1.1.1.1)" value="1.1.1.1" /><button class="primary" onclick="runDiag('ping')">Ping</button><button onclick="runDiag('traceroute')">Traceroute</button></div>
+        <pre id="diag-out" style="margin-top:10px">Ready.</pre></div>`;
     } else if (activeTab === 'config') {
-      const [run, cand] = await Promise.all([api('/api/v1/config'), api('/api/v1/config/candidate')]);
-      c.innerHTML = `<div class="card"><div class="card-title">Uncommitted Diff</div><pre>${cand.diff || '(no uncommitted changes)'}</pre></div>
+      const run = await api('/api/v1/config');
+      c.innerHTML = `<div class="card"><div class="card-title">Uncommitted Diff</div><pre>${(cand && cand.diff) || '(no uncommitted changes)'}</pre></div>
         <div class="card"><div class="card-title">Running Configuration (rev ${run.revision})</div><pre>${run.curly}</pre></div>`;
     } else if (activeTab === 'history') {
       const hist = await api('/api/v1/config/history');
@@ -411,6 +510,115 @@ async function renderTab() {
   }
 }
 
+function val(id) { return (document.getElementById(id)?.value || '').trim(); }
+
+async function applyIfForm() {
+  const n = val('if-name'), v = val('if-vif'), a = val('if-addr'), d = val('if-desc');
+  if (!n) return;
+  const base = v ? `set interfaces ethernet ${n} vif ${v}` : `set interfaces ethernet ${n}`;
+  if (a) await stageSet(`${base} address ${a}`);
+  if (d) await stageSet(`${base} description ${d}`);
+}
+
+async function addFwRule() {
+  const f = val('pr-from'), t = val('pr-to'), n = val('pr-num'), a = val('pr-act'), p = val('pr-proto');
+  if (!f || !t || !n) return;
+  await stageSet(`set firewall policy from ${f} to ${t} rule ${n} action ${a}`);
+  if (p) await stageSet(`set firewall policy from ${f} to ${t} rule ${n} protocol ${p}`);
+}
+
+async function addSnat() {
+  const n = val('sn-num'), i = val('sn-if');
+  if (!n || !i) return;
+  await stageSet(`set nat source rule ${n} outbound-interface ${i}`);
+  await stageSet(`set nat source rule ${n} translation address masquerade`);
+}
+
+async function clearDhcp(target) {
+  await api('/api/v1/dhcp/clear', { method: 'POST', body: JSON.stringify({ target }) });
+  toast(`Cleared DHCP leases (${target})`);
+  renderTab();
+}
+
+async function genWgKey() {
+  const kp = await api('/api/v1/tools/wg-keygen', { method: 'POST', body: '{}' });
+  const pre = document.getElementById('wg-keygen-out');
+  pre.classList.remove('hidden');
+  pre.textContent = `Private Key: ${kp.private_key}\nPublic Key:  ${kp.public_key}`;
+  const privIn = document.getElementById('wg-priv');
+  if (privIn) privIn.value = kp.private_key;
+}
+
+async function addWgIf() {
+  const n = val('wg-if'), a = val('wg-addr'), p = val('wg-port'), k = val('wg-priv');
+  if (!n) return;
+  if (a) await stageSet(`set interfaces wireguard ${n} address ${a}`);
+  if (p) await stageSet(`set interfaces wireguard ${n} listen-port ${p}`);
+  if (k) await stageSet(`set interfaces wireguard ${n} private-key ${k}`);
+}
+
+async function applyQos() {
+  const i = val('q-if'), dl = val('q-dl'), ul = val('q-ul');
+  if (!i) return;
+  if (dl) await stageSet(`set service qos interface ${i} download ${dl}`);
+  if (ul) await stageSet(`set service qos interface ${i} upload ${ul}`);
+}
+
+async function runDiag(tool) {
+  const host = val('diag-host');
+  const out = document.getElementById('diag-out');
+  out.textContent = `Running ${tool} ${host}...`;
+  try {
+    const res = await api(`/api/v1/tools/${tool}`, { method: 'POST', body: JSON.stringify({ host }) });
+    out.textContent = res.output || '(no output)';
+  } catch (e) { out.textContent = 'Error: ' + e.message; }
+}
+
+async function fetchComplete() {
+  const input = document.getElementById('cli-input');
+  const ac = document.getElementById('ac-box');
+  const raw = input.value;
+  const trimmed = raw.trimStart();
+  if (!trimmed) { ac.classList.add('hidden'); return; }
+  const parts = trimmed.split(/\s+/);
+  const offset = (parts[0] === 'set' || parts[0] === 'delete') ? 1 : 0;
+  const endsSpace = /\s$/.test(raw);
+  const prefix = endsSpace ? parts.slice(offset) : parts.slice(offset, -1);
+  const partial = endsSpace ? '' : (parts[parts.length - 1] || '');
+  try {
+    const opts = await api('/api/v1/cli/complete', { method: 'POST', body: JSON.stringify({ prefix }) });
+    const filtered = opts.filter(o => !partial || o.name.startsWith(partial) || o.name.startsWith('<'));
+    if (!filtered.length) { ac.classList.add('hidden'); return; }
+    ac.classList.remove('hidden');
+    ac.innerHTML = filtered.slice(0, 12).map(o =>
+      `<div class="ac-item" onclick="pickComplete('${o.name}')"><span>${o.name}</span><span class="ac-desc">${o.description}</span></div>`
+    ).join('');
+  } catch { ac.classList.add('hidden'); }
+}
+
+function pickComplete(name) {
+  if (name.startsWith('<')) return;
+  const input = document.getElementById('cli-input');
+  const raw = input.value;
+  if (/\s$/.test(raw)) input.value = raw + name + ' ';
+  else input.value = raw.replace(/\S+$/, name + ' ');
+  input.focus();
+  fetchComplete();
+}
+
+function handleCliKey(ev) {
+  if (ev.key === 'Enter') {
+    document.getElementById('ac-box').classList.add('hidden');
+    runCliCmd();
+  } else if (ev.key === 'Escape') {
+    document.getElementById('ac-box').classList.add('hidden');
+  } else if (ev.key === 'Tab') {
+    ev.preventDefault();
+    const first = document.querySelector('#ac-box .ac-item span');
+    if (first && !first.textContent.startsWith('<')) pickComplete(first.textContent);
+  }
+}
+
 async function runCliCmd() {
   const input = document.getElementById('cli-input');
   const cmd = input.value.trim();
@@ -419,6 +627,7 @@ async function runCliCmd() {
     const endpoint = cmd.startsWith('delete ') ? '/api/v1/config/delete' : '/api/v1/config/set';
     await api(endpoint, { method: 'POST', body: JSON.stringify({ command: cmd }) });
     input.value = '';
+    document.getElementById('ac-box').classList.add('hidden');
     toast('Staged in candidate config');
     renderTab();
   } catch (e) { toast('Error: ' + e.message); }
