@@ -727,10 +727,12 @@ async function renderTab() {
         </div>
         <div class="card">
           ${cardHdr('DNS Blocklist &amp; Domain Blocks', `<button class="icon-btn primary" title="Add Domain / Blocklist" onclick="openDnsBlockModal()">+</button>`)}
-          <div style="color:var(--muted);line-height:1.7">
-            Blocked domains: ${esc((dns.block_domains||[]).join(', ') || 'none')}<br/>
-            Blocklist URLs: ${esc((dns.blocklist_urls||[]).join(', ') || 'none')}
-          </div>
+          <table><thead><tr><th>Type</th><th>Domain / URL</th><th class="act-col"></th></tr></thead>
+          <tbody>
+            ${(dns.block_domains||[]).map(d => `<tr><td>Blocked Domain</td><td>${esc(d)}</td>${rowActs(null, `confirmDelPath('Unblock domain ${esc(d)}?', ['service','dns-forwarder','block-domain','${esc(d)}'])`)}</tr>`).join('')}
+            ${(dns.blocklist_urls||[]).map(u => `<tr><td>Blocklist URL</td><td>${esc(u)}</td>${rowActs(null, `confirmDelPath('Remove blocklist ${esc(u)}?', ['service','dns-forwarder','blocklist','${esc(u)}'])`)}</tr>`).join('')}
+            ${(!(dns.block_domains||[]).length && !(dns.blocklist_urls||[]).length) ? '<tr><td colspan="3">No blocked domains or blocklists</td></tr>' : ''}
+          </tbody></table>
         </div>`;
     } else if (activeTab === 'routing') {
       const routes = await api('/api/v1/routes');
@@ -912,11 +914,13 @@ async function renderTab() {
         </div>
         <div class="card">
           ${cardHdr('DNS Forwarder', `<button class="icon-btn primary" title="Configure DNS Forwarder" onclick="openDnsFwdModal()">+</button>`)}
-          <div style="color:var(--muted);line-height:1.7">
-            <b>Listen Addresses:</b> ${esc((dns.listen_address||[]).join(', ') || 'none')} |
-            <b>Upstreams:</b> ${esc((dns.upstream||[]).join(', ') || 'none')} |
-            <b>Register DHCP Leases:</b> ${dns.register_dhcp_leases ? 'enabled' : 'disabled'}
-          </div>
+          <div style="color:var(--muted);margin-bottom:8px"><b>Register DHCP Leases:</b> ${dns.register_dhcp_leases ? 'enabled' : 'disabled'}</div>
+          <table><thead><tr><th>Type</th><th>IP Address</th><th class="act-col"></th></tr></thead>
+          <tbody>
+            ${(dns.listen_address||[]).map(ip => `<tr><td>Listen IP</td><td>${esc(ip)}</td>${rowActs(null, `confirmDelPath('Remove DNS listen IP ${esc(ip)}?', ['service','dns-forwarder','listen-address','${esc(ip)}'])`)}</tr>`).join('')}
+            ${(dns.upstream||[]).map(ip => `<tr><td>Upstream</td><td>${esc(ip)}</td>${rowActs(null, `confirmDelPath('Remove DNS upstream ${esc(ip)}?', ['service','dns-forwarder','upstream','${esc(ip)}'])`)}</tr>`).join('')}
+            ${(!(dns.listen_address||[]).length && !(dns.upstream||[]).length) ? '<tr><td colspan="3">No DNS forwarder addresses configured</td></tr>' : ''}
+          </tbody></table>
         </div>
         <div class="card">
           ${cardHdr('Login Users &amp; SSH Keys', `<button class="icon-btn primary" title="Add / Edit User" onclick="openUserModal()">+</button>`)}
