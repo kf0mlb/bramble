@@ -480,7 +480,7 @@ async function renderTab() {
   for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.bonding) || {})) ifSet.add(n);
   for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.wireguard) || {})) ifSet.add(n);
   window._allIfs = Array.from(ifSet).filter(n => !n.startsWith('ifb')).sort();
-  window._allZones = Object.keys((cfg && cfg.firewall && cfg.firewall.zones) || {}).sort();
+  window._allZones = Array.from(new Set(['local', ...Object.keys((cfg && cfg.firewall && cfg.firewall.zones) || {})])).sort();
   window._allPools = Object.keys((cfg && cfg.service && cfg.service.dhcp_server && cfg.service.dhcp_server.network) || {}).sort();
   try {
     if (activeTab === 'dashboard') {
@@ -658,9 +658,10 @@ async function renderTab() {
           </div>`;
       } else if (activeTab === 'fwpol') {
         const sel = window._zmSel;
+        const mtxZones = window._allZones || ['local'];
         const visPols = sel ? pols.filter(x => x.fz === sel.fz && x.tz === sel.tz) : pols;
-        const matrixHtml = zNames.length ? `<table class="zm-table"><thead><tr><th>From \\ To</th>${zNames.map(tz=>`<th>${esc(tz)}</th>`).join('')}</tr></thead><tbody>
-          ${zNames.map(fz => `<tr><th>${esc(fz)}</th>${zNames.map(tz => {
+        const matrixHtml = `<table class="zm-table"><thead><tr><th>From \\ To</th>${mtxZones.map(tz=>`<th>${esc(tz)}</th>`).join('')}</tr></thead><tbody>
+          ${mtxZones.map(fz => `<tr><th>${esc(fz)}</th>${mtxZones.map(tz => {
             const p = (polMap[fz] || {})[tz];
             const isSelf = fz === tz;
             const act = isSelf ? 'self' : (p?.default_action || 'drop');
@@ -668,7 +669,7 @@ async function renderTab() {
             const cls = isSelf ? 'zm-self' : `zm-${act}`;
             const isSel = sel && sel.fz === fz && sel.tz === tz ? 'zm-sel' : '';
             return `<td class="zm-cell ${cls} ${isSel}" onclick="window._zmSel={fz:'${esc(fz)}',tz:'${esc(tz)}'};renderTab()">${act.toUpperCase()}${cnt?` (${cnt})`:''}</td>`;
-          }).join('')}</tr>`).join('')}</tbody></table>` : '<div style="color:var(--muted)">No zones configured yet. Create zones under Zones, Groups &amp; Feeds.</div>';
+          }).join('')}</tr>`).join('')}</tbody></table>`;
         const pairTitle = sel ? `Policy Rules: ${esc(sel.fz)} → ${esc(sel.tz)}` : 'Policy Rules (All Zone Pairs)';
         c.innerHTML = `<div class="card">
             ${cardHdr('Zone Interaction Matrix', `${sel?`<button class="sm" onclick="window._zmSel=null;renderTab()">Show All Pairs</button>`:''}<button class="sm" onclick="openPolDefModal()">Default Action</button>`)}
