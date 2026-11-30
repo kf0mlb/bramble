@@ -1084,13 +1084,17 @@ impl ShellState {
                     Some(other) => Err(format!("unknown configuration format `{other}`")),
                 }
             }
-            Some("interfaces") | Some("int") => show_interfaces_table(),
+            Some("interfaces") | Some("int") => {
+                let cfg = self.store.lock().expect("config store lock").running().clone();
+                show_interfaces_table(&cfg)
+            }
             Some("routes") | Some("route") => show_routes_table(),
             Some("ip") if matches!(args.get(1).map(String::as_str), Some("route" | "ro")) => {
                 show_routes_table()
             }
             Some("ip") if matches!(args.get(1).map(String::as_str), Some("address" | "addr")) => {
-                show_interfaces_table()
+                let cfg = self.store.lock().expect("config store lock").running().clone();
+                show_interfaces_table(&cfg)
             }
             Some("firewall") | Some("fw") => {
                 let guard = self.store.lock().expect("config store lock");
@@ -2161,10 +2165,21 @@ fn apply_dataplane(config: &Config) -> Result<&'static str, String> {
     }
 }
 
-fn show_interfaces_table() -> Result<String, String> {
+pub(crate) fn is_visible_interface(name: &str, cfg: &bramble_config::Config) -> bool {
+    if name.starts_with("ifb") {
+        return false;
+    }
+    if name.starts_with("bond") {
+        let base = name.split('.').next().unwrap_or(name);
+        return cfg.interfaces.bonding.contains_key(base);
+    }
+    true
+}
+
+fn show_interfaces_table(cfg: &bramble_config::Config) -> Result<String, String> {
     let ifaces = bramble_dataplane::query_interfaces().map_err(|e| e.to_string())?;
     let mut out = String::from("Interface        State  MAC                Addresses\n");
-    for i in ifaces {
+    for i in ifaces.into_iter().filter(|i| is_visible_interface(&i.name, cfg)) {
         let state = if i.up { "up" } else { "down" };
         let addrs = if i.addresses.is_empty() {
             "-".to_owned()

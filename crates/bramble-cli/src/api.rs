@@ -490,8 +490,10 @@ async fn handle_http_client(
         ("GET", "/api/v1/interfaces") => {
             match tokio::task::spawn_blocking(bramble_dataplane::query_interfaces).await {
                 Ok(Ok(list)) => {
+                    let cfg = store.lock().expect("config store lock").running().clone();
                     let rows: Vec<_> = list
                         .into_iter()
+                        .filter(|i| crate::is_visible_interface(&i.name, &cfg))
                         .map(|i| {
                             serde_json::json!({
                                 "name": i.name,
