@@ -517,6 +517,7 @@ async fn handle_http_client(
                                 "prefix": r.prefix,
                                 "next_hop": r.next_hop,
                                 "interface": r.interface,
+                                "source": r.source,
                             })
                         })
                         .collect();

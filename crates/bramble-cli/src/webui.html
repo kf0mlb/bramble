@@ -457,6 +457,15 @@ async function renderTab() {
   const c = document.getElementById('content');
   const cand = await refreshDirty();
   const cfg = cand ? cand.config : null;
+  const ifSet = new Set(window._liveIfNames || []);
+  const eth0 = (cfg && cfg.interfaces && cfg.interfaces.ethernet) || {};
+  for (const [n, ec] of Object.entries(eth0)) { ifSet.add(n); for (const v of Object.keys(ec.vif||{})) ifSet.add(`${n}.${v}`); }
+  for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.bridge) || {})) ifSet.add(n);
+  for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.bonding) || {})) ifSet.add(n);
+  for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.wireguard) || {})) ifSet.add(n);
+  window._allIfs = Array.from(ifSet).sort();
+  window._allZones = Object.keys((cfg && cfg.firewall && cfg.firewall.zones) || {}).sort();
+  window._allPools = Object.keys((cfg && cfg.service && cfg.service.dhcp_server && cfg.service.dhcp_server.network) || {}).sort();
   try {
     if (activeTab === 'dashboard') {
       const [status, ifaces, logs] = await Promise.all([
@@ -464,6 +473,7 @@ async function renderTab() {
         api('/api/v1/interfaces'),
         api('/api/v1/logs'),
       ]);
+      window._liveIfNames = ifaces.map(i => i.name);
       liveSnap = status;
       document.getElementById('host-pill').textContent = `${status.hostname} v${status.version} (rev ${status.revision})`;
       c.innerHTML = `<div class="grid" id="dash-kpis"></div>
@@ -473,24 +483,31 @@ async function renderTab() {
       updateDashboardCards();
     } else if (activeTab === 'interfaces') {
       const ifaces = await api('/api/v1/interfaces');
+      window._liveIfNames = ifaces.map(i => i.name);
       const ethCfg = (cfg && cfg.interfaces && cfg.interfaces.ethernet) || {};
       const brCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.bridge) || {});
       const bondCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.bonding) || {});
       window._brCfg = Object.fromEntries(brCfg);
       window._bondCfg = Object.fromEntries(bondCfg);
+      const ifSet2 = new Set(window._allIfs || []);
+      for (const i of ifaces) ifSet2.add(i.name);
+      window._allIfs = Array.from(ifSet2).sort();
       const rows = [];
       const seen = new Set();
       for (const i of ifaces) {
         seen.add(i.name);
         const dot = i.name.indexOf('.');
         const c = dot > 0 ? ((ethCfg[i.name.slice(0, dot)]?.vif || {})[i.name.slice(dot + 1)] || {}) : (ethCfg[i.name] || {});
-        rows.push({ name: i.name, up: i.up, mac: i.mac, addrs: i.addresses || [], desc: c.description || '', mtu: c.mtu || '', hw_id: c.hw_id || '', disable: !!c.disable });
+        const cfgAddrs = c.address || [];
+        rows.push({ name: i.name, up: i.up, mac: i.mac, liveAddrs: i.addresses || [], cfgAddrs, isDhcp: cfgAddrs.includes('dhcp'), desc: c.description || '', mtu: c.mtu || '', hw_id: c.hw_id || '', disable: !!c.disable });
       }
       for (const [n, c] of Object.entries(ethCfg)) {
-        if (!seen.has(n)) rows.push({ name: n, up: false, mac: c.mac || '-', addrs: c.address || [], desc: c.description || '', mtu: c.mtu || '', hw_id: c.hw_id || '', disable: !!c.disable });
+        const cfgAddrs = c.address || [];
+        if (!seen.has(n)) rows.push({ name: n, up: false, mac: c.mac || '-', liveAddrs: [], cfgAddrs, isDhcp: cfgAddrs.includes('dhcp'), desc: c.description || '', mtu: c.mtu || '', hw_id: c.hw_id || '', disable: !!c.disable });
         for (const [v, vc] of Object.entries(c.vif || {})) {
           const vn = `${n}.${v}`;
-          if (!seen.has(vn)) rows.push({ name: vn, up: false, mac: '-', addrs: vc.address || [], desc: vc.description || '', mtu: vc.mtu || '', hw_id: '', disable: !!vc.disable });
+          const vAddrs = vc.address || [];
+          if (!seen.has(vn)) rows.push({ name: vn, up: false, mac: '-', liveAddrs: [], cfgAddrs: vAddrs, isDhcp: vAddrs.includes('dhcp'), desc: vc.description || '', mtu: vc.mtu || '', hw_id: '', disable: !!vc.disable });
         }
       }
       const pppoeRows = [];
@@ -505,10 +522,15 @@ async function renderTab() {
       }
       window._ifRows = Object.fromEntries(rows.map(r => [r.name, r]));
       window._pppoeRows = Object.fromEntries(pppoeRows.map((x, idx) => [String(idx), x]));
+      const fmtAddrs = r => {
+        const ips = r.liveAddrs.length ? r.liveAddrs : r.cfgAddrs.filter(a => a !== 'dhcp');
+        const txt = esc(ips.join(', ')) || (r.isDhcp ? '<span style="color:var(--muted)">pending</span>' : '-');
+        return (r.isDhcp ? '<span class="pill ok" style="margin-right:4px">DHCP</span>' : '') + txt;
+      };
       c.innerHTML = `<div class="card">
         ${cardHdr('Ethernet &amp; VLAN Interfaces', `<button class="icon-btn primary" title="Add Interface" onclick="openIfModal()">+</button>`)}
         <table><thead><tr><th>Interface</th><th>Description</th><th>State</th><th>MAC</th><th>MTU</th><th>Addresses</th><th class="act-col"></th></tr></thead>
-        <tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.desc) || '<span style="color:var(--muted)">-</span>'}</td><td class="${r.up?'badge-up':'badge-down'}">${r.disable?'DISABLED':(r.up?'UP':'DOWN')}</td><td>${esc(r.mac)}</td><td>${r.mtu||'-'}</td><td>${esc(r.addrs.join(', '))||'-'}</td>${rowActs(`openIfModal('${esc(r.name)}')`, `confirmDelIf('${esc(r.name)}')`)}</tr>`).join('')}</tbody></table></div>
+        <tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.desc) || '<span style="color:var(--muted)">-</span>'}</td><td class="${r.up?'badge-up':'badge-down'}">${r.disable?'DISABLED':(r.up?'UP':'DOWN')}</td><td>${esc(r.mac)}</td><td>${r.mtu||'-'}</td><td>${fmtAddrs(r)}</td>${rowActs(`openIfModal('${esc(r.name)}')`, `confirmDelIf('${esc(r.name)}')`)}</tr>`).join('')}</tbody></table></div>
         <div class="card">
           ${cardHdr('Bridges', `<button class="icon-btn primary" title="Add Bridge" onclick="openBridgeModal()">+</button>`)}
           <table><thead><tr><th>Bridge</th><th>Description</th><th>Members</th><th>STP</th><th>Addresses</th><th class="act-col"></th></tr></thead>
@@ -556,6 +578,7 @@ async function renderTab() {
       const portGroups = Object.entries((fw.group || {}).port_group || {});
       const edls = Object.entries(fw.edl || {});
       const geoips = Object.entries(fw.geoip || {});
+      window._fwZones = Object.fromEntries(zones);
       window._fwEdl = Object.fromEntries(edls);
       window._fwGeo = Object.fromEntries(geoips);
       c.innerHTML = `
@@ -568,9 +591,9 @@ async function renderTab() {
           </div>
         </div>
         <div class="card">
-          ${cardHdr('Firewall Zones &amp; Policy Defaults', `<button class="sm" onclick="openPolDefModal()">Default Action</button><button class="icon-btn primary" title="Add Zone Interface" onclick="openZoneModal()">+</button>`)}
+          ${cardHdr('Firewall Zones &amp; Policy Defaults', `<button class="sm" onclick="openPolDefModal()">Default Action</button><button class="icon-btn primary" title="Add Zone" onclick="openZoneModal()">+</button>`)}
           <table><thead><tr><th>Zone</th><th>Interfaces</th><th class="act-col"></th></tr></thead>
-          <tbody>${zones.map(([z, d]) => `<tr><td>${esc(z)}</td><td>${esc((d.interfaces||[]).join(', '))}</td>${rowActs(null, `confirmDelPath('Delete zone ${esc(z)}?', ['firewall','zone','${esc(z)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No zones</td></tr>'}</tbody></table>
+          <tbody>${zones.map(([z, d]) => `<tr><td>${esc(z)}</td><td>${esc((d.interfaces||[]).join(', '))}</td>${rowActs(`openZoneModal('${esc(z)}')`, `confirmDelPath('Delete zone ${esc(z)}?', ['firewall','zone','${esc(z)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No zones</td></tr>'}</tbody></table>
           <div style="margin-top:8px;color:var(--muted)">Policy Defaults: ${polDefaults.map(d => `${esc(d.fz)}→${esc(d.tz)}: <b>${esc(d.def)}</b>`).join(' | ') || 'none'}</div>
         </div>
         <div class="card">
@@ -622,8 +645,12 @@ async function renderTab() {
       c.innerHTML = `
         <div class="card">
           ${cardHdr(`DHCPv4 Pools (${nets.length})`, `<button class="icon-btn primary" title="Add DHCP Pool" onclick="openDhcpPoolModal()">+</button>`)}
-          <table><thead><tr><th>Subnet (CIDR)</th><th>Range</th><th>Gateway</th><th>DNS</th><th>Lease</th><th class="act-col"></th></tr></thead>
-          <tbody>${nets.map(([cidr, p]) => `<tr><td>${esc(cidr)}</td><td>${esc(p.range_start||'-')} – ${esc(p.range_stop||'-')}</td><td>${esc(p.default_router||'-')}</td><td>${esc((p.dns_server||[]).join(', ')||'-')}</td><td>${p.lease||86400}s</td>${rowActs(`openDhcpPoolModal('${esc(cidr)}')`, `confirmDelPath('Delete DHCP pool ${esc(cidr)}?', ['service','dhcp-server','network','${esc(cidr)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No DHCP pools configured</td></tr>'}</tbody></table>
+          <table><thead><tr><th>Subnet (CIDR)</th><th>Range</th><th>Gateway</th><th>DNS</th><th>Domain / Options</th><th>Lease</th><th class="act-col"></th></tr></thead>
+          <tbody>${nets.map(([cidr, p]) => {
+            const opts = Object.entries(p.option||{}).map(([k,v])=>`${k}=${v}`).join(', ');
+            const domOpt = [p.domain_name||'', (p.ntp_server||[]).length?'ntp:'+p.ntp_server.join(','):'', opts].filter(Boolean).join(' | ') || '-';
+            return `<tr><td>${esc(cidr)}</td><td>${esc(p.range_start||'-')} – ${esc(p.range_stop||'-')}</td><td>${esc(p.default_router||'-')}</td><td>${esc((p.dns_server||[]).join(', ')||'-')}</td><td>${esc(domOpt)}</td><td>${p.lease||86400}s</td>${rowActs(`openDhcpPoolModal('${esc(cidr)}')`, `confirmDelPath('Delete DHCP pool ${esc(cidr)}?', ['service','dhcp-server','network','${esc(cidr)}'])`)}</tr>`;
+          }).join('') || '<tr><td colspan="7">No DHCP pools configured</td></tr>'}</tbody></table>
         </div>
         <div class="card">
           ${cardHdr(`Static MAC-to-IP Mappings (${staticRows.length})`, `<button class="icon-btn primary" title="Add Static Mapping" onclick="openStaticMapModal()">+</button>`)}
@@ -636,13 +663,10 @@ async function renderTab() {
           <tbody>${leases.map(l => `<tr><td>${esc(l.ip)}</td><td>${esc(l.mac)}</td><td>${esc(l.hostname || '-')}</td><td class="act-col"><button class="icon-btn danger" title="Clear Lease" onclick="confirmClearDhcp('${esc(l.ip)}')">&#x2715;</button></td></tr>`).join('') || '<tr><td colspan="4">No active leases</td></tr>'}</tbody></table>
         </div>
         <div class="card">
-          ${cardHdr('DNS Forwarder &amp; Blocklist', `<button class="icon-btn primary" title="Configure DNS Forwarder" onclick="openDnsModal()">+</button>`)}
+          ${cardHdr('DNS Blocklist &amp; Domain Blocks', `<button class="icon-btn primary" title="Add Domain / Blocklist" onclick="openDnsBlockModal()">+</button>`)}
           <div style="color:var(--muted);line-height:1.7">
-            Listen: ${esc((dns.listen_address||[]).join(', ') || 'none')} |
-            Upstreams: ${esc((dns.upstream||[]).join(', ') || 'none')} |
-            Register DHCP Leases: <b>${dns.register_dhcp_leases ? 'enabled' : 'disabled'}</b><br/>
-            Blocked domains: ${esc((dns.block_domains||[]).join(', ') || 'none')} |
-            Blocklists: ${esc((dns.blocklist_urls||[]).join(', ') || 'none')}
+            Blocked domains: ${esc((dns.block_domains||[]).join(', ') || 'none')}<br/>
+            Blocklist URLs: ${esc((dns.blocklist_urls||[]).join(', ') || 'none')}
           </div>
         </div>`;
     } else if (activeTab === 'routing') {
@@ -695,8 +719,8 @@ async function renderTab() {
           </div>
           <pre>${esc(dyn.bgp)}\n${esc(dyn.ospf)}\n${esc(dyn.rip)}</pre>
         </div>
-        <div class="card"><div class="card-title">Kernel Routing Table</div><table><thead><tr><th>Prefix</th><th>Next Hop</th><th>Interface</th></tr></thead>
-        <tbody>${routes.map(r => `<tr><td>${esc(r.prefix)}</td><td>${esc(r.next_hop || '-')}</td><td>${esc(r.interface || '-')}</td></tr>`).join('')}</tbody></table></div>`;
+        <div class="card"><div class="card-title">Kernel Routing Table</div><table><thead><tr><th>Prefix</th><th>Next Hop</th><th>Interface</th><th>Source</th></tr></thead>
+        <tbody>${routes.map(r => `<tr><td>${esc(r.prefix)}</td><td>${esc(r.next_hop || 'connected')}</td><td>${esc(r.interface || '-')}</td><td>${esc(r.source || '-')}</td></tr>`).join('')}</tbody></table></div>`;
     } else if (activeTab === 'vpn') {
       const [ipsec, wg] = await Promise.all([api('/api/v1/vpn/ipsec'), api('/api/v1/vpn/wireguard')]);
       const wgCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.wireguard) || {});
@@ -800,16 +824,25 @@ async function renderTab() {
         </div>`;
     } else if (activeTab === 'system') {
       const sys = (cfg && cfg.system) || {};
+      const dns = ((cfg && cfg.service) || {}).dns_forwarder || {};
       const users = Object.entries((sys.login || {}).user || {});
       const syslogHosts = Object.entries((sys.syslog || {}).host || {});
       const apiCfg = ((cfg && cfg.service) || {}).api || {};
-      window._sysCfg = sys; window._apiCfg = apiCfg;
+      window._sysCfg = sys; window._apiCfg = apiCfg; window._dnsCfg = dns;
       c.innerHTML = `<div class="card">
           ${cardHdr('System Identity, NTP, SSH &amp; Web API', `<button class="sm primary" onclick="openSysModal()">Edit System</button><button class="sm primary" onclick="openBannerModal()">Banners</button><button class="sm primary" onclick="openApiModal()">Web API</button>`)}
           <div style="color:var(--muted);line-height:1.8">
             <b>Hostname:</b> ${esc(sys.host_name||'bramble')} | <b>Domain:</b> ${esc(sys.domain_name||'-')} | <b>Time Zone:</b> ${esc(sys.time_zone||'UTC')}<br/>
             <b>NTP Servers:</b> ${esc((sys.ntp?.servers||[]).join(', ')||'none')} | <b>SSH Port:</b> ${sys.ssh?.port||22}<br/>
             <b>Web API:</b> ${apiCfg.enable?'enabled':'disabled'} on ${esc(apiCfg.listen_address||'0.0.0.0')}:${apiCfg.port||8443}
+          </div>
+        </div>
+        <div class="card">
+          ${cardHdr('DNS Forwarder', `<button class="icon-btn primary" title="Configure DNS Forwarder" onclick="openDnsFwdModal()">+</button>`)}
+          <div style="color:var(--muted);line-height:1.7">
+            <b>Listen Addresses:</b> ${esc((dns.listen_address||[]).join(', ') || 'none')} |
+            <b>Upstreams:</b> ${esc((dns.upstream||[]).join(', ') || 'none')} |
+            <b>Register DHCP Leases:</b> ${dns.register_dhcp_leases ? 'enabled' : 'disabled'}
           </div>
         </div>
         <div class="card">
@@ -848,6 +881,19 @@ function val(id) { return (document.getElementById(id)?.value || '').trim(); }
 function fld(label, id, v = '', ph = '', cls = '') {
   return `<div class="modal-field ${cls}"><label>${label}</label><input id="${id}" value="${esc(v)}" placeholder="${esc(ph)}" /></div>`;
 }
+function selFld(label, id, cur, opts, cls = '', emptyLabel = '') {
+  const list = (opts || []).map(o => typeof o === 'string' ? [o, o] : o);
+  const items = (emptyLabel ? [[ '', emptyLabel ]] : []).concat(list);
+  return `<div class="modal-field ${cls}"><label>${label}</label><select id="${id}">${items.map(([v, t]) => `<option value="${esc(v)}" ${String(cur)===String(v)?'selected':''}>${esc(t)}</option>`).join('')}</select></div>`;
+}
+function chkList(label, clsName, selectedArr, opts, cls = 'full') {
+  const sel = new Set(selectedArr || []);
+  const items = (opts || []).map(o => `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-family:var(--font-mono);font-size:11.5px;text-transform:none;color:var(--text)"><input type="checkbox" class="${clsName}" value="${esc(o)}" ${sel.has(o)?'checked':''}/> ${esc(o)}</label>`).join('');
+  return `<div class="modal-field ${cls}"><label>${label}</label><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:6px;max-height:130px;overflow-y:auto;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px">${items || '<span style="color:var(--muted)">No interfaces found</span>'}</div></div>`;
+}
+function checkedVals(clsName) {
+  return Array.from(document.querySelectorAll('.' + clsName + ':checked')).map(el => el.value);
+}
 
 function confirmDelPath(msg, path) {
   openConfirmModal('Confirm Delete', `${esc(msg)}<div style="color:var(--muted);font-size:11px;margin-top:6px;font-family:var(--font-mono)">delete ${esc(path.join(' '))}</div>`, () => stageDelPath(path));
@@ -864,17 +910,24 @@ function openIfModal(name = '') {
   const dot = name.indexOf('.');
   const ifName = dot > 0 ? name.slice(0, dot) : name;
   const vif = dot > 0 ? name.slice(dot + 1) : '';
+  const staticAddrs = r ? (r.cfgAddrs || []).filter(a => a !== 'dhcp') : [];
+  const liveNote = (r && r.liveAddrs && r.liveAddrs.length) ? `<div class="modal-field full" style="color:var(--muted);font-size:11px">Assigned Kernel IP(s): <b style="color:var(--text)">${esc(r.liveAddrs.join(', '))}</b></div>` : '';
   const body = fld('Interface', 'm-if-name', ifName, 'eth1')
     + fld('VIF (optional)', 'm-if-vif', vif, 'e.g. 10')
-    + fld('Addresses (comma-sep)', 'm-if-addr', r ? (r.addrs || []).join(', ') : '', '10.10.10.1/24 or dhcp', 'full')
+    + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-if-dhcp" ${r?.isDhcp?'checked':''}/> DHCP Client (<code>address dhcp</code>)</label></div>`
+    + fld('Static Addresses (comma-sep)', 'm-if-addr', staticAddrs.join(', '), '10.10.10.1/24', 'full')
+    + liveNote
     + fld('Description', 'm-if-desc', r?.desc || '', 'LAN / WAN Uplink', 'full')
     + fld('MTU', 'm-if-mtu', r?.mtu || '', '1500')
     + `<div class="modal-field" style="justify-content:flex-end"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-if-dis" ${r?.disable?'checked':''}/> Disable Interface</label></div>`;
   openFormModal(name ? `Edit Interface ${name}` : 'Add Interface / VLAN', body, async () => {
     const n = val('m-if-name'), v = val('m-if-vif'), a = val('m-if-addr'), d = val('m-if-desc'), m = val('m-if-mtu');
+    const isDhcp = document.getElementById('m-if-dhcp')?.checked;
     const dis = document.getElementById('m-if-dis')?.checked;
     if (!n) throw new Error('Interface name required');
     const base = v ? ['interfaces', 'ethernet', n, 'vif', v] : ['interfaces', 'ethernet', n];
+    if (isDhcp) await stageSetPath([...base, 'address', 'dhcp'], true);
+    else await stageDelPath([...base, 'address', 'dhcp'], true).catch(() => {});
     if (a) for (const addr of a.split(',').map(x => x.trim()).filter(Boolean)) await stageSetPath([...base, 'address', addr], true);
     if (d) await stageSetPath([...base, 'description', d], true);
     if (m) await stageSetPath([...base, 'mtu', m], true);
@@ -889,17 +942,17 @@ function openBridgeModal(n = '') {
   const b = n ? (window._brCfg || {})[n] : null;
   const body = fld('Bridge Name', 'm-br-name', n, 'br0')
     + fld('Description', 'm-br-desc', b?.description || '', 'LAN Bridge')
-    + fld('Members (comma-sep)', 'm-br-mem', b ? (b.member || []).join(', ') : '', 'eth1, eth2', 'full')
+    + chkList('Member Interfaces', 'm-br-mem-cb', b?.member || [], window._allIfs)
     + fld('Addresses (comma-sep)', 'm-br-addr', b ? (b.address || []).join(', ') : '', '10.10.10.1/24', 'full')
     + fld('MTU', 'm-br-mtu', b?.mtu || '', '1500')
     + `<div class="modal-field" style="justify-content:flex-end"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-br-stp" ${b?.stp?'checked':''}/> Enable STP</label></div>`;
   openFormModal(n ? `Edit Bridge ${n}` : 'Add Bridge', body, async () => {
-    const name = val('m-br-name'), d = val('m-br-desc'), mem = val('m-br-mem'), a = val('m-br-addr'), mtu = val('m-br-mtu');
+    const name = val('m-br-name'), d = val('m-br-desc'), mems = checkedVals('m-br-mem-cb'), a = val('m-br-addr'), mtu = val('m-br-mtu');
     const stp = document.getElementById('m-br-stp')?.checked;
     if (!name) throw new Error('Bridge name required');
     const base = ['interfaces', 'bridge', name];
     if (d) await stageSetPath([...base, 'description', d], true);
-    if (mem) for (const m of mem.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'member', m], true);
+    for (const m of mems) await stageSetPath([...base, 'member', m], true);
     if (a) for (const addr of a.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'address', addr], true);
     if (mtu) await stageSetPath([...base, 'mtu', mtu], true);
     if (stp) await stageSetPath([...base, 'stp', 'true'], true);
@@ -911,23 +964,21 @@ function openBridgeModal(n = '') {
 
 function openBondModal(n = '') {
   const b = n ? (window._bondCfg || {})[n] : null;
-  const mode = b?.mode || '802.3ad';
-  const rate = b?.lacp_rate || 'slow';
   const body = fld('Bond Name', 'm-bn-name', n, 'bond0')
-    + `<div class="modal-field"><label>Mode</label><select id="m-bn-mode">${['802.3ad','active-backup','balance-rr','balance-xor'].map(m=>`<option ${mode===m?'selected':''}>${m}</option>`).join('')}</select></div>`
-    + `<div class="modal-field"><label>LACP Rate</label><select id="m-bn-rate"><option ${rate==='slow'?'selected':''}>slow</option><option ${rate==='fast'?'selected':''}>fast</option></select></div>`
-    + fld('Hash Policy', 'm-bn-hash', b?.hash_policy || '', 'layer3+4')
-    + fld('Members (comma-sep)', 'm-bn-mem', b ? (b.member || []).join(', ') : '', 'eth1, eth2', 'full')
+    + selFld('Mode', 'm-bn-mode', b?.mode || '802.3ad', ['802.3ad','active-backup','balance-rr','balance-xor'])
+    + selFld('LACP Rate', 'm-bn-rate', b?.lacp_rate || 'slow', ['slow','fast'])
+    + selFld('Hash Policy', 'm-bn-hash', b?.hash_policy || 'layer3+4', ['layer2','layer2+3','layer3+4','encap2+3','encap3+4'])
+    + chkList('Member Interfaces', 'm-bn-mem-cb', b?.member || [], window._allIfs)
     + fld('Addresses (comma-sep)', 'm-bn-addr', b ? (b.address || []).join(', ') : '', '10.10.10.1/24', 'full')
     + fld('Description', 'm-bn-desc', b?.description || '', 'LACP Trunk', 'full');
   openFormModal(n ? `Edit Bond ${n}` : 'Add Bonding Interface', body, async () => {
-    const name = val('m-bn-name'), m = val('m-bn-mode'), r = val('m-bn-rate'), h = val('m-bn-hash'), mem = val('m-bn-mem'), a = val('m-bn-addr'), d = val('m-bn-desc');
+    const name = val('m-bn-name'), m = val('m-bn-mode'), r = val('m-bn-rate'), h = val('m-bn-hash'), mems = checkedVals('m-bn-mem-cb'), a = val('m-bn-addr'), d = val('m-bn-desc');
     if (!name) throw new Error('Bond name required');
     const base = ['interfaces', 'bonding', name];
     await stageSetPath([...base, 'mode', m], true);
     if (m === '802.3ad') await stageSetPath([...base, 'lacp-rate', r], true);
     if (h) await stageSetPath([...base, 'hash-policy', h], true);
-    if (mem) for (const mb of mem.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'member', mb], true);
+    for (const mb of mems) await stageSetPath([...base, 'member', mb], true);
     if (a) for (const addr of a.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'address', addr], true);
     if (d) await stageSetPath([...base, 'description', d], true);
     toast(`Staged bond ${name}`);
@@ -938,7 +989,13 @@ function openBondModal(n = '') {
 function openPppoeModal(idx = '') {
   const x = idx !== '' ? (window._pppoeRows || {})[idx] : null;
   const p = x?.p || {};
-  const body = fld('Parent Interface', 'm-pp-par', x ? x.pathBase.slice(1, -2).join(' ') : 'ethernet eth0', 'ethernet eth0 or ethernet eth0 vif 201', 'full')
+  const parentOpts = (window._allIfs || []).filter(n => !n.startsWith('br') && !n.startsWith('wg') && n !== 'lo').map(n => {
+    if (n.startsWith('bond')) return [`bonding ${n}`, `bonding ${n}`];
+    const dot = n.indexOf('.');
+    return dot > 0 ? [`ethernet ${n.slice(0,dot)} vif ${n.slice(dot+1)}`, `ethernet ${n.slice(0,dot)} vif ${n.slice(dot+1)}`] : [`ethernet ${n}`, `ethernet ${n}`];
+  });
+  const curPar = x ? x.pathBase.slice(1, -2).join(' ') : (parentOpts[0]?.[0] || 'ethernet eth0');
+  const body = selFld('Parent Interface', 'm-pp-par', curPar, parentOpts, 'full')
     + fld('Unit #', 'm-pp-unit', x?.unit || '0', '0')
     + fld('MTU', 'm-pp-mtu', p.mtu || '', '1492')
     + fld('User ID', 'm-pp-user', p.user_id || '', 'isp-user@isp.com')
@@ -947,7 +1004,7 @@ function openPppoeModal(idx = '') {
   openFormModal(x ? `Edit PPPoE pppoe${x.unit}` : 'Add PPPoE Client', body, async () => {
     const par = val('m-pp-par').split(/\s+/).filter(Boolean);
     const u = val('m-pp-unit'), mtu = val('m-pp-mtu'), usr = val('m-pp-user'), pwd = val('m-pp-pass'), svc = val('m-pp-svc');
-    if (par.length < 2 || !u) throw new Error('Parent (e.g. ethernet eth0) and Unit # required');
+    if (par.length < 2 || !u) throw new Error('Parent interface and Unit # required');
     const base = ['interfaces', ...par, 'pppoe', u];
     if (usr) await stageSetPath([...base, 'user-id', usr], true);
     if (pwd) await stageSetPath([...base, 'password', pwd], true);
@@ -958,23 +1015,28 @@ function openPppoeModal(idx = '') {
   });
 }
 
-function openZoneModal() {
-  openFormModal('Add Firewall Zone Interface', fld('Zone', 'm-z-name', '', 'lan') + fld('Interface', 'm-z-if', '', 'eth1'), async () => {
-    const z = val('m-z-name'), i = val('m-z-if');
-    if (!z || !i) throw new Error('Zone and interface required');
-    await stageSetPath(['firewall', 'zone', z, 'interface', i]);
+function openZoneModal(zName = '') {
+  const z = zName ? (window._fwZones || {})[zName] : null;
+  const body = fld('Zone Name', 'm-z-name', zName, 'lan', 'full')
+    + chkList('Member Interfaces', 'm-z-if-cb', z?.interfaces || [], window._allIfs);
+  openFormModal(zName ? `Edit Firewall Zone ${zName}` : 'Add Firewall Zone', body, async () => {
+    const zn = val('m-z-name'), ifs = checkedVals('m-z-if-cb');
+    if (!zn || !ifs.length) throw new Error('Zone name and at least one interface required');
+    for (const i of ifs) await stageSetPath(['firewall', 'zone', zn, 'interface', i], true);
+    toast(`Staged zone ${zn}`);
+    await renderTab();
   });
 }
 
 function openFwRuleModal(key = '') {
   const x = key ? (window._fwPols || {})[key] : null;
   const r = x?.r || {};
-  const act = r.action || 'accept';
-  const body = fld('From Zone', 'm-pr-from', x?.fz || '', 'lan')
-    + fld('To Zone', 'm-pr-to', x?.tz || '', 'wan')
+  const zOpts = window._allZones || [];
+  const body = selFld('From Zone', 'm-pr-from', x?.fz || zOpts[0] || '', zOpts)
+    + selFld('To Zone', 'm-pr-to', x?.tz || zOpts[1] || zOpts[0] || '', zOpts)
     + fld('Rule #', 'm-pr-num', x?.rnum || '', '10')
-    + `<div class="modal-field"><label>Action</label><select id="m-pr-act"><option ${act==='accept'?'selected':''}>accept</option><option ${act==='drop'?'selected':''}>drop</option><option ${act==='reject'?'selected':''}>reject</option></select></div>`
-    + fld('Protocol', 'm-pr-proto', r.protocol || '', 'tcp / udp / all')
+    + selFld('Action', 'm-pr-act', r.action || 'accept', ['accept','drop','reject'])
+    + selFld('Protocol', 'm-pr-proto', r.protocol || '', ['tcp','udp','tcp_udp','icmp','icmpv6'], '', 'any')
     + fld('Rate Limit (/sec)', 'm-pr-limit', r.rate_limit_per_sec || '', 'optional')
     + fld('Source Address', 'm-pr-saddr', r.source?.address || '', 'CIDR or any')
     + fld('Source Port(s)', 'm-pr-sport', (r.source?.port || []).join(','), 'e.g. 80,443')
@@ -1005,14 +1067,17 @@ function openFwRuleModal(key = '') {
 
 function openSnatModal(n = '') {
   const r = n ? (window._snatMap || {})[n] : null;
+  const isStatic = r?.translation_address && r.translation_address !== 'masquerade';
   const body = fld('Rule #', 'm-sn-num', n, '100')
-    + fld('Outbound Interface', 'm-sn-if', r?.outbound_interface || '', 'eth0')
+    + selFld('Outbound Interface', 'm-sn-if', r?.outbound_interface || (window._allIfs||[])[0] || '', window._allIfs)
     + fld('Source CIDR (opt)', 'm-sn-src', r?.source_address || '', '10.10.10.0/24')
-    + fld('Translation', 'm-sn-trans', r?.translation_address || 'masquerade', 'masquerade or IP')
+    + selFld('Translation Type', 'm-sn-type', isStatic ? 'static' : 'masquerade', [['masquerade','Masquerade'],['static','Static IP']])
+    + fld('Static Translation IP (if Static)', 'm-sn-ip', isStatic ? r.translation_address : '', '203.0.113.10', 'full')
     + fld('Description', 'm-sn-desc', r?.description || '', 'Optional description', 'full');
   openFormModal(n ? `Edit SNAT Rule #${n}` : 'Add Source NAT (SNAT) Rule', body, async () => {
-    const rn = val('m-sn-num'), i = val('m-sn-if'), s = val('m-sn-src'), tr = val('m-sn-trans') || 'masquerade', d = val('m-sn-desc');
-    if (!rn || !i) throw new Error('Rule # and Outbound Interface required');
+    const rn = val('m-sn-num'), i = val('m-sn-if'), s = val('m-sn-src'), tp = val('m-sn-type'), ip = val('m-sn-ip'), d = val('m-sn-desc');
+    const tr = tp === 'static' ? ip : 'masquerade';
+    if (!rn || !i || !tr) throw new Error('Rule #, Outbound Interface, and Translation required');
     const base = ['nat', 'source', 'rule', rn];
     await stageSetPath([...base, 'outbound-interface', i], true);
     if (s) await stageSetPath([...base, 'source', 'address', s], true);
@@ -1026,8 +1091,8 @@ function openSnatModal(n = '') {
 function openDnatModal(n = '') {
   const r = n ? (window._dnatMap || {})[n] : null;
   const body = fld('Rule #', 'm-dn-num', n, '10')
-    + fld('Inbound Interface', 'm-dn-if', r?.inbound_interface || '', 'eth0')
-    + fld('Protocol', 'm-dn-proto', r?.protocol || '', 'tcp / udp / tcp_udp')
+    + selFld('Inbound Interface', 'm-dn-if', r?.inbound_interface || (window._allIfs||[])[0] || '', window._allIfs)
+    + selFld('Protocol', 'm-dn-proto', r?.protocol || 'tcp', ['tcp','udp','tcp_udp'])
     + fld('Destination Port', 'm-dn-dport', r?.destination_port || '', '443')
     + fld('Translation IP', 'm-dn-taddr', r?.translation_address || '', '10.10.10.50')
     + fld('Translation Port', 'm-dn-tport', r?.translation_port || '', '443 (optional)')
@@ -1053,14 +1118,19 @@ function openDnatModal(n = '') {
 
 function openDhcpPoolModal(cidr = '') {
   const p = cidr ? (window._dhcpNets || {})[cidr] : null;
+  const optStr = p ? Object.entries(p.option || {}).map(([k,v]) => `${k}=${v}`).join(', ') : '';
   const body = fld('Subnet (CIDR)', 'm-dp-cidr', cidr, '10.10.10.0/24', 'full')
     + fld('Range Start', 'm-dp-start', p?.range_start || '', '10.10.10.100')
     + fld('Range Stop', 'm-dp-stop', p?.range_stop || '', '10.10.10.200')
     + fld('Default Router', 'm-dp-gw', p?.default_router || '', '10.10.10.1')
     + fld('Lease (seconds)', 'm-dp-lease', p?.lease || '', '86400')
-    + fld('DNS Servers (comma-sep)', 'm-dp-dns', p ? (p.dns_server || []).join(', ') : '', '10.10.10.1, 1.1.1.1', 'full');
+    + fld('DNS Servers (comma-sep)', 'm-dp-dns', p ? (p.dns_server || []).join(', ') : '', '10.10.10.1, 1.1.1.1', 'full')
+    + fld('Domain Name', 'm-dp-dom', p?.domain_name || '', 'lan')
+    + fld('NTP Servers (comma-sep)', 'm-dp-ntp', p ? (p.ntp_server || []).join(', ') : '', '10.10.10.1')
+    + fld('Custom Options (code=val, ...)', 'm-dp-opts', optStr, '66=10.10.10.5, 119=lan', 'full');
   openFormModal(cidr ? `Edit DHCP Pool ${cidr}` : 'Add DHCPv4 Pool', body, async () => {
     const c = val('m-dp-cidr'), s = val('m-dp-start'), e = val('m-dp-stop'), gw = val('m-dp-gw'), dns = val('m-dp-dns'), lease = val('m-dp-lease');
+    const dom = val('m-dp-dom'), ntp = val('m-dp-ntp'), opts = val('m-dp-opts');
     if (!c) throw new Error('Subnet CIDR required');
     const base = ['service', 'dhcp-server', 'network', c];
     if (s) await stageSetPath([...base, 'range', 'start', s], true);
@@ -1068,6 +1138,12 @@ function openDhcpPoolModal(cidr = '') {
     if (gw) await stageSetPath([...base, 'default-router', gw], true);
     if (dns) for (const d of dns.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'dns-server', d], true);
     if (lease) await stageSetPath([...base, 'lease', lease], true);
+    if (dom) await stageSetPath([...base, 'domain-name', dom], true);
+    if (ntp) for (const n of ntp.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'ntp-server', n], true);
+    if (opts) for (const kv of opts.split(',').map(x=>x.trim()).filter(Boolean)) {
+      const eq = kv.indexOf('=');
+      if (eq > 0) await stageSetPath([...base, 'option', kv.slice(0,eq).trim(), kv.slice(eq+1).trim()], true);
+    }
     toast(`Staged DHCP pool ${c}`);
     await renderTab();
   });
@@ -1075,8 +1151,8 @@ function openDhcpPoolModal(cidr = '') {
 
 function openStaticMapModal(key = '') {
   const s = key ? (window._staticRows || {})[key] : null;
-  const defCidr = Object.keys(window._dhcpNets || {})[0] || '';
-  const body = fld('Pool CIDR', 'm-sm-cidr', s?.cidr || defCidr, '10.10.10.0/24')
+  const pools = window._allPools || [];
+  const body = selFld('Pool CIDR', 'm-sm-cidr', s?.cidr || pools[0] || '', pools)
     + fld('Host Name', 'm-sm-name', s?.name || '', 'nas')
     + fld('MAC Address', 'm-sm-mac', s?.mac || '', 'aa:bb:cc:dd:ee:ff')
     + fld('IP Address', 'm-sm-ip', s?.ip || '', '10.10.10.50');
@@ -1099,22 +1175,30 @@ function confirmClearDhcp(target) {
   }, 'Clear');
 }
 
-function openDnsModal() {
+function openDnsFwdModal() {
   const dns = window._dnsCfg || {};
   const body = fld('Add Listen IP', 'm-dns-listen', '', '10.10.10.1')
     + fld('Add Upstream IP', 'm-dns-up', '', '1.1.1.1')
-    + fld('Block Domain', 'm-dns-blk', '', 'ads.example.com')
-    + fld('Add Blocklist URL', 'm-dns-url', '', 'https://...')
     + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-dns-reg" ${dns.register_dhcp_leases?'checked':''}/> Register DHCP Leases in DNS</label></div>`;
   openFormModal('Configure DNS Forwarder', body, async () => {
-    const l = val('m-dns-listen'), u = val('m-dns-up'), b = val('m-dns-blk'), url = val('m-dns-url');
+    const l = val('m-dns-listen'), u = val('m-dns-up');
     const reg = document.getElementById('m-dns-reg')?.checked;
     if (l) await stageSetPath(['service', 'dns-forwarder', 'listen-address', l], true);
     if (u) await stageSetPath(['service', 'dns-forwarder', 'upstream', u], true);
-    if (b) await stageSetPath(['service', 'dns-forwarder', 'block-domain', b], true);
-    if (url) await stageSetPath(['service', 'dns-forwarder', 'blocklist', url], true);
     await stageSetPath(['service', 'dns-forwarder', 'register-dhcp-leases', reg ? 'true' : 'false'], true);
     toast('Staged DNS forwarder settings');
+    await renderTab();
+  });
+}
+
+function openDnsBlockModal() {
+  const body = fld('Block Domain', 'm-dns-blk', '', 'ads.example.com', 'full')
+    + fld('Add Blocklist URL', 'm-dns-url', '', 'https://...', 'full');
+  openFormModal('Add DNS Domain / Blocklist', body, async () => {
+    const b = val('m-dns-blk'), url = val('m-dns-url');
+    if (b) await stageSetPath(['service', 'dns-forwarder', 'block-domain', b], true);
+    if (url) await stageSetPath(['service', 'dns-forwarder', 'blocklist', url], true);
+    toast('Staged DNS blocklist entry');
     await renderTab();
   });
 }
@@ -1166,7 +1250,7 @@ function openWgModal(n = '') {
 
 function openQosModal(i = '') {
   const q = i ? (window._qosCfg || {})[i] : null;
-  const body = fld('Interface', 'm-q-if', i, 'eth0')
+  const body = selFld('Interface', 'm-q-if', i || (window._allIfs||[])[0] || '', window._allIfs)
     + fld('Overhead (bytes)', 'm-q-ov', q?.overhead ?? '', '44')
     + fld('Download (Mbps)', 'm-q-dl', q?.download_mbps || '', '500')
     + fld('Upload (Mbps)', 'm-q-ul', q?.upload_mbps || '', '100');
@@ -1182,8 +1266,10 @@ function openQosModal(i = '') {
 }
 
 function openPolDefModal() {
-  const body = fld('From Zone', 'm-pd-f', '', 'wan') + fld('To Zone', 'm-pd-t', '', 'lan')
-    + `<div class="modal-field full"><label>Default Action</label><select id="m-pd-a"><option>drop</option><option>accept</option><option>reject</option></select></div>`;
+  const zOpts = window._allZones || [];
+  const body = selFld('From Zone', 'm-pd-f', zOpts[0] || '', zOpts)
+    + selFld('To Zone', 'm-pd-t', zOpts[1] || zOpts[0] || '', zOpts)
+    + selFld('Default Action', 'm-pd-a', 'drop', ['drop','accept','reject'], 'full');
   openFormModal('Set Zone Policy Default Action', body, async () => {
     const f = val('m-pd-f'), t = val('m-pd-t'), a = val('m-pd-a');
     if (!f || !t) throw new Error('From and To zones required');
@@ -1223,11 +1309,12 @@ function openEdlModal(n = '') {
 function openGeoIpModal(n = '') {
   const g = n ? (window._fwGeo || {})[n] : null;
   const body = fld('GeoIP Set Name', 'm-geo-n', n, 'blocked_countries', 'full')
+    + `<div class="modal-field full" style="color:var(--muted);font-size:11px">Note: Only Countries <b>OR</b> ASNs are required (or mix both in the same set).</div>`
     + fld('Countries (comma-sep ISO)', 'm-geo-c', g ? (g.country || []).join(', ') : '', 'CN, RU')
     + fld('ASNs (comma-sep)', 'm-geo-a', g ? (g.asn || []).join(', ') : '', 'AS12345');
   openFormModal(n ? `Edit GeoIP ${n}` : 'Add GeoIP / ASN Set', body, async () => {
     const name = val('m-geo-n'), cs = val('m-geo-c'), asns = val('m-geo-a');
-    if (!name) throw new Error('Name required');
+    if (!name || (!cs && !asns)) throw new Error('Name and at least one Country or ASN required');
     if (cs) for (const c of cs.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'geoip', name, 'country', c], true);
     if (asns) for (const a of asns.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'geoip', name, 'asn', a], true);
     toast(`Staged GeoIP ${name}`);
@@ -1250,7 +1337,7 @@ function openPbrModal(n = '') {
   const body = fld('Rule #', 'm-pbr-n', n, '10') + fld('Table ID', 'm-pbr-t', p?.table ?? '', '100')
     + fld('Source CIDR (opt)', 'm-pbr-s', p?.source || '', '10.10.20.0/24')
     + fld('Dest CIDR (opt)', 'm-pbr-d', p?.destination || '', '0.0.0.0/0')
-    + fld('Inbound Interface (opt)', 'm-pbr-i', p?.inbound_interface || '', 'eth1', 'full');
+    + selFld('Inbound Interface (opt)', 'm-pbr-i', p?.inbound_interface || '', window._allIfs, 'full', '(any)');
   openFormModal(n ? `Edit PBR Rule #${n}` : 'Add Policy-Based Route', body, async () => {
     const rn = val('m-pbr-n'), t = val('m-pbr-t'), s = val('m-pbr-s'), d = val('m-pbr-d'), i = val('m-pbr-i');
     if (!rn || !t) throw new Error('Rule # and Table ID required');
@@ -1266,7 +1353,7 @@ function openPbrModal(n = '') {
 
 function openWanIfModal(iface = '') {
   const w = iface ? (window._wfIfs || {})[iface] : null;
-  const body = fld('Interface', 'm-wf-i', iface, 'eth0')
+  const body = selFld('Interface', 'm-wf-i', iface || (window._allIfs||[])[0] || '', window._allIfs)
     + fld('Next Hop IP', 'm-wf-nh', w?.next_hop || '', '1.2.3.1')
     + fld('Priority (lower wins)', 'm-wf-p', w?.priority ?? '10', '10')
     + fld('Probe Target IP', 'm-wf-t', w?.probe_target || '1.1.1.1', '1.1.1.1');
@@ -1285,7 +1372,7 @@ function openWanIfModal(iface = '') {
 function openEcmpModal() {
   const body = fld('Next Hop IP', 'm-ec-gw', '', '192.168.1.1')
     + fld('Weight', 'm-ec-w', '1', '1')
-    + fld('Interface (opt)', 'm-ec-i', '', 'eth0', 'full');
+    + selFld('Interface (opt)', 'm-ec-i', '', window._allIfs, 'full', '(auto)');
   openFormModal('Add ECMP Next Hop', body, async () => {
     const gw = val('m-ec-gw'), w = val('m-ec-w'), i = val('m-ec-i');
     if (!gw) throw new Error('Next Hop IP required');
@@ -1326,7 +1413,7 @@ function openOspfModal() {
 }
 
 function openRipModal() {
-  const body = fld('Network CIDR', 'm-rip-net', '', '10.10.0.0/24') + fld('Interface (opt)', 'm-rip-if', '', 'eth1');
+  const body = fld('Network CIDR', 'm-rip-net', '', '10.10.0.0/24') + selFld('Interface (opt)', 'm-rip-if', '', window._allIfs, '', '(none)');
   openFormModal('Configure RIPv2', body, async () => {
     const net = val('m-rip-net'), iface = val('m-rip-if');
     if (net) await stageSetPath(['routing', 'rip', 'network', net], true);
@@ -1337,8 +1424,8 @@ function openRipModal() {
 }
 
 function openIpv6Modal() {
-  const body = fld('LAN Interface (for RA)', 'm-v6-ra-if', '', 'eth1') + fld('RA Prefix', 'm-v6-ra-pfx', '', 'fd00:10::/64')
-    + fld('WAN Interface (for PD)', 'm-v6-pd-if', '', 'eth0') + fld('PD Prefix Len', 'm-v6-pd-len', '', '56');
+  const body = selFld('LAN Interface (for RA)', 'm-v6-ra-if', '', window._allIfs, '', '(none)') + fld('RA Prefix', 'm-v6-ra-pfx', '', 'fd00:10::/64')
+    + selFld('WAN Interface (for PD)', 'm-v6-pd-if', '', window._allIfs, '', '(none)') + fld('PD Prefix Len', 'm-v6-pd-len', '', '56');
   openFormModal('Configure IPv6 RA / DHCPv6-PD', body, async () => {
     const rai = val('m-v6-ra-if'), rap = val('m-v6-ra-pfx'), pdi = val('m-v6-pd-if'), pdl = val('m-v6-pd-len');
     if (rai && rap) await stageSetPath(['routing', 'ipv6', 'ra', rai, 'prefix', rap], true);
@@ -1351,7 +1438,9 @@ function openIpv6Modal() {
 function openWgPeerModal(key = '') {
   const x = key ? (window._wgPeers || {})[key] : null;
   const p = x?.p || {};
-  const body = fld('WG Interface', 'm-wgp-if', x?.ifn || 'wg0', 'wg0') + fld('Peer Name', 'm-wgp-n', x?.pn || '', 'office')
+  const wgIfs = Object.keys(window._wgCfg || {});
+  const body = (wgIfs.length ? selFld('WG Interface', 'm-wgp-if', x?.ifn || wgIfs[0], wgIfs) : fld('WG Interface', 'm-wgp-if', x?.ifn || 'wg0', 'wg0'))
+    + fld('Peer Name', 'm-wgp-n', x?.pn || '', 'office')
     + fld('Public Key', 'm-wgp-pub', p.public_key || '', 'base64 public key', 'full')
     + fld('Endpoint (opt)', 'm-wgp-ep', p.endpoint || '', '1.2.3.4:51820') + fld('Keepalive (s)', 'm-wgp-ka', p.persistent_keepalive || '', '25')
     + fld('Allowed IPs (comma-sep)', 'm-wgp-ips', p ? (p.allowed_ips || []).join(', ') : '', '10.20.0.2/32', 'full');
@@ -1369,8 +1458,8 @@ function openWgPeerModal(key = '') {
 }
 
 function openIkeModal() {
-  const body = fld('IKE Group Name', 'm-ike-n', '', 'IKE-1') + fld('Version', 'm-ike-v', 'ikev2', 'ikev1 | ikev2')
-    + fld('Encryption', 'm-ike-e', 'aes256', 'aes256') + fld('Hash / DH Group', 'm-ike-h', 'sha256', 'sha256');
+  const body = fld('IKE Group Name', 'm-ike-n', '', 'IKE-1') + selFld('Version', 'm-ike-v', 'ikev2', ['ikev2','ikev1'])
+    + selFld('Encryption', 'm-ike-e', 'aes256', ['aes256','aes128','chacha20poly1305']) + selFld('Hash', 'm-ike-h', 'sha256', ['sha256','sha384','sha512']);
   openFormModal('Add IPsec IKE Group', body, async () => {
     const n = val('m-ike-n'), v = val('m-ike-v'), e = val('m-ike-e'), h = val('m-ike-h');
     if (!n) throw new Error('IKE group name required');
@@ -1383,8 +1472,8 @@ function openIkeModal() {
 }
 
 function openEspModal() {
-  const body = fld('ESP Group Name', 'm-esp-n', '', 'ESP-1') + fld('PFS', 'm-esp-pfs', 'dh-group14', 'dh-group14')
-    + fld('Encryption', 'm-esp-e', 'aes256', 'aes256') + fld('Hash', 'm-esp-h', 'sha256', 'sha256');
+  const body = fld('ESP Group Name', 'm-esp-n', '', 'ESP-1') + selFld('PFS', 'm-esp-pfs', 'dh-group14', ['dh-group14','dh-group19','dh-group20','none'])
+    + selFld('Encryption', 'm-esp-e', 'aes256', ['aes256','aes128','chacha20poly1305']) + selFld('Hash', 'm-esp-h', 'sha256', ['sha256','sha384','sha512']);
   openFormModal('Add IPsec ESP Group', body, async () => {
     const n = val('m-esp-n'), pfs = val('m-esp-pfs'), e = val('m-esp-e'), h = val('m-esp-h');
     if (!n) throw new Error('ESP group name required');
@@ -1420,7 +1509,7 @@ function openIpsecPeerModal(n = '') {
 function openQosHostModal(key = '') {
   const x = key ? (window._qosHosts || {})[key] : null;
   const h = x?.h || {};
-  const body = fld('Interface', 'm-qh-if', x?.ifn || 'eth1', 'eth1') + fld('Host IP', 'm-qh-ip', x?.ip || '', '10.10.10.50')
+  const body = selFld('Interface', 'm-qh-if', x?.ifn || (window._allIfs||[])[0] || '', window._allIfs) + fld('Host IP', 'm-qh-ip', x?.ip || '', '10.10.10.50')
     + fld('Download (Mbps)', 'm-qh-dl', h.download_mbps || '', '25') + fld('Ceil Down (Mbps)', 'm-qh-cdl', h.ceil_download_mbps || '', '100')
     + fld('Upload (Mbps)', 'm-qh-ul', h.upload_mbps || '', '10') + fld('Ceil Up (Mbps)', 'm-qh-cul', h.ceil_upload_mbps || '', '50');
   openFormModal(key ? `Edit QoS Host ${x.ip}` : 'Add Per-Host HTB Limit', body, async () => {
@@ -1439,7 +1528,7 @@ function openQosHostModal(key = '') {
 function openNetflowModal() {
   const nf = window._nfCfg || {};
   const body = fld('Collector (IP:Port)', 'm-nf-c', (nf.collectors||[])[0] || '', '10.10.10.5:2055')
-    + fld('Version (v5 | ipfix)', 'm-nf-v', nf.version || 'ipfix', 'ipfix')
+    + selFld('Version', 'm-nf-v', nf.version || 'ipfix', ['ipfix','v5'])
     + fld('Interval (secs)', 'm-nf-i', nf.interval_secs || '30', '30');
   openFormModal('Configure NetFlow / IPFIX', body, async () => {
     const c = val('m-nf-c'), v = val('m-nf-v'), i = val('m-nf-i');
@@ -1482,7 +1571,7 @@ function openSnmpModal() {
 
 function openVrrpModal(n = '') {
   const g = n ? (window._vrrpGrps || {})[n] : null;
-  const body = fld('Group Name', 'm-vr-n', n, 'LAN_HA') + fld('Interface', 'm-vr-if', g?.interface || '', 'eth1')
+  const body = fld('Group Name', 'm-vr-n', n, 'LAN_HA') + selFld('Interface', 'm-vr-if', g?.interface || (window._allIfs||[])[0] || '', window._allIfs)
     + fld('VRID (1-255)', 'm-vr-id', g?.vrid ?? '', '10') + fld('Priority', 'm-vr-p', g?.priority ?? '100', '100')
     + fld('Virtual IPs (comma-sep)', 'm-vr-vip', g ? (g.virtual_address || []).join(', ') : '', '10.10.10.1/24', 'full');
   openFormModal(n ? `Edit VRRP ${n}` : 'Add VRRP Group', body, async () => {
@@ -1500,9 +1589,9 @@ function openVrrpModal(n = '') {
 
 function openDdnsModal(n = '') {
   const d = n ? (window._ddnsCfg || {})[n] : null;
-  const body = fld('Profile Name', 'm-dd-n', n, 'home') + fld('Provider', 'm-dd-p', d?.provider || 'cloudflare', 'cloudflare | duckdns | generic')
+  const body = fld('Profile Name', 'm-dd-n', n, 'home') + selFld('Provider', 'm-dd-p', d?.provider || 'cloudflare', ['cloudflare','duckdns','generic'])
     + fld('Hostname', 'm-dd-h', d?.hostname || '', 'gw.example.com') + fld('Token / Key', 'm-dd-t', '', d?.token ? '(unchanged)' : 'API token')
-    + fld('Interface (opt)', 'm-dd-i', d?.interface || '', 'eth0', 'full');
+    + selFld('Interface (opt)', 'm-dd-i', d?.interface || '', window._allIfs, 'full', '(auto)');
   openFormModal(n ? `Edit DDNS ${n}` : 'Add Dynamic DNS', body, async () => {
     const name = val('m-dd-n'), p = val('m-dd-p'), h = val('m-dd-h'), t = val('m-dd-t'), i = val('m-dd-i');
     if (!name) throw new Error('Profile name required');
@@ -1518,7 +1607,7 @@ function openDdnsModal(n = '') {
 
 function openNetwatchModal(h = '') {
   const c = h ? (window._nwCfg || {})[h] : null;
-  const body = fld('Host / IP', 'm-nw-h', h, '1.1.1.1') + fld('Mode (icmp | tcp)', 'm-nw-m', c?.mode || 'icmp', 'icmp')
+  const body = fld('Host / IP', 'm-nw-h', h, '1.1.1.1') + selFld('Mode', 'm-nw-m', c?.mode || 'icmp', ['icmp','tcp'])
     + fld('Interval (s)', 'm-nw-i', c?.interval_secs ?? '10', '10') + fld('Timeout (s)', 'm-nw-t', c?.timeout_secs ?? '2', '2')
     + fld('Description', 'm-nw-d', c?.description || '', 'Cloudflare DNS', 'full');
   openFormModal(h ? `Edit Netwatch ${h}` : 'Add Netwatch Probe', body, async () => {
@@ -1536,7 +1625,7 @@ function openNetwatchModal(h = '') {
 
 function openRelayModal(kind) {
   const isMdns = kind === 'mdns';
-  const body = fld('Interface to Add', 'm-rl-if', '', 'eth1', 'full');
+  const body = selFld('Interface to Add', 'm-rl-if', (window._allIfs||[])[0] || '', window._allIfs, 'full');
   openFormModal(`Add ${isMdns ? 'mDNS Repeater' : 'SSDP Relay'} Interface`, body, async () => {
     const i = val('m-rl-if');
     if (!i) throw new Error('Interface required');
@@ -1610,7 +1699,7 @@ function openUserModal(u = '') {
 
 function openSyslogModal() {
   const body = fld('Syslog Host / IP', 'm-sl-h', '', '10.10.10.5') + fld('Port', 'm-sl-p', '514', '514')
-    + fld('Level', 'm-sl-l', 'info', 'emerg|alert|crit|err|warning|notice|info|debug', 'full');
+    + selFld('Level', 'm-sl-l', 'info', ['emerg','alert','crit','err','warning','notice','info','debug'], 'full');
   openFormModal('Add Remote Syslog Host', body, async () => {
     const h = val('m-sl-h'), p = val('m-sl-p'), l = val('m-sl-l');
     if (!h) throw new Error('Host required');

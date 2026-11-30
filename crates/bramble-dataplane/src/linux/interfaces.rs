@@ -1008,10 +1008,24 @@ pub async fn query_routes_async() -> Result<Vec<RouteStatus>, DataplaneError> {
                     rtnetlink::IpVersion::V6 => format!("{}/0", Ipv6Addr::UNSPECIFIED),
                 },
             };
+            let source = match u8::from(msg.header.protocol) {
+                2 => "kernel",
+                3 => "boot",
+                4 => "static",
+                9 => "ra",
+                16 => "dhcp",
+                186 => "bgp",
+                188 => "ospf",
+                189 => "rip",
+                0 => "unspec",
+                _ => "other",
+            }
+            .to_owned();
             routes.push(RouteStatus {
                 prefix,
                 next_hop: gw.map(|g| g.to_string()),
                 interface: oif.and_then(|idx| ifnames.get(&idx).cloned()),
+                source,
             });
         }
     }

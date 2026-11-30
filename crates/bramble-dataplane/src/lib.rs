@@ -48,6 +48,7 @@ pub struct RouteStatus {
     pub prefix: String,
     pub next_hop: Option<String>,
     pub interface: Option<String>,
+    pub source: String,
 }
 
 /// Compiled EDL/GeoIP payload pushed to `nf_tables` object chains (`obj_<name>_s`/`_d`).
