@@ -301,16 +301,28 @@ async function api(path, opts = {}) {
   return data;
 }
 
-async function stageSet(cmd) {
-  await api('/api/v1/config/set', { method: 'POST', body: JSON.stringify({ command: cmd }) });
-  toast('Staged: ' + cmd);
-  await renderTab();
+function esc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
-async function stageDel(cmd) {
+async function stageSet(cmd, quiet = false) {
+  await api('/api/v1/config/set', { method: 'POST', body: JSON.stringify({ command: cmd }) });
+  if (!quiet) { toast('Staged: ' + cmd); await renderTab(); }
+}
+
+async function stageSetPath(path, quiet = false) {
+  await api('/api/v1/config/set', { method: 'POST', body: JSON.stringify({ path }) });
+  if (!quiet) { toast('Staged: set ' + path.join(' ')); await renderTab(); }
+}
+
+async function stageDel(cmd, quiet = false) {
   await api('/api/v1/config/delete', { method: 'POST', body: JSON.stringify({ command: cmd }) });
-  toast('Deleted: ' + cmd);
-  await renderTab();
+  if (!quiet) { toast('Deleted: ' + cmd); await renderTab(); }
+}
+
+async function stageDelPath(path, quiet = false) {
+  await api('/api/v1/config/delete', { method: 'POST', body: JSON.stringify({ path }) });
+  if (!quiet) { toast('Deleted: delete ' + path.join(' ')); await renderTab(); }
 }
 
 async function doLogin() {
@@ -407,14 +419,34 @@ async function renderTab() {
       updateDashboardCards();
     } else if (activeTab === 'interfaces') {
       const ifaces = await api('/api/v1/interfaces');
-      c.innerHTML = `<div class="card"><div class="card-title">Kernel Interfaces</div><table><thead><tr><th>Interface</th><th>State</th><th>MAC</th><th>Addresses</th></tr></thead>
-        <tbody>${ifaces.map(i => `<tr><td>${i.name}</td><td class="${i.up?'badge-up':'badge-down'}">${i.up?'UP':'DOWN'}</td><td>${i.mac}</td><td>${(i.addresses||[]).join(', ')}</td></tr>`).join('')}</tbody></table></div>
-        <div class="card"><div class="card-title">Configure Ethernet / VLAN Interface</div>
+      const ethCfg = (cfg && cfg.interfaces && cfg.interfaces.ethernet) || {};
+      const liveMap = Object.fromEntries(ifaces.map(i => [i.name, i]));
+      const rows = [];
+      const seen = new Set();
+      for (const i of ifaces) {
+        seen.add(i.name);
+        const dot = i.name.indexOf('.');
+        const c = dot > 0 ? ((ethCfg[i.name.slice(0, dot)]?.vif || {})[i.name.slice(dot + 1)] || {}) : (ethCfg[i.name] || {});
+        rows.push({ name: i.name, up: i.up, mac: i.mac, addrs: i.addresses || [], desc: c.description || '', mtu: c.mtu || '', disable: !!c.disable });
+      }
+      for (const [n, c] of Object.entries(ethCfg)) {
+        if (!seen.has(n)) rows.push({ name: n, up: false, mac: c.mac || '-', addrs: c.address || [], desc: c.description || '', mtu: c.mtu || '', disable: !!c.disable });
+        for (const [v, vc] of Object.entries(c.vif || {})) {
+          const vn = `${n}.${v}`;
+          if (!seen.has(vn)) rows.push({ name: vn, up: false, mac: '-', addrs: vc.address || [], desc: vc.description || '', mtu: vc.mtu || '', disable: !!vc.disable });
+        }
+      }
+      window._ifRows = Object.fromEntries(rows.map(r => [r.name, r]));
+      c.innerHTML = `<div class="card"><div class="card-title">Interfaces &amp; VLANs</div><table><thead><tr><th>Interface</th><th>Description</th><th>State</th><th>MAC</th><th>MTU</th><th>Addresses</th><th>Actions</th></tr></thead>
+        <tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.desc) || '<span style="color:var(--muted)">-</span>'}</td><td class="${r.up?'badge-up':'badge-down'}">${r.disable?'DISABLED':(r.up?'UP':'DOWN')}</td><td>${esc(r.mac)}</td><td>${r.mtu||'-'}</td><td>${esc(r.addrs.join(', '))||'-'}</td><td><button class="sm" onclick="editIf('${esc(r.name)}')">Edit</button> <button class="sm danger" onclick="delIf('${esc(r.name)}')">Del</button></td></tr>`).join('')}</tbody></table></div>
+        <div class="card"><div class="card-title">Add / Edit Ethernet or VLAN Interface</div>
           <div class="form-row">
             <input id="if-name" placeholder="eth1" style="width:90px" />
-            <input id="if-vif" placeholder="VIF (optional)" style="width:95px" />
-            <input id="if-addr" placeholder="10.10.10.1/24 or dhcp" style="width:160px" />
-            <input id="if-desc" placeholder="Description" style="width:140px" />
+            <input id="if-vif" placeholder="VIF (opt)" style="width:85px" />
+            <input id="if-addr" placeholder="10.10.10.1/24 (comma-sep)" style="width:190px" />
+            <input id="if-desc" placeholder="Description" style="width:160px" />
+            <input id="if-mtu" placeholder="MTU" style="width:70px" />
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="if-dis" /> Disable</label>
             <button class="primary" onclick="applyIfForm()">Stage Set</button>
           </div>
         </div>`;
@@ -422,16 +454,30 @@ async function renderTab() {
       const [fwRes, natRes] = await Promise.all([api('/api/v1/firewall'), api('/api/v1/nat')]);
       const fw = fwRes.firewall || {};
       const zones = Object.entries(fw.zones || {});
+      const polDefaults = [];
       const pols = [];
       for (const [fz, targets] of Object.entries(fw.policies || {})) {
         for (const [tz, p] of Object.entries(targets || {})) {
+          polDefaults.push({ fz, tz, def: p.default_action || 'drop' });
           for (const [rnum, r] of Object.entries(p.rules || {})) {
             pols.push({ fz, tz, rnum, r });
           }
         }
       }
+      const fmtEp = (ep) => {
+        if (!ep) return 'any';
+        const parts = [];
+        if (ep.address) parts.push(ep.address);
+        if (ep.port && ep.port.length) parts.push(':' + ep.port.join(','));
+        if (ep.edl) parts.push('edl:' + ep.edl);
+        if (ep.geoip) parts.push('geo:' + ep.geoip);
+        return parts.join(' ') || 'any';
+      };
+      window._fwPols = Object.fromEntries(pols.map(x => [`${x.fz}|${x.tz}|${x.rnum}`, x]));
       const snat = Object.entries((natRes.nat || {}).source || {});
       const dnat = Object.entries((natRes.nat || {}).destination || {});
+      window._snatMap = Object.fromEntries(snat);
+      window._dnatMap = Object.fromEntries(dnat);
       c.innerHTML = `
         <div class="card"><div class="card-title">Security Presets</div>
           <div class="form-row">
@@ -441,36 +487,118 @@ async function renderTab() {
             <button onclick="stageSet('set firewall wan-bogon-protection enable')">Enable WAN Bogon</button>
           </div>
         </div>
-        <div class="card"><div class="card-title">Firewall Zones</div>
-          <table><thead><tr><th>Zone</th><th>Interfaces</th></tr></thead>
-          <tbody>${zones.map(([z, d]) => `<tr><td>${z}</td><td>${(d.interfaces||[]).join(', ')}</td></tr>`).join('') || '<tr><td colspan="2">No zones</td></tr>'}</tbody></table>
-          <div class="form-row"><input id="z-name" placeholder="zone (e.g. lan)" /><input id="z-if" placeholder="interface (e.g. eth1)" /><button class="primary" onclick="stageSet('set firewall zone '+val('z-name')+' interface '+val('z-if'))">Add Zone Interface</button></div>
+        <div class="card"><div class="card-title">Firewall Zones &amp; Policy Defaults</div>
+          <table><thead><tr><th>Zone</th><th>Interfaces</th><th></th></tr></thead>
+          <tbody>${zones.map(([z, d]) => `<tr><td>${esc(z)}</td><td>${esc((d.interfaces||[]).join(', '))}</td><td><button class="sm danger" onclick="stageDelPath(['firewall','zone','${esc(z)}'])">Del</button></td></tr>`).join('') || '<tr><td colspan="3">No zones</td></tr>'}</tbody></table>
+          <div class="form-row"><input id="z-name" placeholder="zone (e.g. lan)" style="width:120px" /><input id="z-if" placeholder="interface (e.g. eth1)" style="width:140px" /><button class="primary" onclick="stageSetPath(['firewall','zone',val('z-name'),'interface',val('z-if')])">Add Zone Interface</button></div>
+          <div style="margin-top:8px;color:var(--muted)">Policy Defaults: ${polDefaults.map(d => `${esc(d.fz)}→${esc(d.tz)}: <b>${esc(d.def)}</b>`).join(' | ') || 'none'}</div>
         </div>
         <div class="card"><div class="card-title">Firewall Policy Rules</div>
-          <table><thead><tr><th>From</th><th>To</th><th>Rule</th><th>Action</th><th>Proto</th><th>Log</th><th></th></tr></thead>
-          <tbody>${pols.map(x => `<tr><td>${x.fz}</td><td>${x.tz}</td><td>${x.rnum}</td><td>${x.r.action}</td><td>${x.r.protocol||'any'}</td><td>${x.r.log?'yes':'no'}</td><td><button class="sm danger" onclick="stageDel('delete firewall policy from ${x.fz} to ${x.tz} rule ${x.rnum}')">Del</button></td></tr>`).join('') || '<tr><td colspan="7">No rules</td></tr>'}</tbody></table>
-          <div class="form-row"><input id="pr-from" placeholder="from" style="width:75px"/><input id="pr-to" placeholder="to" style="width:75px"/><input id="pr-num" placeholder="rule #" style="width:65px"/><select id="pr-act"><option>accept</option><option>drop</option><option>reject</option></select><input id="pr-proto" placeholder="tcp/udp/all" style="width:90px"/><button class="primary" onclick="addFwRule()">Add Rule</button></div>
+          <table><thead><tr><th>From</th><th>To</th><th>Rule</th><th>Action</th><th>Proto</th><th>Source</th><th>Destination</th><th>Limit</th><th>Log</th><th>Description</th><th>Actions</th></tr></thead>
+          <tbody>${pols.map(x => `<tr><td>${esc(x.fz)}</td><td>${esc(x.tz)}</td><td>${esc(x.rnum)}</td><td>${esc(x.r.action)}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td>${esc(x.r.description||'-')}</td><td><button class="sm" onclick="editFwRule('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')">Edit</button> <button class="sm danger" onclick="stageDelPath(['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])">Del</button></td></tr>`).join('') || '<tr><td colspan="11">No rules</td></tr>'}</tbody></table>
+          <div class="form-row">
+            <input id="pr-from" placeholder="from" style="width:65px"/><input id="pr-to" placeholder="to" style="width:65px"/><input id="pr-num" placeholder="rule #" style="width:60px"/>
+            <select id="pr-act"><option>accept</option><option>drop</option><option>reject</option></select>
+            <input id="pr-proto" placeholder="tcp/udp/all" style="width:85px"/>
+            <input id="pr-saddr" placeholder="src addr/CIDR" style="width:110px"/><input id="pr-sport" placeholder="src port" style="width:75px"/>
+            <input id="pr-daddr" placeholder="dst addr/CIDR" style="width:110px"/><input id="pr-dport" placeholder="dst port" style="width:75px"/>
+            <input id="pr-limit" placeholder="limit/s" style="width:65px"/>
+            <input id="pr-desc" placeholder="description" style="width:120px"/>
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="pr-log"/> Log</label>
+            <button class="primary" onclick="addFwRule()">Stage Rule</button>
+          </div>
         </div>
         <div class="card"><div class="card-title">NAT Rules (SNAT / DNAT)</div>
-          <table><thead><tr><th>Type</th><th>Rule</th><th>Out/In If</th><th>Target / Port</th><th></th></tr></thead>
+          <table><thead><tr><th>Type</th><th>Rule</th><th>Interface</th><th>Match</th><th>Translation</th><th>Description</th><th>Actions</th></tr></thead>
           <tbody>
-            ${snat.map(([n, r]) => `<tr><td>SNAT</td><td>${n}</td><td>${r.outbound_interface||'-'}</td><td>${r.translation_address||'-'}</td><td><button class="sm danger" onclick="stageDel('delete nat source rule ${n}')">Del</button></td></tr>`).join('')}
-            ${dnat.map(([n, r]) => `<tr><td>DNAT</td><td>${n}</td><td>${r.inbound_interface||'-'}</td><td>${r.translation_address||'-'}:${r.translation_port||''}</td><td><button class="sm danger" onclick="stageDel('delete nat destination rule ${n}')">Del</button></td></tr>`).join('')}
+            ${snat.map(([n, r]) => `<tr><td>SNAT</td><td>${esc(n)}</td><td>out: ${esc(r.outbound_interface||'-')}</td><td>src: ${esc(r.source_address||'any')}</td><td>${esc(r.translation_address||'-')}</td><td>${esc(r.description||'-')}</td><td><button class="sm" onclick="editSnat('${esc(n)}')">Edit</button> <button class="sm danger" onclick="stageDelPath(['nat','source','rule','${esc(n)}'])">Del</button></td></tr>`).join('')}
+            ${dnat.map(([n, r]) => `<tr><td>DNAT</td><td>${esc(n)}</td><td>in: ${esc(r.inbound_interface||'-')}</td><td>${esc(r.protocol||'any')} ${esc(r.destination_address||'*')}:${esc(r.destination_port||'*')}</td><td>${esc(r.translation_address||'-')}:${esc(r.translation_port||'')}${r.hairpin?' (hairpin)':''}</td><td>${esc(r.description||'-')}</td><td><button class="sm" onclick="editDnat('${esc(n)}')">Edit</button> <button class="sm danger" onclick="stageDelPath(['nat','destination','rule','${esc(n)}'])">Del</button></td></tr>`).join('')}
+            ${(!snat.length && !dnat.length) ? '<tr><td colspan="7">No NAT rules</td></tr>' : ''}
           </tbody></table>
-          <div class="form-row"><input id="sn-num" placeholder="SNAT rule #" style="width:95px"/><input id="sn-if" placeholder="out-if (eth0)" style="width:110px"/><button class="primary" onclick="addSnat()">Add Masquerade</button></div>
+          <div class="form-row">
+            <strong style="color:var(--muted);width:45px">SNAT:</strong>
+            <input id="sn-num" placeholder="rule #" style="width:65px"/>
+            <input id="sn-if" placeholder="out-if (eth0)" style="width:100px"/>
+            <input id="sn-src" placeholder="src CIDR (opt)" style="width:115px"/>
+            <input id="sn-trans" placeholder="masquerade or IP" value="masquerade" style="width:120px"/>
+            <input id="sn-desc" placeholder="description" style="width:120px"/>
+            <button class="primary" onclick="addSnat()">Stage SNAT</button>
+          </div>
+          <div class="form-row">
+            <strong style="color:var(--muted);width:45px">DNAT:</strong>
+            <input id="dn-num" placeholder="rule #" style="width:65px"/>
+            <input id="dn-if" placeholder="in-if (eth0)" style="width:95px"/>
+            <input id="dn-proto" placeholder="tcp/udp" style="width:70px"/>
+            <input id="dn-dport" placeholder="dst port" style="width:75px"/>
+            <input id="dn-taddr" placeholder="to IP" style="width:115px"/>
+            <input id="dn-tport" placeholder="to port" style="width:75px"/>
+            <input id="dn-desc" placeholder="description" style="width:110px"/>
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="dn-hairpin"/> Hairpin</label>
+            <button class="primary" onclick="addDnat()">Stage DNAT</button>
+          </div>
         </div>`;
     } else if (activeTab === 'dhcp') {
       const leases = await api('/api/v1/dhcp/leases');
+      const dhcp = (cfg && cfg.service && cfg.service.dhcp_server) || {};
+      const nets = Object.entries(dhcp.network || {});
+      window._dhcpNets = Object.fromEntries(nets);
+      const staticRows = [];
+      for (const [cidr, nc] of nets) {
+        for (const [name, sm] of Object.entries(nc.static_mapping || {})) {
+          staticRows.push({ cidr, name, mac: sm.mac || '-', ip: sm.ip || '-' });
+        }
+      }
       const dns = (cfg && cfg.service && cfg.service.dns_forwarder) || {};
       c.innerHTML = `
+        <div class="card"><div class="card-title">DHCPv4 Pools (${nets.length})</div>
+          <table><thead><tr><th>Subnet (CIDR)</th><th>Range</th><th>Gateway</th><th>DNS</th><th>Lease</th><th>Actions</th></tr></thead>
+          <tbody>${nets.map(([cidr, p]) => `<tr><td>${esc(cidr)}</td><td>${esc(p.range_start||'-')} – ${esc(p.range_stop||'-')}</td><td>${esc(p.default_router||'-')}</td><td>${esc((p.dns_server||[]).join(', ')||'-')}</td><td>${p.lease||86400}s</td><td><button class="sm" onclick="editDhcpPool('${esc(cidr)}')">Edit</button> <button class="sm danger" onclick="stageDelPath(['service','dhcp-server','network','${esc(cidr)}'])">Del</button></td></tr>`).join('') || '<tr><td colspan="6">No DHCP pools configured</td></tr>'}</tbody></table>
+          <div class="form-row">
+            <input id="dp-cidr" placeholder="10.10.10.0/24" style="width:125px"/>
+            <input id="dp-start" placeholder="range start" style="width:110px"/>
+            <input id="dp-stop" placeholder="range stop" style="width:110px"/>
+            <input id="dp-gw" placeholder="default-router" style="width:110px"/>
+            <input id="dp-dns" placeholder="dns-server (comma-sep)" style="width:145px"/>
+            <input id="dp-lease" placeholder="lease (s)" style="width:80px"/>
+            <button class="primary" onclick="saveDhcpPool()">Stage Pool</button>
+          </div>
+        </div>
+        <div class="card"><div class="card-title">Static MAC-to-IP Mappings (${staticRows.length})</div>
+          <table><thead><tr><th>Pool</th><th>Name</th><th>MAC</th><th>IP</th><th></th></tr></thead>
+          <tbody>${staticRows.map(s => `<tr><td>${esc(s.cidr)}</td><td>${esc(s.name)}</td><td>${esc(s.mac)}</td><td>${esc(s.ip)}</td><td><button class="sm danger" onclick="stageDelPath(['service','dhcp-server','network','${esc(s.cidr)}','static-mapping','${esc(s.name)}'])">Del</button></td></tr>`).join('') || '<tr><td colspan="5">No static mappings</td></tr>'}</tbody></table>
+          <div class="form-row">
+            <input id="sm-cidr" placeholder="pool CIDR" value="${esc(nets[0]?.[0]||'')}" style="width:125px"/>
+            <input id="sm-name" placeholder="host name" style="width:110px"/>
+            <input id="sm-mac" placeholder="aa:bb:cc:dd:ee:ff" style="width:140px"/>
+            <input id="sm-ip" placeholder="IP address" style="width:115px"/>
+            <button class="primary" onclick="saveStaticMap()">Add Mapping</button>
+          </div>
+        </div>
         <div class="card"><div class="card-title">Active DHCPv4 Leases (${leases.length}) <button class="sm danger" style="float:right" onclick="clearDhcp('all')">Clear All</button></div>
           <table><thead><tr><th>IP</th><th>MAC</th><th>Hostname</th><th></th></tr></thead>
-          <tbody>${leases.map(l => `<tr><td>${l.ip}</td><td>${l.mac}</td><td>${l.hostname || '-'}</td><td><button class="sm danger" onclick="clearDhcp('${l.ip}')">Clear</button></td></tr>`).join('') || '<tr><td colspan="4">No active leases</td></tr>'}</tbody></table>
+          <tbody>${leases.map(l => `<tr><td>${esc(l.ip)}</td><td>${esc(l.mac)}</td><td>${esc(l.hostname || '-')}</td><td><button class="sm danger" onclick="clearDhcp('${esc(l.ip)}')">Clear</button></td></tr>`).join('') || '<tr><td colspan="4">No active leases</td></tr>'}</tbody></table>
         </div>
-        <div class="card"><div class="card-title">DNS Forwarder & Blocklist</div>
-          <div style="color:var(--muted);margin-bottom:6px">Upstreams: ${(dns.upstream||[]).join(', ') || '-'} | Blocked domains: ${(dns.block_domain||[]).join(', ') || 'none'}</div>
-          <div class="form-row"><input id="dns-up" placeholder="Upstream IP (e.g. 1.1.1.1)" /><button class="primary" onclick="stageSet('set service dns-forwarder upstream '+val('dns-up'))">Add Upstream</button>
-          <input id="dns-blk" placeholder="Block domain" /><button onclick="stageSet('set service dns-forwarder block-domain '+val('dns-blk'))">Block Domain</button></div>
+        <div class="card"><div class="card-title">DNS Forwarder &amp; Blocklist</div>
+          <div style="color:var(--muted);margin-bottom:8px;line-height:1.7">
+            Listen: ${esc((dns.listen_address||[]).join(', ') || 'none')} |
+            Upstreams: ${esc((dns.upstream||[]).join(', ') || 'none')} |
+            Register DHCP Leases: <b>${dns.register_dhcp_leases ? 'enabled' : 'disabled'}</b><br/>
+            Blocked domains: ${esc((dns.block_domains||[]).join(', ') || 'none')} |
+            Blocklists: ${esc((dns.blocklist_urls||[]).join(', ') || 'none')}
+          </div>
+          <div class="form-row">
+            <input id="dns-listen" placeholder="Listen IP (e.g. 10.10.10.1)" style="width:165px" />
+            <button onclick="stageSetPath(['service','dns-forwarder','listen-address',val('dns-listen')])">Add Listen</button>
+            <input id="dns-up" placeholder="Upstream IP (e.g. 1.1.1.1)" style="width:165px" />
+            <button class="primary" onclick="stageSetPath(['service','dns-forwarder','upstream',val('dns-up')])">Add Upstream</button>
+            <button onclick="stageSetPath(['service','dns-forwarder','register-dhcp-leases','${dns.register_dhcp_leases?'false':'true'}'])">${dns.register_dhcp_leases?'Disable':'Enable'} DHCP Reg</button>
+          </div>
+          <div class="form-row">
+            <input id="dns-blk" placeholder="Block domain" style="width:165px" />
+            <button onclick="stageSetPath(['service','dns-forwarder','block-domain',val('dns-blk')])">Block Domain</button>
+            <input id="dns-url" placeholder="Blocklist URL (https://...)" style="width:220px" />
+            <button onclick="stageSetPath(['service','dns-forwarder','blocklist',val('dns-url')])">Add Blocklist</button>
+          </div>
         </div>`;
     } else if (activeTab === 'routing') {
       const [routes, dyn] = await Promise.all([api('/api/v1/routes'), api('/api/v1/routing')]);
@@ -499,8 +627,8 @@ async function renderTab() {
         <div class="card"><div class="card-title">Running Configuration (rev ${run.revision})</div><pre>${run.curly}</pre></div>`;
     } else if (activeTab === 'history') {
       const hist = await api('/api/v1/config/history');
-      c.innerHTML = `<div class="card"><div class="card-title">Commit History</div><table><thead><tr><th>Revision</th><th>Timestamp</th><th>Action</th></tr></thead>
-        <tbody>${hist.slice().reverse().map(h => `<tr><td>${h.revision}</td><td>${new Date(h.timestamp*1000).toISOString()}</td><td><button onclick="rollbackRev(${h.revision})">Rollback</button></td></tr>`).join('') || '<tr><td colspan="3">No commits yet</td></tr>'}</tbody></table></div>`;
+      c.innerHTML = `<div class="card"><div class="card-title">Commit History</div><table><thead><tr><th>Revision</th><th>Timestamp</th><th>Changes (Diff)</th><th>Action</th></tr></thead>
+        <tbody>${hist.slice().reverse().map(h => `<tr><td>${h.revision}</td><td style="white-space:nowrap">${new Date(h.timestamp*1000).toISOString()}</td><td><pre style="max-height:140px;overflow:auto;margin:0">${esc(h.diff || '(no changes)')}</pre></td><td><button onclick="rollbackRev(${h.revision})">Rollback</button></td></tr>`).join('') || '<tr><td colspan="4">No commits yet</td></tr>'}</tbody></table></div>`;
     } else if (activeTab === 'logs') {
       const logs = await api('/api/v1/logs');
       c.innerHTML = `<div class="card"><div class="card-title">System Log Ring Buffer</div><pre>${logs.map(l => `${new Date(l.timestamp*1000).toISOString()} [${l.level}] ${l.facility}: ${l.message}`).join('\n') || 'No logs yet.'}</pre></div>`;
@@ -512,26 +640,166 @@ async function renderTab() {
 
 function val(id) { return (document.getElementById(id)?.value || '').trim(); }
 
+function editIf(name) {
+  const r = (window._ifRows || {})[name];
+  if (!r) return;
+  const dot = name.indexOf('.');
+  document.getElementById('if-name').value = dot > 0 ? name.slice(0, dot) : name;
+  document.getElementById('if-vif').value = dot > 0 ? name.slice(dot + 1) : '';
+  document.getElementById('if-addr').value = (r.addrs || []).join(', ');
+  document.getElementById('if-desc').value = r.desc || '';
+  document.getElementById('if-mtu').value = r.mtu || '';
+  document.getElementById('if-dis').checked = !!r.disable;
+  document.getElementById('if-desc').focus();
+}
+
+async function delIf(name) {
+  const dot = name.indexOf('.');
+  const p = dot > 0 ? ['interfaces', 'ethernet', name.slice(0, dot), 'vif', name.slice(dot + 1)] : ['interfaces', 'ethernet', name];
+  await stageDelPath(p);
+}
+
 async function applyIfForm() {
-  const n = val('if-name'), v = val('if-vif'), a = val('if-addr'), d = val('if-desc');
+  const n = val('if-name'), v = val('if-vif'), a = val('if-addr'), d = val('if-desc'), m = val('if-mtu');
+  const dis = document.getElementById('if-dis')?.checked;
   if (!n) return;
-  const base = v ? `set interfaces ethernet ${n} vif ${v}` : `set interfaces ethernet ${n}`;
-  if (a) await stageSet(`${base} address ${a}`);
-  if (d) await stageSet(`${base} description ${d}`);
+  const base = v ? ['interfaces', 'ethernet', n, 'vif', v] : ['interfaces', 'ethernet', n];
+  if (a) {
+    for (const addr of a.split(',').map(x => x.trim()).filter(Boolean)) {
+      await stageSetPath([...base, 'address', addr], true);
+    }
+  }
+  if (d) await stageSetPath([...base, 'description', d], true);
+  if (m) await stageSetPath([...base, 'mtu', m], true);
+  if (dis) await stageSetPath([...base, 'disable', 'true'], true);
+  else await stageDelPath([...base, 'disable'], true).catch(() => {});
+  toast(`Staged interface ${v ? n + '.' + v : n}`);
+  await renderTab();
+}
+
+function editFwRule(key) {
+  const x = (window._fwPols || {})[key];
+  if (!x) return;
+  const r = x.r || {};
+  document.getElementById('pr-from').value = x.fz;
+  document.getElementById('pr-to').value = x.tz;
+  document.getElementById('pr-num').value = x.rnum;
+  document.getElementById('pr-act').value = r.action || 'accept';
+  document.getElementById('pr-proto').value = r.protocol || '';
+  document.getElementById('pr-saddr').value = r.source?.address || '';
+  document.getElementById('pr-sport').value = (r.source?.port || []).join(',');
+  document.getElementById('pr-daddr').value = r.destination?.address || '';
+  document.getElementById('pr-dport').value = (r.destination?.port || []).join(',');
+  document.getElementById('pr-limit').value = r.rate_limit_per_sec || '';
+  document.getElementById('pr-desc').value = r.description || '';
+  document.getElementById('pr-log').checked = !!r.log;
 }
 
 async function addFwRule() {
   const f = val('pr-from'), t = val('pr-to'), n = val('pr-num'), a = val('pr-act'), p = val('pr-proto');
+  const sa = val('pr-saddr'), sp = val('pr-sport'), da = val('pr-daddr'), dp = val('pr-dport');
+  const lim = val('pr-limit'), desc = val('pr-desc'), log = document.getElementById('pr-log')?.checked;
   if (!f || !t || !n) return;
-  await stageSet(`set firewall policy from ${f} to ${t} rule ${n} action ${a}`);
-  if (p) await stageSet(`set firewall policy from ${f} to ${t} rule ${n} protocol ${p}`);
+  const base = ['firewall', 'policy', 'from', f, 'to', t, 'rule', n];
+  await stageSetPath([...base, 'action', a], true);
+  if (p) await stageSetPath([...base, 'protocol', p], true);
+  if (sa) await stageSetPath([...base, 'source', 'address', sa], true);
+  if (sp) for (const pt of sp.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'source', 'port', pt], true);
+  if (da) await stageSetPath([...base, 'destination', 'address', da], true);
+  if (dp) for (const pt of dp.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'destination', 'port', pt], true);
+  if (lim) await stageSetPath([...base, 'limit', lim], true);
+  if (desc) await stageSetPath([...base, 'description', desc], true);
+  if (log) await stageSetPath([...base, 'log', 'enable'], true);
+  else await stageDelPath([...base, 'log'], true).catch(() => {});
+  toast(`Staged firewall rule ${f}->${t} #${n}`);
+  await renderTab();
+}
+
+function editSnat(n) {
+  const r = (window._snatMap || {})[n];
+  if (!r) return;
+  document.getElementById('sn-num').value = n;
+  document.getElementById('sn-if').value = r.outbound_interface || '';
+  document.getElementById('sn-src').value = r.source_address || '';
+  document.getElementById('sn-trans').value = r.translation_address || 'masquerade';
+  document.getElementById('sn-desc').value = r.description || '';
 }
 
 async function addSnat() {
-  const n = val('sn-num'), i = val('sn-if');
+  const n = val('sn-num'), i = val('sn-if'), s = val('sn-src'), tr = val('sn-trans') || 'masquerade', d = val('sn-desc');
   if (!n || !i) return;
-  await stageSet(`set nat source rule ${n} outbound-interface ${i}`);
-  await stageSet(`set nat source rule ${n} translation address masquerade`);
+  const base = ['nat', 'source', 'rule', n];
+  await stageSetPath([...base, 'outbound-interface', i], true);
+  if (s) await stageSetPath([...base, 'source', 'address', s], true);
+  await stageSetPath([...base, 'translation', 'address', tr], true);
+  if (d) await stageSetPath([...base, 'description', d], true);
+  toast(`Staged SNAT rule ${n}`);
+  await renderTab();
+}
+
+function editDnat(n) {
+  const r = (window._dnatMap || {})[n];
+  if (!r) return;
+  document.getElementById('dn-num').value = n;
+  document.getElementById('dn-if').value = r.inbound_interface || '';
+  document.getElementById('dn-proto').value = r.protocol || '';
+  document.getElementById('dn-dport').value = r.destination_port || '';
+  document.getElementById('dn-taddr').value = r.translation_address || '';
+  document.getElementById('dn-tport').value = r.translation_port || '';
+  document.getElementById('dn-desc').value = r.description || '';
+  document.getElementById('dn-hairpin').checked = !!r.hairpin;
+}
+
+async function addDnat() {
+  const n = val('dn-num'), i = val('dn-if'), p = val('dn-proto'), dp = val('dn-dport');
+  const ta = val('dn-taddr'), tp = val('dn-tport'), d = val('dn-desc');
+  const hp = document.getElementById('dn-hairpin')?.checked;
+  if (!n || !ta) return;
+  const base = ['nat', 'destination', 'rule', n];
+  if (i) await stageSetPath([...base, 'inbound-interface', i], true);
+  if (p) await stageSetPath([...base, 'protocol', p], true);
+  if (dp) await stageSetPath([...base, 'destination', 'port', dp], true);
+  await stageSetPath([...base, 'translation', 'address', ta], true);
+  if (tp) await stageSetPath([...base, 'translation', 'port', tp], true);
+  if (d) await stageSetPath([...base, 'description', d], true);
+  if (hp) await stageSetPath([...base, 'hairpin', 'true'], true);
+  else await stageDelPath([...base, 'hairpin'], true).catch(() => {});
+  toast(`Staged DNAT rule ${n}`);
+  await renderTab();
+}
+
+function editDhcpPool(cidr) {
+  const p = (window._dhcpNets || {})[cidr];
+  if (!p) return;
+  document.getElementById('dp-cidr').value = cidr;
+  document.getElementById('dp-start').value = p.range_start || '';
+  document.getElementById('dp-stop').value = p.range_stop || '';
+  document.getElementById('dp-gw').value = p.default_router || '';
+  document.getElementById('dp-dns').value = (p.dns_server || []).join(', ');
+  document.getElementById('dp-lease').value = p.lease || '';
+}
+
+async function saveDhcpPool() {
+  const cidr = val('dp-cidr'), s = val('dp-start'), e = val('dp-stop'), gw = val('dp-gw'), dns = val('dp-dns'), lease = val('dp-lease');
+  if (!cidr) return;
+  const base = ['service', 'dhcp-server', 'network', cidr];
+  if (s) await stageSetPath([...base, 'range', 'start', s], true);
+  if (e) await stageSetPath([...base, 'range', 'stop', e], true);
+  if (gw) await stageSetPath([...base, 'default-router', gw], true);
+  if (dns) for (const d of dns.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'dns-server', d], true);
+  if (lease) await stageSetPath([...base, 'lease', lease], true);
+  toast(`Staged DHCP pool ${cidr}`);
+  await renderTab();
+}
+
+async function saveStaticMap() {
+  const cidr = val('sm-cidr'), name = val('sm-name'), mac = val('sm-mac'), ip = val('sm-ip');
+  if (!cidr || !name) return;
+  const base = ['service', 'dhcp-server', 'network', cidr, 'static-mapping', name];
+  if (mac) await stageSetPath([...base, 'mac', mac], true);
+  if (ip) await stageSetPath([...base, 'ip', ip], true);
+  toast(`Staged static mapping ${name}`);
+  await renderTab();
 }
 
 async function clearDhcp(target) {

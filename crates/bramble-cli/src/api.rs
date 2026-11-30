@@ -357,7 +357,7 @@ async fn handle_http_client(
             let guard = store.lock().expect("config store lock");
             let diff = render_diff(guard.running(), guard.candidate());
             let json = serde_json::json!({
-                "has_changes": !diff.is_empty(),
+                "has_changes": guard.running() != guard.candidate(),
                 "diff": diff,
                 "config": guard.candidate(),
             });
@@ -432,10 +432,24 @@ async fn handle_http_client(
         }
         ("GET", "/api/v1/config/history") => {
             let guard = store.lock().expect("config store lock");
-            let entries: Vec<_> = guard
-                .history()
+            let history = guard.history();
+            let empty_cfg = bramble_config::Config::default();
+            let entries: Vec<_> = history
                 .iter()
-                .map(|r| serde_json::json!({ "revision": r.id, "timestamp": r.timestamp_unix }))
+                .enumerate()
+                .map(|(i, r)| {
+                    let prev_cfg = if i == 0 {
+                        &empty_cfg
+                    } else {
+                        &history[i - 1].config
+                    };
+                    let diff = render_diff(prev_cfg, &r.config);
+                    serde_json::json!({
+                        "revision": r.id,
+                        "timestamp": r.timestamp_unix,
+                        "diff": diff,
+                    })
+                })
                 .collect();
             json_resp("200 OK", &serde_json::Value::Array(entries).to_string(), cors_ref)
         }
