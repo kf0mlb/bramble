@@ -408,13 +408,21 @@ async fn handle_http_client(
             Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
         },
         ("POST", "/api/v1/config/commit") => {
-            match apply_commit_and_reconcile(&store, config_path.as_ref(), services.as_ref()) {
-                Ok(rev) => json_resp(
+            let st = Arc::clone(&store);
+            let cp = config_path.clone();
+            let sv = services.clone();
+            match tokio::task::spawn_blocking(move || {
+                apply_commit_and_reconcile(&st, cp.as_ref(), sv.as_ref())
+            })
+            .await
+            {
+                Ok(Ok(rev)) => json_resp(
                     "200 OK",
                     &serde_json::json!({ "revision": rev }).to_string(),
                     cors_ref,
                 ),
-                Err(e) => err_resp("400 Bad Request", &e, cors_ref),
+                Ok(Err(e)) => err_resp("400 Bad Request", &e, cors_ref),
+                Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
             }
         }
         ("POST", "/api/v1/config/discard") => {
@@ -438,18 +446,24 @@ async fn handle_http_client(
                     guard.rollback(req.revision).map_err(|e| e.to_string())
                 };
                 match res {
-                    Ok(()) => match apply_commit_and_reconcile(
-                        &store,
-                        config_path.as_ref(),
-                        services.as_ref(),
-                    ) {
-                        Ok(rev) => json_resp(
-                            "200 OK",
-                            &serde_json::json!({ "revision": rev }).to_string(),
-                            cors_ref,
-                        ),
-                        Err(e) => err_resp("500 Internal Server Error", &e, cors_ref),
-                    },
+                    Ok(()) => {
+                        let st = Arc::clone(&store);
+                        let cp = config_path.clone();
+                        let sv = services.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            apply_commit_and_reconcile(&st, cp.as_ref(), sv.as_ref())
+                        })
+                        .await
+                        {
+                            Ok(Ok(rev)) => json_resp(
+                                "200 OK",
+                                &serde_json::json!({ "revision": rev }).to_string(),
+                                cors_ref,
+                            ),
+                            Ok(Err(e)) => err_resp("500 Internal Server Error", &e, cors_ref),
+                            Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+                        }
+                    }
                     Err(e) => err_resp("400 Bad Request", &e, cors_ref),
                 }
             }
@@ -459,39 +473,45 @@ async fn handle_http_client(
             let snap = build_telemetry_snapshot(&store, services.as_ref());
             json_resp("200 OK", &snap.to_string(), cors_ref)
         }
-        ("GET", "/api/v1/interfaces") => match bramble_dataplane::query_interfaces() {
-            Ok(list) => {
-                let rows: Vec<_> = list
-                    .into_iter()
-                    .map(|i| {
-                        serde_json::json!({
-                            "name": i.name,
-                            "up": i.up,
-                            "mac": i.mac,
-                            "addresses": i.addresses,
+        ("GET", "/api/v1/interfaces") => {
+            match tokio::task::spawn_blocking(bramble_dataplane::query_interfaces).await {
+                Ok(Ok(list)) => {
+                    let rows: Vec<_> = list
+                        .into_iter()
+                        .map(|i| {
+                            serde_json::json!({
+                                "name": i.name,
+                                "up": i.up,
+                                "mac": i.mac,
+                                "addresses": i.addresses,
+                            })
                         })
-                    })
-                    .collect();
-                json_resp("200 OK", &serde_json::Value::Array(rows).to_string(), cors_ref)
+                        .collect();
+                    json_resp("200 OK", &serde_json::Value::Array(rows).to_string(), cors_ref)
+                }
+                Ok(Err(e)) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+                Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
             }
-            Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
-        },
-        ("GET", "/api/v1/routes") => match bramble_dataplane::query_routes() {
-            Ok(list) => {
-                let rows: Vec<_> = list
-                    .into_iter()
-                    .map(|r| {
-                        serde_json::json!({
-                            "prefix": r.prefix,
-                            "next_hop": r.next_hop,
-                            "interface": r.interface,
+        }
+        ("GET", "/api/v1/routes") => {
+            match tokio::task::spawn_blocking(bramble_dataplane::query_routes).await {
+                Ok(Ok(list)) => {
+                    let rows: Vec<_> = list
+                        .into_iter()
+                        .map(|r| {
+                            serde_json::json!({
+                                "prefix": r.prefix,
+                                "next_hop": r.next_hop,
+                                "interface": r.interface,
+                            })
                         })
-                    })
-                    .collect();
-                json_resp("200 OK", &serde_json::Value::Array(rows).to_string(), cors_ref)
+                        .collect();
+                    json_resp("200 OK", &serde_json::Value::Array(rows).to_string(), cors_ref)
+                }
+                Ok(Err(e)) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+                Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
             }
-            Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
-        },
+        }
         ("GET", "/api/v1/dhcp/leases") => {
             let leases = services
                 .map(|s| s.leases().list_active())
@@ -516,45 +536,67 @@ async fn handle_http_client(
             json_resp("200 OK", &serde_json::json!({ "status": text }).to_string(), cors_ref)
         }
         ("GET", "/api/v1/vpn/wireguard") => {
-            let guard = store.lock().expect("config store lock");
-            let text = bramble_services::wireguard::query_wireguard_status(guard.running())
-                .unwrap_or_else(|e| e.to_string());
+            let cfg = {
+                let guard = store.lock().expect("config store lock");
+                guard.running().clone()
+            };
+            let wg_ifaces = cfg.interfaces.wireguard.clone();
+            let text = tokio::task::spawn_blocking(move || {
+                bramble_services::wireguard::query_wireguard_status(&cfg)
+                    .unwrap_or_else(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| e.to_string());
             json_resp(
                 "200 OK",
-                &serde_json::json!({ "status": text, "interfaces": guard.running().interfaces.wireguard }).to_string(),
+                &serde_json::json!({ "status": text, "interfaces": wg_ifaces }).to_string(),
                 cors_ref,
             )
         }
         ("GET", "/api/v1/qos") => {
-            let guard = store.lock().expect("config store lock");
-            let text = bramble_dataplane::qos::query_qos_status(guard.running())
-                .unwrap_or_else(|e| e.to_string());
+            let cfg = {
+                let guard = store.lock().expect("config store lock");
+                guard.running().clone()
+            };
+            let qos_cfg = cfg.service.qos.clone();
+            let text = tokio::task::spawn_blocking(move || {
+                bramble_dataplane::qos::query_qos_status(&cfg).unwrap_or_else(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| e.to_string());
             json_resp(
                 "200 OK",
-                &serde_json::json!({ "status": text, "qos": guard.running().service.qos }).to_string(),
+                &serde_json::json!({ "status": text, "qos": qos_cfg }).to_string(),
                 cors_ref,
             )
         }
         ("GET", "/api/v1/firewall") => {
-            let guard = store.lock().expect("config store lock");
-            let fw = &guard.running().firewall;
+            let cfg = {
+                let guard = store.lock().expect("config store lock");
+                guard.running().clone()
+            };
+            let fw = cfg.firewall.clone();
             let stats = if bramble_dataplane::is_supported() {
-                bramble_dataplane::query_firewall_statistics(guard.running())
-                    .ok()
-                    .map(|rows| {
-                        rows.into_iter()
-                            .map(|r| {
-                                serde_json::json!({
-                                    "from_zone": r.from_zone,
-                                    "to_zone": r.to_zone,
-                                    "rule": r.rule_label,
-                                    "action": r.action.to_string(),
-                                    "packets": r.packets,
-                                    "bytes": r.bytes,
-                                })
+                tokio::task::spawn_blocking(move || {
+                    bramble_dataplane::query_firewall_statistics(&cfg).ok()
+                })
+                .await
+                .ok()
+                .flatten()
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|r| {
+                            serde_json::json!({
+                                "from_zone": r.from_zone,
+                                "to_zone": r.to_zone,
+                                "rule": r.rule_label,
+                                "action": r.action.to_string(),
+                                "packets": r.packets,
+                                "bytes": r.bytes,
                             })
-                            .collect::<Vec<_>>()
-                    })
+                        })
+                        .collect::<Vec<_>>()
+                })
             } else {
                 None
             };
@@ -609,16 +651,18 @@ async fn handle_http_client(
             }
         }
         ("POST", "/api/v1/tools/ping") => match serde_json::from_str::<HostReq>(body) {
-            Ok(req) => match crate::diag::run_ping(&[req.host]) {
-                Ok(out) => json_resp("200 OK", &serde_json::json!({ "output": out }).to_string(), cors_ref),
-                Err(e) => err_resp("400 Bad Request", &e, cors_ref),
+            Ok(req) => match tokio::task::spawn_blocking(move || crate::diag::run_ping(&[req.host])).await {
+                Ok(Ok(out)) => json_resp("200 OK", &serde_json::json!({ "output": out }).to_string(), cors_ref),
+                Ok(Err(e)) => err_resp("400 Bad Request", &e, cors_ref),
+                Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
             },
             Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
         },
         ("POST", "/api/v1/tools/traceroute") => match serde_json::from_str::<HostReq>(body) {
-            Ok(req) => match crate::diag::run_traceroute(&[req.host]) {
-                Ok(out) => json_resp("200 OK", &serde_json::json!({ "output": out }).to_string(), cors_ref),
-                Err(e) => err_resp("400 Bad Request", &e, cors_ref),
+            Ok(req) => match tokio::task::spawn_blocking(move || crate::diag::run_traceroute(&[req.host])).await {
+                Ok(Ok(out)) => json_resp("200 OK", &serde_json::json!({ "output": out }).to_string(), cors_ref),
+                Ok(Err(e)) => err_resp("400 Bad Request", &e, cors_ref),
+                Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
             },
             Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
         },
