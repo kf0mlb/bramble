@@ -7,23 +7,23 @@
 
 **Bramble** is a vertically integrated routing and firewall OS built in Rust for reliable homelab edge hardware.
 
-It pairs the **Linux kernel data plane** (`rtnetlink`, `nf_tables`, WireGuard, mainline NIC drivers) with a **single, cohesive userspace control plane**—avoiding VyOS-style config-file generation and multi-daemon sprawl while keeping a familiar, transactional VyOS/JunOS-inspired CLI.
+It pairs the **Linux kernel data plane** (`rtnetlink`, `nf_tables`, `NETLINK_XFRM`, WireGuard, `tc` CAKE/HTB, mainline NIC drivers) with a **single, cohesive userspace control plane** and a transactional CLI inspired by VyOS and JunOS.
 
 ## Design Goals
 
-* **One unified system:** A single static Rust binary (`brambled`) owns the configuration store, state reconciliation, kernel programming, and built-in network services (DHCP, DNS, WireGuard).
-* **Transactional CLI:** Candidate vs. running configuration, `set` / `delete` / `edit` / `compare` / `commit` / `commit-confirm` / `rollback`, tab-completion, and Cisco-style operational shortcuts.
-* **Zone-based firewall:** Explicit zones (including a built-in `local` zone for router-self traffic) compiled directly to `nf_tables` verdict maps (`vmap`).
-* **SBC & low-power friendly:** Small memory footprint, targeting x86_64 (ZimaBoard 1 232/832) first and multi-NIC ARM64 routers (e.g., Banana Pi) next.
+* **One unified system:** A single static Rust binary (`brambled`) owns the configuration store, kernel state reconciliation, SSH & REST/WebSocket management, and built-in network services (DHCPv4, DNS forwarder & blocklists, WireGuard, IPsec IKEv2, BGP/OSPF/RIP, VRRP, SNMPv2c/v3, Prometheus metrics, NetFlow/IPFIX, DDNS, Netwatch, mDNS/SSDP, and NTP).
+* **Transactional CLI & 1:1 Web UI:** Candidate vs. running configuration (`set` / `delete` / `edit` / `compare` / `commit` / `commit-confirm` / `rollback`), tab-completion, operational `show` / `monitor` commands, and a self-contained WinBox-style Web UI with 1:1 form/modal parity and an interactive Firewall Zone Matrix.
+* **Zone-based firewall & NAT:** Explicit zones (including a built-in `local` zone for router-self traffic) compiled directly to `nf_tables` verdict maps (`vmap`), with SNAT/DNAT/Hairpin NAT, flowtable offload, EDLs, and GeoIP/ASN sets.
+* **SBC & appliance friendly:** Small memory footprint with A/B bootable disk images (`image/build_image.sh`), targeting x86_64 (ZimaBoard 1 232/832, Protectli) first and multi-NIC ARM64 routers next.
 
 ## Workspace Layout
 
 ```text
 crates/
 ├── bramble-config/     # Typed config schema, validation, path engine, renderers, rollback store
-├── bramble-cli/        # Interactive VyOS-style REPL with tab-completion and pipe filters
-├── bramble-dataplane/  # Linux kernel reconciler (rtnetlink + nf_tables) [Linux-only]
-├── bramble-services/   # Built-in services (DHCPv4, DNS forwarder, WireGuard)
+├── bramble-cli/        # Interactive CLI/SSH server, REST/WebSocket API, and embedded Web UI
+├── bramble-dataplane/  # Linux kernel reconciler (rtnetlink, nf_tables, XFRM, WireGuard, tc)
+├── bramble-services/   # Built-in services (DHCPv4, DNS, IPsec, BGP/OSPF/RIP, VRRP, SNMP, etc.)
 └── brambled/           # Unified daemon and CLI entrypoint
 ```
 
@@ -35,6 +35,8 @@ crates/
 cargo test --workspace
 cargo run -p brambled
 ```
+
+For building static `musl` binaries and bootable A/B disk images on Linux, see [image/README.md](image/README.md) (`scripts/build_musl.sh` and `image/build_image.sh`).
 
 Example interactive session:
 
