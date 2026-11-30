@@ -239,6 +239,13 @@
   .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
   .hidden { display: none !important; }
   .toast { font-size: 12px; color: var(--accent); }
+  .zm-table th, .zm-table td { text-align: center; padding: 6px; }
+  .zm-cell { cursor: pointer; border-radius: 4px; font-weight: 600; font-size: 11px; transition: outline 0.1s; }
+  .zm-accept { background: rgba(34,197,94,0.18); color: #86efac; border: 1px solid rgba(34,197,94,0.45); }
+  .zm-drop { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.45); }
+  .zm-reject { background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.45); }
+  .zm-self { background: rgba(168,85,247,0.20); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.50); }
+  .zm-sel { outline: 2px solid var(--accent); outline-offset: -1px; }
 </style>
 </head>
 <body>
@@ -257,21 +264,30 @@
 
 <div class="main">
   <nav>
-    <div class="nav-sec">Monitor & Network</div>
+    <div class="nav-sec">Monitor</div>
     <div class="nav-item active" data-tab="dashboard" onclick="openTab('dashboard')">Dashboard</div>
-    <div class="nav-item" data-tab="interfaces" onclick="openTab('interfaces')">Interfaces & VLANs</div>
-    <div class="nav-item" data-tab="firewall" onclick="openTab('firewall')">Firewall & NAT</div>
-    <div class="nav-item" data-tab="dhcp" onclick="openTab('dhcp')">DHCP & DNS</div>
-    <div class="nav-item" data-tab="routing" onclick="openTab('routing')">Routing & ECMP</div>
-    <div class="nav-item" data-tab="vpn" onclick="openTab('vpn')">VPN (WG / IPsec)</div>
-    <div class="nav-item" data-tab="qos" onclick="openTab('qos')">QoS & Telemetry</div>
-    <div class="nav-sec">Services & System</div>
-    <div class="nav-item" data-tab="services" onclick="openTab('services')">HA & Services</div>
-    <div class="nav-item" data-tab="system" onclick="openTab('system')">System & Access</div>
-    <div class="nav-item" data-tab="diag" onclick="openTab('diag')">Ping / Traceroute</div>
-    <div class="nav-item" data-tab="config" onclick="openTab('config')">Config & Diff</div>
-    <div class="nav-item" data-tab="history" onclick="openTab('history')">Commit History</div>
+    <div class="nav-item" data-tab="diag" onclick="openTab('diag')">Diagnostics</div>
     <div class="nav-item" data-tab="logs" onclick="openTab('logs')">System Logs</div>
+    <div class="nav-sec">Network</div>
+    <div class="nav-item" data-tab="interfaces" onclick="openTab('interfaces')">Ethernet &amp; VLANs</div>
+    <div class="nav-item" data-tab="l2" onclick="openTab('l2')">Bridges &amp; Bonding</div>
+    <div class="nav-item" data-tab="wan" onclick="openTab('wan')">WAN &amp; Failover</div>
+    <div class="nav-item" data-tab="routing" onclick="openTab('routing')">Routing &amp; PBR</div>
+    <div class="nav-item" data-tab="dynrouting" onclick="openTab('dynrouting')">Dynamic Routing</div>
+    <div class="nav-item" data-tab="ipv6" onclick="openTab('ipv6')">IPv6 (RA / PD)</div>
+    <div class="nav-sec">Security &amp; VPN</div>
+    <div class="nav-item" data-tab="fwbase" onclick="openTab('fwbase')">Zones, Groups &amp; Feeds</div>
+    <div class="nav-item" data-tab="fwpol" onclick="openTab('fwpol')">Firewall Policies</div>
+    <div class="nav-item" data-tab="nat" onclick="openTab('nat')">NAT (SNAT / DNAT)</div>
+    <div class="nav-item" data-tab="wg" onclick="openTab('wg')">WireGuard</div>
+    <div class="nav-item" data-tab="ipsec" onclick="openTab('ipsec')">IPsec VPN</div>
+    <div class="nav-sec">Services &amp; System</div>
+    <div class="nav-item" data-tab="dhcp" onclick="openTab('dhcp')">DHCP &amp; DNS Filtering</div>
+    <div class="nav-item" data-tab="qos" onclick="openTab('qos')">QoS &amp; Telemetry</div>
+    <div class="nav-item" data-tab="services" onclick="openTab('services')">HA &amp; Watchdogs</div>
+    <div class="nav-item" data-tab="system" onclick="openTab('system')">System &amp; Access</div>
+    <div class="nav-item" data-tab="config" onclick="openTab('config')">Config &amp; Diff</div>
+    <div class="nav-item" data-tab="history" onclick="openTab('history')">Commit History</div>
   </nav>
 
   <div class="workspace">
@@ -531,8 +547,13 @@ async function renderTab() {
       c.innerHTML = `<div class="card">
         ${cardHdr('Ethernet &amp; VLAN Interfaces', `<button class="icon-btn primary" title="Add Interface" onclick="openIfModal()">+</button>`)}
         <table><thead><tr><th>Interface</th><th>Description</th><th>State</th><th>MAC</th><th>MTU</th><th>Addresses</th><th class="act-col"></th></tr></thead>
-        <tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.desc) || '<span style="color:var(--muted)">-</span>'}</td><td class="${r.up?'badge-up':'badge-down'}">${r.disable?'DISABLED':(r.up?'UP':'DOWN')}</td><td>${esc(r.mac)}</td><td>${r.mtu||'-'}</td><td>${fmtAddrs(r)}</td>${rowActs(`openIfModal('${esc(r.name)}')`, `confirmDelIf('${esc(r.name)}')`)}</tr>`).join('')}</tbody></table></div>
-        <div class="card">
+        <tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.desc) || '<span style="color:var(--muted)">-</span>'}</td><td class="${r.up?'badge-up':'badge-down'}">${r.disable?'DISABLED':(r.up?'UP':'DOWN')}</td><td>${esc(r.mac)}</td><td>${r.mtu||'-'}</td><td>${fmtAddrs(r)}</td>${rowActs(`openIfModal('${esc(r.name)}')`, `confirmDelIf('${esc(r.name)}')`)}</tr>`).join('')}</tbody></table></div>`;
+    } else if (activeTab === 'l2') {
+      const brCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.bridge) || {});
+      const bondCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.bonding) || {});
+      window._brCfg = Object.fromEntries(brCfg);
+      window._bondCfg = Object.fromEntries(bondCfg);
+      c.innerHTML = `<div class="card">
           ${cardHdr('Bridges', `<button class="icon-btn primary" title="Add Bridge" onclick="openBridgeModal()">+</button>`)}
           <table><thead><tr><th>Bridge</th><th>Description</th><th>Members</th><th>STP</th><th>Addresses</th><th class="act-col"></th></tr></thead>
           <tbody>${brCfg.map(([n, b]) => `<tr><td>${esc(n)}</td><td>${esc(b.description||'-')}</td><td>${esc((b.member||[]).join(', ')||'-')}</td><td>${b.stp?'on':'off'}</td><td>${esc((b.address||[]).join(', ')||'-')}</td>${rowActs(`openBridgeModal('${esc(n)}')`, `confirmDelPath('Delete bridge ${esc(n)}?', ['interfaces','bridge','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No bridges configured</td></tr>'}</tbody></table>
@@ -541,24 +562,44 @@ async function renderTab() {
           ${cardHdr('Bonding / LACP', `<button class="icon-btn primary" title="Add Bond" onclick="openBondModal()">+</button>`)}
           <table><thead><tr><th>Bond</th><th>Mode</th><th>Members</th><th>LACP Rate</th><th>Addresses</th><th class="act-col"></th></tr></thead>
           <tbody>${bondCfg.map(([n, b]) => `<tr><td>${esc(n)}</td><td>${esc(b.mode||'802.3ad')}</td><td>${esc((b.member||[]).join(', ')||'-')}</td><td>${esc(b.lacp_rate||'slow')}</td><td>${esc((b.address||[]).join(', ')||'-')}</td>${rowActs(`openBondModal('${esc(n)}')`, `confirmDelPath('Delete bond ${esc(n)}?', ['interfaces','bonding','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No bonding interfaces configured</td></tr>'}</tbody></table>
-        </div>
-        <div class="card">
+        </div>`;
+    } else if (activeTab === 'wan') {
+      const ethCfg = (cfg && cfg.interfaces && cfg.interfaces.ethernet) || {};
+      const bondCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.bonding) || {});
+      const pppoeRows = [];
+      for (const [n, ec] of Object.entries(ethCfg)) {
+        for (const [u, p] of Object.entries(ec.pppoe || {})) pppoeRows.push({ parent: `ethernet ${n}`, pathBase: ['interfaces','ethernet',n,'pppoe',u], unit: u, p });
+        for (const [v, vc] of Object.entries(ec.vif || {})) {
+          for (const [u, p] of Object.entries(vc.pppoe || {})) pppoeRows.push({ parent: `ethernet ${n} vif ${v}`, pathBase: ['interfaces','ethernet',n,'vif',v,'pppoe',u], unit: u, p });
+        }
+      }
+      for (const [n, bc] of bondCfg) {
+        for (const [u, p] of Object.entries(bc.pppoe || {})) pppoeRows.push({ parent: `bonding ${n}`, pathBase: ['interfaces','bonding',n,'pppoe',u], unit: u, p });
+      }
+      window._pppoeRows = Object.fromEntries(pppoeRows.map((x, idx) => [String(idx), x]));
+      const wf = (cfg && cfg.routing && cfg.routing.wan_failover) || {};
+      const wfIfs = Object.entries(wf.interface || {});
+      window._wfIfs = Object.fromEntries(wfIfs);
+      c.innerHTML = `<div class="card">
           ${cardHdr('PPPoE Clients', `<button class="icon-btn primary" title="Add PPPoE" onclick="openPppoeModal()">+</button>`)}
           <table><thead><tr><th>Parent</th><th>Unit</th><th>User ID</th><th>Service</th><th>MTU</th><th class="act-col"></th></tr></thead>
           <tbody>${pppoeRows.map((x, idx) => `<tr><td>${esc(x.parent)}</td><td>pppoe${esc(x.unit)}</td><td>${esc(x.p.user_id||'-')}</td><td>${esc(x.p.service_name||'-')}</td><td>${x.p.mtu||1492}</td>${rowActs(`openPppoeModal('${idx}')`, `confirmDelPath('Delete PPPoE unit ${esc(x.unit)} on ${esc(x.parent)}?', ${JSON.stringify(x.pathBase)})`)}</tr>`).join('') || '<tr><td colspan="6">No PPPoE clients configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('WAN Failover', `<button class="sm" onclick="stageSetPath(['routing','wan-failover','enable','${wf.enable?'false':'true'}'])">${wf.enable?'Disable':'Enable'} Failover</button><button class="icon-btn primary" title="Add WAN Link" onclick="openWanIfModal()">+</button>`)}
+          <table><thead><tr><th>Interface</th><th>Next Hop</th><th>Priority</th><th>Probe</th><th class="act-col"></th></tr></thead>
+          <tbody>${wfIfs.map(([i, w]) => `<tr><td>${esc(i)}</td><td>${esc(w.next_hop||'-')}</td><td>${w.priority}</td><td>${esc(w.probe_mode)} ${esc(w.probe_target||'-')}</td>${rowActs(`openWanIfModal('${esc(i)}')`, `confirmDelPath('Delete WAN failover ${esc(i)}?', ['routing','wan-failover','interface','${esc(i)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No WAN failover links configured</td></tr>'}</tbody></table>
         </div>`;
-    } else if (activeTab === 'firewall') {
+    } else if (activeTab === 'fwbase' || activeTab === 'fwpol' || activeTab === 'nat') {
       const [fwRes, natRes] = await Promise.all([api('/api/v1/firewall'), api('/api/v1/nat')]);
       const fw = fwRes.firewall || {};
       const zones = Object.entries(fw.zones || {});
-      const polDefaults = [];
+      const zNames = zones.map(([z]) => z);
+      const polMap = fw.policies || {};
       const pols = [];
-      for (const [fz, targets] of Object.entries(fw.policies || {})) {
+      for (const [fz, targets] of Object.entries(polMap)) {
         for (const [tz, p] of Object.entries(targets || {})) {
-          polDefaults.push({ fz, tz, def: p.default_action || 'drop' });
-          for (const [rnum, r] of Object.entries(p.rules || {})) {
-            pols.push({ fz, tz, rnum, r });
-          }
+          for (const [rnum, r] of Object.entries(p.rules || {})) pols.push({ fz, tz, rnum, r });
         }
       }
       const fmtEp = (ep) => {
@@ -582,53 +623,72 @@ async function renderTab() {
       window._fwZones = Object.fromEntries(zones);
       window._fwEdl = Object.fromEntries(edls);
       window._fwGeo = Object.fromEntries(geoips);
-      c.innerHTML = `
-        <div class="card"><div class="card-title">Security Presets</div>
-          <div class="form-row">
-            <label>Flowtable Offload: <select id="fw-offload"><option value="off">off</option><option value="software" ${fw.flowtable_offload==='software'?'selected':''}>software</option><option value="hardware" ${fw.flowtable_offload==='hardware'?'selected':''}>hardware</option></select></label>
-            <button onclick="stageSet('set firewall flowtable-offload ' + document.getElementById('fw-offload').value)">Set Offload</button>
-            <button onclick="stageSetPath(['firewall','syn-flood-protection','${fw.syn_flood_protection?'disable':'enable'}'])">${fw.syn_flood_protection?'Disable':'Enable'} SYN Flood</button>
-            <button onclick="stageSetPath(['firewall','wan-bogon-protection','${fw.wan_bogon_protection?'disable':'enable'}'])">${fw.wan_bogon_protection?'Disable':'Enable'} WAN Bogon</button>
+      if (activeTab === 'fwbase') {
+        c.innerHTML = `<div class="card"><div class="card-title">Security Presets</div>
+            <div class="form-row">
+              <label>Flowtable Offload: <select id="fw-offload"><option value="off">off</option><option value="software" ${fw.flowtable_offload==='software'?'selected':''}>software</option><option value="hardware" ${fw.flowtable_offload==='hardware'?'selected':''}>hardware</option></select></label>
+              <button onclick="stageSet('set firewall flowtable-offload ' + document.getElementById('fw-offload').value)">Set Offload</button>
+              <button onclick="stageSetPath(['firewall','syn-flood-protection','${fw.syn_flood_protection?'disable':'enable'}'])">${fw.syn_flood_protection?'Disable':'Enable'} SYN Flood</button>
+              <button onclick="stageSetPath(['firewall','wan-bogon-protection','${fw.wan_bogon_protection?'disable':'enable'}'])">${fw.wan_bogon_protection?'Disable':'Enable'} WAN Bogon</button>
+            </div>
           </div>
-        </div>
-        <div class="card">
-          ${cardHdr('Firewall Zones &amp; Policy Defaults', `<button class="sm" onclick="openPolDefModal()">Default Action</button><button class="icon-btn primary" title="Add Zone" onclick="openZoneModal()">+</button>`)}
-          <table><thead><tr><th>Zone</th><th>Interfaces</th><th class="act-col"></th></tr></thead>
-          <tbody>${zones.map(([z, d]) => `<tr><td>${esc(z)}</td><td>${esc((d.interfaces||[]).join(', '))}</td>${rowActs(`openZoneModal('${esc(z)}')`, `confirmDelPath('Delete zone ${esc(z)}?', ['firewall','zone','${esc(z)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No zones</td></tr>'}</tbody></table>
-          <div style="margin-top:8px;color:var(--muted)">Policy Defaults: ${polDefaults.map(d => `${esc(d.fz)}→${esc(d.tz)}: <b>${esc(d.def)}</b>`).join(' | ') || 'none'}</div>
-        </div>
-        <div class="card">
-          ${cardHdr('Address &amp; Port Groups', `<button class="sm primary" onclick="openFwGroupModal('address-group')">+ Addr Group</button><button class="sm primary" onclick="openFwGroupModal('port-group')">+ Port Group</button>`)}
-          <table><thead><tr><th>Type</th><th>Name</th><th>Members</th><th class="act-col"></th></tr></thead>
-          <tbody>
-            ${addrGroups.map(([n, m]) => `<tr><td>address-group</td><td>${esc(n)}</td><td>${esc((m||[]).join(', '))}</td>${rowActs(null, `confirmDelPath('Delete address-group ${esc(n)}?', ['firewall','group','address-group','${esc(n)}'])`)}</tr>`).join('')}
-            ${portGroups.map(([n, m]) => `<tr><td>port-group</td><td>${esc(n)}</td><td>${esc((m||[]).join(', '))}</td>${rowActs(null, `confirmDelPath('Delete port-group ${esc(n)}?', ['firewall','group','port-group','${esc(n)}'])`)}</tr>`).join('')}
-            ${(!addrGroups.length && !portGroups.length) ? '<tr><td colspan="4">No groups configured</td></tr>' : ''}
-          </tbody></table>
-        </div>
-        <div class="card">
-          ${cardHdr('EDL &amp; GeoIP Sets', `<button class="sm primary" onclick="openEdlModal()">+ EDL</button><button class="sm primary" onclick="openGeoIpModal()">+ GeoIP</button>`)}
-          <table><thead><tr><th>Type</th><th>Name</th><th>Source / Country / ASN</th><th>Refresh</th><th class="act-col"></th></tr></thead>
-          <tbody>
-            ${edls.map(([n, e]) => `<tr><td>EDL</td><td>${esc(n)}</td><td>${esc(e.url||'-')}</td><td>${e.refresh_hours||24}h</td>${rowActs(`openEdlModal('${esc(n)}')`, `confirmDelPath('Delete EDL ${esc(n)}?', ['firewall','edl','${esc(n)}'])`)}</tr>`).join('')}
-            ${geoips.map(([n, g]) => `<tr><td>GeoIP</td><td>${esc(n)}</td><td>${esc((g.country||[]).join(',')||'-')} ${esc((g.asn||[]).join(','))}</td><td>-</td>${rowActs(`openGeoIpModal('${esc(n)}')`, `confirmDelPath('Delete GeoIP ${esc(n)}?', ['firewall','geoip','${esc(n)}'])`)}</tr>`).join('')}
-            ${(!edls.length && !geoips.length) ? '<tr><td colspan="5">No EDL or GeoIP sets configured</td></tr>' : ''}
-          </tbody></table>
-        </div>
-        <div class="card">
-          ${cardHdr('Firewall Policy Rules', `<button class="icon-btn primary" title="Add Policy Rule" onclick="openFwRuleModal()">+</button>`)}
-          <table><thead><tr><th>From</th><th>To</th><th>Rule</th><th>Action</th><th>Proto</th><th>Source</th><th>Destination</th><th>Limit</th><th>Log</th><th>Description</th><th class="act-col"></th></tr></thead>
-          <tbody>${pols.map(x => `<tr><td>${esc(x.fz)}</td><td>${esc(x.tz)}</td><td>${esc(x.rnum)}</td><td>${esc(x.r.action)}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td>${esc(x.r.description||'-')}</td>${rowActs(`openFwRuleModal('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')`, `confirmDelPath('Delete firewall rule ${esc(x.fz)}→${esc(x.tz)} #${esc(x.rnum)}?', ['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])`)}</tr>`).join('') || '<tr><td colspan="11">No rules</td></tr>'}</tbody></table>
-        </div>
-        <div class="card">
-          ${cardHdr('NAT Rules (SNAT / DNAT)', `<button class="sm primary" onclick="openSnatModal()">+ SNAT</button><button class="sm primary" onclick="openDnatModal()">+ DNAT</button>`)}
-          <table><thead><tr><th>Type</th><th>Rule</th><th>Interface</th><th>Match</th><th>Translation</th><th>Description</th><th class="act-col"></th></tr></thead>
-          <tbody>
-            ${snat.map(([n, r]) => `<tr><td>SNAT</td><td>${esc(n)}</td><td>out: ${esc(r.outbound_interface||'-')}</td><td>src: ${esc(r.source_address||'any')}</td><td>${esc(r.translation_address||'-')}</td><td>${esc(r.description||'-')}</td>${rowActs(`openSnatModal('${esc(n)}')`, `confirmDelPath('Delete SNAT rule #${esc(n)}?', ['nat','source','rule','${esc(n)}'])`)}</tr>`).join('')}
-            ${dnat.map(([n, r]) => `<tr><td>DNAT</td><td>${esc(n)}</td><td>in: ${esc(r.inbound_interface||'-')}</td><td>${esc(r.protocol||'any')} ${esc(r.destination_address||'*')}:${esc(r.destination_port||'*')}</td><td>${esc(r.translation_address||'-')}:${esc(r.translation_port||'')}${r.hairpin?' (hairpin)':''}</td><td>${esc(r.description||'-')}</td>${rowActs(`openDnatModal('${esc(n)}')`, `confirmDelPath('Delete DNAT rule #${esc(n)}?', ['nat','destination','rule','${esc(n)}'])`)}</tr>`).join('')}
-            ${(!snat.length && !dnat.length) ? '<tr><td colspan="7">No NAT rules</td></tr>' : ''}
-          </tbody></table>
-        </div>`;
+          <div class="card">
+            ${cardHdr('Firewall Zones', `<button class="icon-btn primary" title="Add Zone" onclick="openZoneModal()">+</button>`)}
+            <table><thead><tr><th>Zone</th><th>Interfaces</th><th class="act-col"></th></tr></thead>
+            <tbody>${zones.map(([z, d]) => `<tr><td>${esc(z)}</td><td>${esc((d.interfaces||[]).join(', '))}</td>${rowActs(`openZoneModal('${esc(z)}')`, `confirmDelPath('Delete zone ${esc(z)}?', ['firewall','zone','${esc(z)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No zones</td></tr>'}</tbody></table>
+          </div>
+          <div class="card">
+            ${cardHdr('Address &amp; Port Groups', `<button class="sm primary" onclick="openFwGroupModal('address-group')">+ Addr Group</button><button class="sm primary" onclick="openFwGroupModal('port-group')">+ Port Group</button>`)}
+            <table><thead><tr><th>Type</th><th>Name</th><th>Members</th><th class="act-col"></th></tr></thead>
+            <tbody>
+              ${addrGroups.map(([n, m]) => `<tr><td>address-group</td><td>${esc(n)}</td><td>${esc((m||[]).join(', '))}</td>${rowActs(null, `confirmDelPath('Delete address-group ${esc(n)}?', ['firewall','group','address-group','${esc(n)}'])`)}</tr>`).join('')}
+              ${portGroups.map(([n, m]) => `<tr><td>port-group</td><td>${esc(n)}</td><td>${esc((m||[]).join(', '))}</td>${rowActs(null, `confirmDelPath('Delete port-group ${esc(n)}?', ['firewall','group','port-group','${esc(n)}'])`)}</tr>`).join('')}
+              ${(!addrGroups.length && !portGroups.length) ? '<tr><td colspan="4">No groups configured</td></tr>' : ''}
+            </tbody></table>
+          </div>
+          <div class="card">
+            ${cardHdr('EDL &amp; GeoIP Sets', `<button class="sm primary" onclick="openEdlModal()">+ EDL</button><button class="sm primary" onclick="openGeoIpModal()">+ GeoIP</button>`)}
+            <table><thead><tr><th>Type</th><th>Name</th><th>Source / Country / ASN</th><th>Refresh</th><th class="act-col"></th></tr></thead>
+            <tbody>
+              ${edls.map(([n, e]) => `<tr><td>EDL</td><td>${esc(n)}</td><td>${esc(e.url||'-')}</td><td>${e.refresh_hours||24}h</td>${rowActs(`openEdlModal('${esc(n)}')`, `confirmDelPath('Delete EDL ${esc(n)}?', ['firewall','edl','${esc(n)}'])`)}</tr>`).join('')}
+              ${geoips.map(([n, g]) => `<tr><td>GeoIP</td><td>${esc(n)}</td><td>${esc((g.country||[]).join(',')||'-')} ${esc((g.asn||[]).join(','))}</td><td>-</td>${rowActs(`openGeoIpModal('${esc(n)}')`, `confirmDelPath('Delete GeoIP ${esc(n)}?', ['firewall','geoip','${esc(n)}'])`)}</tr>`).join('')}
+              ${(!edls.length && !geoips.length) ? '<tr><td colspan="5">No EDL or GeoIP sets configured</td></tr>' : ''}
+            </tbody></table>
+          </div>`;
+      } else if (activeTab === 'fwpol') {
+        const sel = window._zmSel;
+        const visPols = sel ? pols.filter(x => x.fz === sel.fz && x.tz === sel.tz) : pols;
+        const matrixHtml = zNames.length ? `<table class="zm-table"><thead><tr><th>From \\ To</th>${zNames.map(tz=>`<th>${esc(tz)}</th>`).join('')}</tr></thead><tbody>
+          ${zNames.map(fz => `<tr><th>${esc(fz)}</th>${zNames.map(tz => {
+            const p = (polMap[fz] || {})[tz];
+            const isSelf = fz === tz;
+            const act = isSelf ? 'self' : (p?.default_action || 'drop');
+            const cnt = Object.keys(p?.rules || {}).length;
+            const cls = isSelf ? 'zm-self' : `zm-${act}`;
+            const isSel = sel && sel.fz === fz && sel.tz === tz ? 'zm-sel' : '';
+            return `<td class="zm-cell ${cls} ${isSel}" onclick="window._zmSel={fz:'${esc(fz)}',tz:'${esc(tz)}'};renderTab()">${act.toUpperCase()}${cnt?` (${cnt})`:''}</td>`;
+          }).join('')}</tr>`).join('')}</tbody></table>` : '<div style="color:var(--muted)">No zones configured yet. Create zones under Zones, Groups &amp; Feeds.</div>';
+        const pairTitle = sel ? `Policy Rules: ${esc(sel.fz)} → ${esc(sel.tz)}` : 'Policy Rules (All Zone Pairs)';
+        c.innerHTML = `<div class="card">
+            ${cardHdr('Zone Interaction Matrix', `${sel?`<button class="sm" onclick="window._zmSel=null;renderTab()">Show All Pairs</button>`:''}<button class="sm" onclick="openPolDefModal()">Default Action</button>`)}
+            ${matrixHtml}
+          </div>
+          <div class="card">
+            ${cardHdr(pairTitle, `<button class="icon-btn primary" title="Add Policy Rule" onclick="openFwRuleModal()">+</button>`)}
+            <table><thead><tr><th>From</th><th>To</th><th>Rule</th><th>Action</th><th>Proto</th><th>Source</th><th>Destination</th><th>Limit</th><th>Log</th><th>Description</th><th class="act-col"></th></tr></thead>
+            <tbody>${visPols.map(x => `<tr><td>${esc(x.fz)}</td><td>${esc(x.tz)}</td><td>${esc(x.rnum)}</td><td>${esc(x.r.action)}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td>${esc(x.r.description||'-')}</td>${rowActs(`openFwRuleModal('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')`, `confirmDelPath('Delete firewall rule ${esc(x.fz)}→${esc(x.tz)} #${esc(x.rnum)}?', ['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])`)}</tr>`).join('') || '<tr><td colspan="11">No rules</td></tr>'}</tbody></table>
+          </div>`;
+      } else {
+        c.innerHTML = `<div class="card">
+            ${cardHdr('NAT Rules (SNAT / DNAT)', `<button class="sm primary" onclick="openSnatModal()">+ SNAT</button><button class="sm primary" onclick="openDnatModal()">+ DNAT</button>`)}
+            <table><thead><tr><th>Type</th><th>Rule</th><th>Interface</th><th>Match</th><th>Translation</th><th>Description</th><th class="act-col"></th></tr></thead>
+            <tbody>
+              ${snat.map(([n, r]) => `<tr><td>SNAT</td><td>${esc(n)}</td><td>out: ${esc(r.outbound_interface||'-')}</td><td>src: ${esc(r.source_address||'any')}</td><td>${esc(r.translation_address||'-')}</td><td>${esc(r.description||'-')}</td>${rowActs(`openSnatModal('${esc(n)}')`, `confirmDelPath('Delete SNAT rule #${esc(n)}?', ['nat','source','rule','${esc(n)}'])`)}</tr>`).join('')}
+              ${dnat.map(([n, r]) => `<tr><td>DNAT</td><td>${esc(n)}</td><td>in: ${esc(r.inbound_interface||'-')}</td><td>${esc(r.protocol||'any')} ${esc(r.destination_address||'*')}:${esc(r.destination_port||'*')}</td><td>${esc(r.translation_address||'-')}:${esc(r.translation_port||'')}${r.hairpin?' (hairpin)':''}</td><td>${esc(r.description||'-')}</td>${rowActs(`openDnatModal('${esc(n)}')`, `confirmDelPath('Delete DNAT rule #${esc(n)}?', ['nat','destination','rule','${esc(n)}'])`)}</tr>`).join('')}
+              ${(!snat.length && !dnat.length) ? '<tr><td colspan="7">No NAT rules</td></tr>' : ''}
+            </tbody></table>
+          </div>`;
+      }
     } else if (activeTab === 'dhcp') {
       const leases = await api('/api/v1/dhcp/leases');
       const dhcp = (cfg && cfg.service && cfg.service.dhcp_server) || {};
@@ -671,7 +731,7 @@ async function renderTab() {
           </div>
         </div>`;
     } else if (activeTab === 'routing') {
-      const [routes, dyn] = await Promise.all([api('/api/v1/routes'), api('/api/v1/routing')]);
+      const routes = await api('/api/v1/routes');
       const rt = (cfg && cfg.routing) || {};
       const staticCfg = Object.entries(rt.static || {});
       const pbrCfg = Object.entries(rt.policy || {});
@@ -679,17 +739,10 @@ async function renderTab() {
       for (const [tid, t] of Object.entries(rt.table || {})) {
         for (const [pfx, r] of Object.entries(t.route || {})) tblRoutes.push({ tid, pfx, r });
       }
-      const wf = rt.wan_failover || {};
-      const wfIfs = Object.entries(wf.interface || {});
       const ecmp = rt.ecmp || {};
       const ecmpHops = Object.entries(ecmp.nexthop || {});
-      const bgps = Object.entries(rt.bgp || {});
-      const ospf = rt.ospf || {};
-      const rip = rt.rip || {};
-      const ipv6 = rt.ipv6 || {};
       window._staticRoutes = Object.fromEntries(staticCfg);
       window._pbrCfg = Object.fromEntries(pbrCfg);
-      window._wfIfs = Object.fromEntries(wfIfs);
       c.innerHTML = `<div class="card">
           ${cardHdr('Static Routes', `<button class="icon-btn primary" title="Add Static Route" onclick="openRouteModal()">+</button>`)}
           <table><thead><tr><th>Prefix</th><th>Next Hop</th><th>Distance</th><th>Description</th><th class="act-col"></th></tr></thead>
@@ -702,40 +755,50 @@ async function renderTab() {
           ${tblRoutes.length ? `<div style="margin-top:8px;color:var(--muted)">Table routes: ${tblRoutes.map(x=>`table ${esc(x.tid)}: ${esc(x.pfx)} → ${esc(x.r.next_hop||'-')}`).join(' | ')}</div>` : ''}
         </div>
         <div class="card">
-          ${cardHdr('WAN Failover &amp; ECMP', `<button class="sm" onclick="stageSetPath(['routing','wan-failover','enable','${wf.enable?'false':'true'}'])">${wf.enable?'Disable':'Enable'} Failover</button><button class="sm primary" onclick="openWanIfModal()">+ WAN Link</button><button class="sm primary" onclick="openEcmpModal()">+ ECMP Hop</button>`)}
-          <table><thead><tr><th>Type</th><th>Interface / Gateway</th><th>Priority / Weight</th><th>Probe</th><th class="act-col"></th></tr></thead>
-          <tbody>
-            ${wfIfs.map(([i, w]) => `<tr><td>Failover</td><td>${esc(i)} (nh: ${esc(w.next_hop||'-')})</td><td>prio ${w.priority}</td><td>${esc(w.probe_mode)} ${esc(w.probe_target||'-')}</td>${rowActs(`openWanIfModal('${esc(i)}')`, `confirmDelPath('Delete WAN failover ${esc(i)}?', ['routing','wan-failover','interface','${esc(i)}'])`)}</tr>`).join('')}
-            ${ecmpHops.map(([gw, e]) => `<tr><td>ECMP (${ecmp.enable?'on':'off'})</td><td>${esc(gw)} (${esc(e.interface||'auto')})</td><td>weight ${e.weight}</td><td>-</td>${rowActs(null, `confirmDelPath('Delete ECMP nexthop ${esc(gw)}?', ['routing','ecmp','nexthop','${esc(gw)}'])`)}</tr>`).join('')}
-            ${(!wfIfs.length && !ecmpHops.length) ? '<tr><td colspan="5">No WAN failover or ECMP configured</td></tr>' : ''}
-          </tbody></table>
-        </div>
-        <div class="card">
-          ${cardHdr('Dynamic Routing (BGP / OSPF / RIP) &amp; IPv6', `<button class="sm primary" onclick="openBgpModal()">+ BGP</button><button class="sm primary" onclick="openOspfModal()">+ OSPF</button><button class="sm primary" onclick="openRipModal()">+ RIP</button><button class="sm primary" onclick="openIpv6Modal()">+ IPv6 RA/PD</button>`)}
-          <div style="color:var(--muted);margin-bottom:8px;line-height:1.6">
-            BGP AS: ${bgps.map(([asn, b])=>`AS${esc(asn)} (${Object.keys(b.neighbor||{}).length} peers)`).join(', ') || 'none'} |
-            OSPF: ${ospf.router_id ? `rid ${esc(ospf.router_id)} (${Object.keys(ospf.area||{}).length} areas)` : 'off'} |
-            RIP: ${(rip.network||[]).length ? `${rip.network.length} nets` : 'off'} |
-            IPv6 RA: ${Object.keys(ipv6.ra||{}).length} ifaces, PD: ${Object.keys(ipv6.dhcpv6_pd||{}).length} ifaces
-          </div>
-          <pre>${esc(dyn.bgp)}\n${esc(dyn.ospf)}\n${esc(dyn.rip)}</pre>
+          ${cardHdr('ECMP Multi-Path', `<button class="icon-btn primary" title="Add ECMP Hop" onclick="openEcmpModal()">+</button>`)}
+          <table><thead><tr><th>Next Hop</th><th>Interface</th><th>Weight</th><th class="act-col"></th></tr></thead>
+          <tbody>${ecmpHops.map(([gw, e]) => `<tr><td>${esc(gw)}</td><td>${esc(e.interface||'auto')}</td><td>${e.weight}</td>${rowActs(null, `confirmDelPath('Delete ECMP nexthop ${esc(gw)}?', ['routing','ecmp','nexthop','${esc(gw)}'])`)}</tr>`).join('') || '<tr><td colspan="4">No ECMP hops configured</td></tr>'}</tbody></table>
         </div>
         <div class="card"><div class="card-title">Kernel Routing Table</div><table><thead><tr><th>Prefix</th><th>Next Hop</th><th>Interface</th><th>Source</th></tr></thead>
         <tbody>${routes.map(r => `<tr><td>${esc(r.prefix)}</td><td>${esc(r.next_hop || 'connected')}</td><td>${esc(r.interface || '-')}</td><td>${esc(r.source || '-')}</td></tr>`).join('')}</tbody></table></div>`;
-    } else if (activeTab === 'vpn') {
-      const [ipsec, wg] = await Promise.all([api('/api/v1/vpn/ipsec'), api('/api/v1/vpn/wireguard')]);
+    } else if (activeTab === 'dynrouting') {
+      const dyn = await api('/api/v1/routing');
+      const rt = (cfg && cfg.routing) || {};
+      const bgps = Object.entries(rt.bgp || {});
+      const ospf = rt.ospf || {};
+      const rip = rt.rip || {};
+      c.innerHTML = `<div class="card">
+          ${cardHdr('BGP / OSPF / RIPv2', `<button class="sm primary" onclick="openBgpModal()">+ BGP</button><button class="sm primary" onclick="openOspfModal()">+ OSPF</button><button class="sm primary" onclick="openRipModal()">+ RIP</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px;line-height:1.6">
+            <b>BGP:</b> ${bgps.map(([asn, b])=>`AS${esc(asn)} (${Object.keys(b.neighbor||{}).length} peers)`).join(', ') || 'none'} |
+            <b>OSPF:</b> ${ospf.router_id ? `rid ${esc(ospf.router_id)} (${Object.keys(ospf.area||{}).length} areas)` : 'off'} |
+            <b>RIPv2:</b> ${(rip.network||[]).length ? `${rip.network.length} nets` : 'off'}
+          </div>
+          <pre>${esc(dyn.bgp)}\n${esc(dyn.ospf)}\n${esc(dyn.rip)}</pre>
+        </div>`;
+    } else if (activeTab === 'ipv6') {
+      const ipv6 = (cfg && cfg.routing && cfg.routing.ipv6) || {};
+      const ras = Object.entries(ipv6.ra || {});
+      const pds = Object.entries(ipv6.dhcpv6_pd || {});
+      c.innerHTML = `<div class="card">
+          ${cardHdr('IPv6 Router Advertisements (RA)', `<button class="icon-btn primary" title="Add IPv6 RA / PD" onclick="openIpv6Modal()">+</button>`)}
+          <table><thead><tr><th>Interface</th><th>Prefixes</th><th class="act-col"></th></tr></thead>
+          <tbody>${ras.map(([i, r]) => `<tr><td>${esc(i)}</td><td>${esc((r.prefix||[]).join(', ')||'-')}</td>${rowActs(null, `confirmDelPath('Delete IPv6 RA on ${esc(i)}?', ['routing','ipv6','ra','${esc(i)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No IPv6 RA configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('DHCPv6 Prefix Delegation (PD)', `<button class="icon-btn primary" title="Add IPv6 PD" onclick="openIpv6Modal()">+</button>`)}
+          <table><thead><tr><th>WAN Interface</th><th>Prefix Length</th><th class="act-col"></th></tr></thead>
+          <tbody>${pds.map(([i, p]) => `<tr><td>${esc(i)}</td><td>/${p.prefix_length||56}</td>${rowActs(null, `confirmDelPath('Delete DHCPv6-PD on ${esc(i)}?', ['routing','ipv6','dhcpv6-pd','${esc(i)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No DHCPv6-PD configured</td></tr>'}</tbody></table>
+        </div>`;
+    } else if (activeTab === 'wg') {
+      const wg = await api('/api/v1/vpn/wireguard');
       const wgCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.wireguard) || {});
       const wgPeers = [];
       for (const [ifn, w] of wgCfg) {
         for (const [pn, p] of Object.entries(w.peer || {})) wgPeers.push({ ifn, pn, p });
       }
-      const ips = (cfg && cfg.vpn && cfg.vpn.ipsec) || {};
-      const ikeGrps = Object.entries(ips.ike_group || {});
-      const espGrps = Object.entries(ips.esp_group || {});
-      const ipsPeers = Object.entries((ips.site_to_site || {}).peer || {});
       window._wgCfg = Object.fromEntries(wgCfg);
       window._wgPeers = Object.fromEntries(wgPeers.map(x => [`${x.ifn}|${x.pn}`, x]));
-      window._ipsPeers = Object.fromEntries(ipsPeers);
       c.innerHTML = `<div class="card">
           ${cardHdr('WireGuard Interfaces', `<button class="sm" onclick="genWgKey()">Keygen</button><button class="icon-btn primary" title="Add WireGuard" onclick="openWgModal()">+</button>`)}
           <pre id="wg-keygen-out" class="hidden" style="margin-bottom:8px"></pre>
@@ -747,8 +810,15 @@ async function renderTab() {
           <table><thead><tr><th>Interface</th><th>Peer</th><th>Endpoint</th><th>Allowed IPs</th><th>Keepalive</th><th class="act-col"></th></tr></thead>
           <tbody>${wgPeers.map(x => `<tr><td>${esc(x.ifn)}</td><td>${esc(x.pn)}</td><td>${esc(x.p.endpoint||'-')}</td><td>${esc((x.p.allowed_ips||[]).join(', ')||'-')}</td><td>${x.p.persistent_keepalive||'-'}</td>${rowActs(`openWgPeerModal('${esc(x.ifn)}|${esc(x.pn)}')`, `confirmDelPath('Delete WG peer ${esc(x.pn)}?', ['interfaces','wireguard','${esc(x.ifn)}','peer','${esc(x.pn)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No WireGuard peers</td></tr>'}</tbody></table>
           <pre style="margin-top:8px">${esc(wg.status)}</pre>
-        </div>
-        <div class="card">
+        </div>`;
+    } else if (activeTab === 'ipsec') {
+      const ipsec = await api('/api/v1/vpn/ipsec');
+      const ips = (cfg && cfg.vpn && cfg.vpn.ipsec) || {};
+      const ikeGrps = Object.entries(ips.ike_group || {});
+      const espGrps = Object.entries(ips.esp_group || {});
+      const ipsPeers = Object.entries((ips.site_to_site || {}).peer || {});
+      window._ipsPeers = Object.fromEntries(ipsPeers);
+      c.innerHTML = `<div class="card">
           ${cardHdr('IPsec IKE / ESP Groups &amp; Site-to-Site Peers', `<button class="sm primary" onclick="openIkeModal()">+ IKE Group</button><button class="sm primary" onclick="openEspModal()">+ ESP Group</button><button class="icon-btn primary" title="Add IPsec Peer" onclick="openIpsecPeerModal()">+</button>`)}
           <div style="color:var(--muted);margin-bottom:8px">
             IKE Groups: ${ikeGrps.map(([n,g])=>`${esc(n)} (${esc(g.key_exchange||'ikev2')})`).join(', ') || 'none'} |
@@ -1023,7 +1093,16 @@ function openZoneModal(zName = '') {
   openFormModal(zName ? `Edit Firewall Zone ${zName}` : 'Add Firewall Zone', body, async () => {
     const zn = val('m-z-name'), ifs = checkedVals('m-z-if-cb');
     if (!zn || !ifs.length) throw new Error('Zone name and at least one interface required');
+    const existing = window._allZones || [];
+    const isNew = !existing.includes(zn);
     for (const i of ifs) await stageSetPath(['firewall', 'zone', zn, 'interface', i], true);
+    if (isNew) {
+      for (const ez of existing) {
+        if (ez === zn) continue;
+        await stageSetPath(['firewall', 'policy', 'from', zn, 'to', ez, 'default-action', 'drop'], true);
+        await stageSetPath(['firewall', 'policy', 'from', ez, 'to', zn, 'default-action', 'drop'], true);
+      }
+    }
     toast(`Staged zone ${zn}`);
     await renderTab();
   });
@@ -1033,8 +1112,10 @@ function openFwRuleModal(key = '') {
   const x = key ? (window._fwPols || {})[key] : null;
   const r = x?.r || {};
   const zOpts = window._allZones || [];
-  const body = selFld('From Zone', 'm-pr-from', x?.fz || zOpts[0] || '', zOpts)
-    + selFld('To Zone', 'm-pr-to', x?.tz || zOpts[1] || zOpts[0] || '', zOpts)
+  const defFrom = x?.fz || window._zmSel?.fz || zOpts[0] || '';
+  const defTo = x?.tz || window._zmSel?.tz || zOpts[1] || zOpts[0] || '';
+  const body = selFld('From Zone', 'm-pr-from', defFrom, zOpts)
+    + selFld('To Zone', 'm-pr-to', defTo, zOpts)
     + fld('Rule #', 'm-pr-num', x?.rnum || '', '10')
     + selFld('Action', 'm-pr-act', r.action || 'accept', ['accept','drop','reject'])
     + selFld('Protocol', 'm-pr-proto', r.protocol || '', ['tcp','udp','tcp_udp','icmp','icmpv6'], '', 'any')
