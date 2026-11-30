@@ -598,6 +598,7 @@ async function renderTab() {
       const zones = Object.entries(fw.zones || {});
       const zNames = zones.map(([z]) => z);
       const polMap = fw.policies || {};
+      window._polMap = polMap;
       const pols = [];
       for (const [fz, targets] of Object.entries(polMap)) {
         for (const [tz, p] of Object.entries(targets || {})) {
@@ -665,7 +666,7 @@ async function renderTab() {
           ${mtxZones.map(fz => `<tr><th>${esc(fz)}</th>${mtxZones.map(tz => {
             const p = (polMap[fz] || {})[tz];
             const isSelf = fz === tz;
-            const act = isSelf ? 'self' : (p?.default_action || 'drop');
+            const act = isSelf ? 'self' : (p?.default_action || (fz === 'local' ? 'accept' : 'drop'));
             const cnt = Object.keys(p?.rules || {}).length;
             const cls = isSelf ? 'zm-self' : `zm-${act}`;
             const isSel = sel && sel.fz === fz && sel.tz === tz ? 'zm-sel' : '';
@@ -1107,13 +1108,16 @@ function openZoneModal(zName = '') {
     const zn = val('m-z-name'), ifs = checkedVals('m-z-if-cb');
     if (!zn || !ifs.length) throw new Error('Zone name and at least one interface required');
     const existing = window._allZones || [];
-    const isNew = !existing.includes(zn);
+    const polMap = window._polMap || {};
     for (const i of ifs) await stageSetPath(['firewall', 'zone', zn, 'interface', i], true);
-    if (isNew) {
-      for (const ez of existing) {
-        if (ez === zn) continue;
+    for (const ez of existing) {
+      if (ez === zn) continue;
+      if (!(polMap[zn] || {})[ez]) {
         await stageSetPath(['firewall', 'policy', 'from', zn, 'to', ez, 'default-action', 'drop'], true);
-        await stageSetPath(['firewall', 'policy', 'from', ez, 'to', zn, 'default-action', 'drop'], true);
+      }
+      if (!(polMap[ez] || {})[zn]) {
+        const defAct = ez === 'local' ? 'accept' : 'drop';
+        await stageSetPath(['firewall', 'policy', 'from', ez, 'to', zn, 'default-action', defAct], true);
       }
     }
     toast(`Staged zone ${zn}`);

@@ -206,6 +206,14 @@ cat > "$CFG_DIR/running.json" <<EOF
           }
         },
         "wan": { "default_action": "accept", "rules": {} }
+      },
+      "wan": {
+        "lan": { "default_action": "drop", "rules": {} },
+        "local": { "default_action": "drop", "rules": {} }
+      },
+      "local": {
+        "lan": { "default_action": "accept", "rules": {} },
+        "wan": { "default_action": "accept", "rules": {} }
       }
     }
   },
