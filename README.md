@@ -1,3 +1,8 @@
+<p align="center">
+  <img src="docs/assets/mascot-default.png" alt="Otis Bramble, the Bramble mascot" width="180" /><br />
+  <sub><em>Otis Bramble</em></sub>
+</p>
+
 # Bramble
 
 **Bramble** is a vertically integrated routing and firewall OS built in Rust for reliable homelab edge hardware.

@@ -24,3 +24,12 @@
 - Follow the WinBox-style card/modal pattern: `+` button in the top-right card header for Add modals, `✎` (Edit modal) and `✕` (Confirm Delete modal) on the right edge of every table row.
 - Send form mutations to `/api/v1/config/set` and `/api/v1/config/delete` using structured `{ path: [...] }` arrays rather than shell-style strings so values with spaces (e.g., descriptions, banners) do not break tokenization.
 - In `crates/bramble-cli/src/api.rs`, determine uncommitted changes via `guard.running() != guard.candidate()` (not `!render_diff(...).is_empty()`, since `render_diff` returns a non-empty placeholder string when clean).
+
+## Branding & Mascot
+- **Primary Icon (`docs/assets/bramble-icon.svg`):** 8-spine, uniform-border thorny shield (`#22c55e`) with straight-line chamfered corners, dark slate (`#0f141b`) inner cutout, and a vertically split two-tone emerald inner shield (`#4ade80` left / `#166534` right). Embedded inline in `crates/bramble-cli/src/webui.html` (data-URI SVG favicon + header/login icons).
+- **Mascot — Otis Bramble (`docs/assets/mascot-*.png` and `.jpg`):** A chunky, bipedal cel-shaded bramble-golem made of intertwined dark-green thorny vines (no flowers) with poseable arms and legs.
+  - **Eye Color Convention:**
+    - **Purple** (`mascot-default.png` / `.jpg`): Default / brand identity.
+    - **Green** (`mascot-operational.png` / `.jpg`): Operational / firewall protection mode (`bramble>`), holding a dark-slate shield bearing `bramble-icon.svg`.
+    - **Yellow/Amber** (`mascot-config.png` / `.jpg`): Configuration / building mode (`bramble#`), wearing a yellow hard hat and holding a wrench.
+  - Use the transparent `.png` variants for documentation and overlays, and use `docs/assets/mascot-default.png` (or `.jpg`) as the character reference when generating new poses.
