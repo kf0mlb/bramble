@@ -69,9 +69,10 @@ done
 # Copy only the required kernel modules and their exact dependencies
 if [[ -d "/lib/modules/$KVER/kernel" ]]; then
     REQ_MODS=(
+        hv_vmbus hv_storvsc hv_utils
         virtio_pci virtio_blk ahci sd_mod nvme xhci_pci usb_storage uas ext4 vfat fat nls_cp437 nls_iso8859-1 nls_ascii
-        hid hid_generic usbhid
-        realtek r8169 e1000 virtio_net 8021q bonding bridge
+        hid hid_generic usbhid hyperv_keyboard
+        realtek r8169 e1000 virtio_net hv_netvsc 8021q bonding bridge
         crc32c_generic crc32c-intel nfnetlink nf_tables nf_conntrack nft_ct nft_nat nft_chain_nat nft_masq
         nf_flow_table nf_flow_table_inet nft_flow_offload
         sch_cake sch_htb sch_fq_codel sch_ingress ifb act_mirred cls_matchall cls_u32
