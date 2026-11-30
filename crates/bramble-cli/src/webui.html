@@ -983,24 +983,30 @@ function openIfModal(name = '') {
   const ifName = dot > 0 ? name.slice(0, dot) : name;
   const vif = dot > 0 ? name.slice(dot + 1) : '';
   const staticAddrs = r ? (r.cfgAddrs || []).filter(a => a !== 'dhcp') : [];
+  const mode = r?.isDhcp ? 'dhcp' : 'static';
   const liveNote = (r && r.liveAddrs && r.liveAddrs.length) ? `<div class="modal-field full" style="color:var(--muted);font-size:11px">Assigned Kernel IP(s): <b style="color:var(--text)">${esc(r.liveAddrs.join(', '))}</b></div>` : '';
   const body = fld('Interface', 'm-if-name', ifName, 'eth1')
     + fld('VIF (optional)', 'm-if-vif', vif, 'e.g. 10')
-    + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-if-dhcp" ${r?.isDhcp?'checked':''}/> DHCP Client (<code>address dhcp</code>)</label></div>`
-    + fld('Static Addresses (comma-sep)', 'm-if-addr', staticAddrs.join(', '), '10.10.10.1/24', 'full')
+    + `<div class="modal-field full"><label>Addressing Mode</label><select id="m-if-mode" onchange="document.getElementById('m-if-addr-wrap').style.display=this.value==='dhcp'?'none':'flex'"><option value="static" ${mode==='static'?'selected':''}>Static IP(s)</option><option value="dhcp" ${mode==='dhcp'?'selected':''}>DHCP Client</option></select></div>`
+    + `<div class="modal-field full" id="m-if-addr-wrap" style="display:${mode==='dhcp'?'none':'flex'}"><label>Static Addresses (comma-sep)</label><input id="m-if-addr" value="${esc(staticAddrs.join(', '))}" placeholder="10.10.10.1/24" /></div>`
     + liveNote
     + fld('Description', 'm-if-desc', r?.desc || '', 'LAN / WAN Uplink', 'full')
     + fld('MTU', 'm-if-mtu', r?.mtu || '', '1500')
     + `<div class="modal-field" style="justify-content:flex-end"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-if-dis" ${r?.disable?'checked':''}/> Disable Interface</label></div>`;
   openFormModal(name ? `Edit Interface ${name}` : 'Add Interface / VLAN', body, async () => {
-    const n = val('m-if-name'), v = val('m-if-vif'), a = val('m-if-addr'), d = val('m-if-desc'), m = val('m-if-mtu');
-    const isDhcp = document.getElementById('m-if-dhcp')?.checked;
+    const n = val('m-if-name'), v = val('m-if-vif'), modeVal = val('m-if-mode'), a = val('m-if-addr'), d = val('m-if-desc'), m = val('m-if-mtu');
     const dis = document.getElementById('m-if-dis')?.checked;
     if (!n) throw new Error('Interface name required');
     const base = v ? ['interfaces', 'ethernet', n, 'vif', v] : ['interfaces', 'ethernet', n];
-    if (isDhcp) await stageSetPath([...base, 'address', 'dhcp'], true);
-    else await stageDelPath([...base, 'address', 'dhcp'], true).catch(() => {});
-    if (a) for (const addr of a.split(',').map(x => x.trim()).filter(Boolean)) await stageSetPath([...base, 'address', addr], true);
+    if (modeVal === 'dhcp') {
+      for (const old of staticAddrs) await stageDelPath([...base, 'address', old], true).catch(() => {});
+      await stageSetPath([...base, 'address', 'dhcp'], true);
+    } else {
+      await stageDelPath([...base, 'address', 'dhcp'], true).catch(() => {});
+      const nextAddrs = a.split(',').map(x => x.trim()).filter(Boolean);
+      for (const old of staticAddrs) if (!nextAddrs.includes(old)) await stageDelPath([...base, 'address', old], true).catch(() => {});
+      for (const addr of nextAddrs) await stageSetPath([...base, 'address', addr], true);
+    }
     if (d) await stageSetPath([...base, 'description', d], true);
     if (m) await stageSetPath([...base, 'mtu', m], true);
     if (dis) await stageSetPath([...base, 'disable', 'true'], true);
