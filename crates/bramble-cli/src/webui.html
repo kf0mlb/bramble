@@ -475,11 +475,11 @@ async function renderTab() {
   const cfg = cand ? cand.config : null;
   const ifSet = new Set(window._liveIfNames || []);
   const eth0 = (cfg && cfg.interfaces && cfg.interfaces.ethernet) || {};
-  for (const [n, ec] of Object.entries(eth0)) { ifSet.add(n); for (const v of Object.keys(ec.vif||{})) ifSet.add(`${n}.${v}`); }
+  for (const [n, ec] of Object.entries(eth0)) { if (n.startsWith('ifb') || n.startsWith('bond')) continue; ifSet.add(n); for (const v of Object.keys(ec.vif||{})) ifSet.add(`${n}.${v}`); }
   for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.bridge) || {})) ifSet.add(n);
   for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.bonding) || {})) ifSet.add(n);
   for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.wireguard) || {})) ifSet.add(n);
-  window._allIfs = Array.from(ifSet).sort();
+  window._allIfs = Array.from(ifSet).filter(n => !n.startsWith('ifb')).sort();
   window._allZones = Object.keys((cfg && cfg.firewall && cfg.firewall.zones) || {}).sort();
   window._allPools = Object.keys((cfg && cfg.service && cfg.service.dhcp_server && cfg.service.dhcp_server.network) || {}).sort();
   try {
@@ -519,6 +519,7 @@ async function renderTab() {
         rows.push({ name: i.name, up: i.up, mac: i.mac, liveAddrs: i.addresses || [], cfgAddrs, isDhcp: cfgAddrs.includes('dhcp'), desc: c.description || '', mtu: c.mtu || '', hw_id: c.hw_id || '', disable: !!c.disable });
       }
       for (const [n, c] of Object.entries(ethCfg)) {
+        if (n.startsWith('ifb') || n.startsWith('bond')) continue;
         const cfgAddrs = c.address || [];
         if (!seen.has(n)) rows.push({ name: n, up: false, mac: c.mac || '-', liveAddrs: [], cfgAddrs, isDhcp: cfgAddrs.includes('dhcp'), desc: c.description || '', mtu: c.mtu || '', hw_id: c.hw_id || '', disable: !!c.disable });
         for (const [v, vc] of Object.entries(c.vif || {})) {
