@@ -1047,19 +1047,56 @@ pub async fn run_ssh_server(
     services: Option<Arc<ServiceManager>>,
 ) -> Result<(), String> {
     let key = load_or_generate_host_key(&host_key_dir)?;
-    let mut cfg = russh::server::Config::default();
-    cfg.keys.push(key);
-    cfg.inactivity_timeout = Some(std::time::Duration::from_secs(3600));
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+        .await
+        .map_err(|e| format!("ssh bind error: {e}"))?;
 
     let mut server = BrambleSshServer {
-        store,
+        store: Arc::clone(&store),
         config_path,
         services,
     };
-    server
-        .run_on_address(Arc::new(cfg), ("0.0.0.0", port))
-        .await
-        .map_err(|e| format!("ssh server error: {e}"))
+    let mut cached_banner: (Option<String>, Option<&'static str>) = (None, None);
+
+    loop {
+        let (stream, peer) = listener
+            .accept()
+            .await
+            .map_err(|e| format!("ssh accept error: {e}"))?;
+        let pre_login = {
+            let guard = store.lock().expect("config store lock");
+            guard
+                .running()
+                .system
+                .login
+                .banner
+                .pre_login
+                .clone()
+                .map(|mut b| {
+                    if !b.ends_with('\n') {
+                        b.push('\n');
+                    }
+                    b
+                })
+        };
+        if cached_banner.0 != pre_login {
+            cached_banner = (
+                pre_login.clone(),
+                pre_login.map(|s| Box::leak(s.into_boxed_str()) as &'static str),
+            );
+        }
+        let mut cfg = russh::server::Config::default();
+        cfg.keys.push(key.clone());
+        cfg.inactivity_timeout = Some(std::time::Duration::from_secs(3600));
+        cfg.auth_banner = cached_banner.1;
+
+        let handler = server.new_client(Some(peer));
+        tokio::spawn(async move {
+            if let Ok(session) = russh::server::run_stream(Arc::new(cfg), stream, handler).await {
+                let _ = session.await;
+            }
+        });
+    }
 }
 
 fn matches_authorized_key(ssh_keys: &[String], presented: &PublicKey) -> bool {

@@ -66,7 +66,7 @@
   button.primary { background: var(--accent-2); border-color: var(--accent); color: #fff; font-weight: 600; }
   button.danger { border-color: rgba(239,68,68,0.6); color: #fca5a5; }
   button.sm { padding: 2px 7px; font-size: 11px; }
-  input, select {
+  input, select, textarea {
     background: #0b0f14;
     color: var(--text);
     border: 1px solid var(--border);
@@ -74,6 +74,7 @@
     padding: 5px 8px;
     font-size: 12px;
   }
+  textarea { font-family: var(--font-mono); resize: vertical; }
   .main { display: flex; flex: 1; min-height: 0; }
   nav {
     width: 195px;
@@ -1749,14 +1750,18 @@ function openSysModal() {
 
 function openBannerModal() {
   const b = (window._sysCfg?.login || {}).banner || {};
-  const body = fld('Pre-Login Banner', 'm-bn-pre', b.pre_login || '', 'Authorized access only', 'full')
-    + fld('MOTD', 'm-bn-motd', b.motd || '', 'Welcome to Bramble', 'full')
-    + fld('Post-Login Banner', 'm-bn-post', b.post_login || '', '', 'full');
+  const txt = (label, id, v, ph) => `<div class="modal-field full"><label>${label}</label><textarea id="${id}" rows="3" placeholder="${esc(ph)}">${esc(v)}</textarea></div>`;
+  const body = txt('Pre-Login Banner', 'm-bn-pre', b.pre_login || '', 'Authorized access only')
+    + txt('MOTD', 'm-bn-motd', b.motd || '', 'Welcome to Bramble')
+    + txt('Post-Login Banner', 'm-bn-post', b.post_login || '', '');
   openFormModal('Login Banners', body, async () => {
     const pre = val('m-bn-pre'), motd = val('m-bn-motd'), post = val('m-bn-post');
     if (pre) await stageSetPath(['system', 'login', 'banner', 'pre-login', pre], true);
+    else await stageDelPath(['system', 'login', 'banner', 'pre-login'], true).catch(() => {});
     if (motd) await stageSetPath(['system', 'login', 'banner', 'motd', motd], true);
+    else await stageDelPath(['system', 'login', 'banner', 'motd'], true).catch(() => {});
     if (post) await stageSetPath(['system', 'login', 'banner', 'post-login', post], true);
+    else await stageDelPath(['system', 'login', 'banner', 'post-login'], true).catch(() => {});
     toast('Staged banners');
     await renderTab();
   });
