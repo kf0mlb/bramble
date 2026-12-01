@@ -49,4 +49,9 @@ jobs:
           file target/${{ matrix.target }}/release/brambled
       - name: Check Rust compilation (${{ matrix.target }})
         if: matrix.target != 'x86_64-unknown-linux-musl'
+        env:
+          LIBMNL_NO_PKG_CONFIG: "1"
+          LIBMNL_LIB_DIR: /usr/lib
+          LIBNFTNL_NO_PKG_CONFIG: "1"
+          LIBNFTNL_LIB_DIR: /usr/lib
         run: cargo check --target ${{ matrix.target }} -p bramble-config -p bramble-services -p bramble-cli
