@@ -1,0 +1,59 @@
+name: Bramble Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl and image build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            musl-tools pkg-config curl bzip2 xz-utils zstd make \
+            linux-image-generic busybox-static grub-efi-amd64-bin \
+            dosfstools e2fsprogs mtools parted cpio gzip kmod util-linux
+
+      - name: Build static musl brambled and OS images
+        run: |
+          chmod +x scripts/build_musl.sh image/build_image.sh
+          KVER="$(ls /lib/modules | sort -V | tail -n1)"
+          KERNEL="$(ls /boot/vmlinuz-* | sort -V | tail -n1)"
+          echo "Using KVER=$KVER KERNEL=$KERNEL"
+          BRAMBLE_TARGET=x86_64-unknown-linux-musl KVER="$KVER" KERNEL="$KERNEL" bash image/build_image.sh
+          ls -lh target/image/bramble-x86_64.img target/image/bramble-update-x86_64.tar.gz
+
+      - name: Publish assets to Gitea Release
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          API_URL: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          RELEASE_ID="$(curl -sf -H "Authorization: token $GITEA_TOKEN" \
+            "$API_URL/repos/$REPO/releases/tags/$TAG_NAME" | sed -n 's/.*"id":\([0-9]*\).*/\1/p' | head -n1 || true)"
+          if [ -z "$RELEASE_ID" ]; then
+            RELEASE_ID="$(curl -sf -X POST \
+              -H "Authorization: token $GITEA_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "{\"tag_name\":\"$TAG_NAME\",\"name\":\"Bramble $TAG_NAME\"}" \
+              "$API_URL/repos/$REPO/releases" | sed -n 's/.*"id":\([0-9]*\).*/\1/p' | head -n1)"
+          fi
+          for asset in target/image/bramble-x86_64.img target/image/bramble-update-x86_64.tar.gz; do
+            name="$(basename "$asset")"
+            echo "Uploading $name to release $RELEASE_ID..."
+            curl -sf -X POST \
+              -H "Authorization: token $GITEA_TOKEN" \
+              -F "attachment=@$asset" \
+              "$API_URL/repos/$REPO/releases/$RELEASE_ID/assets?name=$name" >/dev/null
+          done
