@@ -50,4 +50,4 @@ bramble# commit
 bramble# save
 ```
 
-See [docs/ROADMAP.md](docs/ROADMAP.md) for current progress and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design decisions.
+See the [CLI Wiki](docs/wiki/README.md) for feature guides, parameter references, examples, and sample full configurations, as well as [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

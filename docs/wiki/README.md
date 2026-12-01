@@ -1,0 +1,61 @@
+<p align="center">
+  <img src="../assets/mascot-default.png" alt="Otis Bramble" width="140" />
+</p>
+
+# Bramble CLI Wiki
+
+Welcome to the **Bramble CLI Documentation**. Bramble is a vertically integrated routing and firewall OS built in Rust that pairs the Linux kernel data plane (`rtnetlink`, `nf_tables`, `NETLINK_XFRM`, WireGuard, `tc`) with a single unified userspace control plane (`brambled`) and a transactional CLI inspired by VyOS and JunOS.
+
+This wiki goes beyond a bare command reference: each page explains **how each feature works**, **what every option and parameter controls**, **real CLI examples with expected outputs**, and **complete end-to-end configurations** you can adapt to your network.
+
+---
+
+## Table of Contents
+
+1. **[CLI Basics & Operations](01-cli-basics-and-operations.md)**
+   - Operational (`bramble>`) vs. Configuration (`bramble#`) modes
+   - Transactional workflow: `configure`, `set`, `delete`, `edit`, `compare`, `commit`, `commit-confirm`, `confirm`, `discard`, `rollback`, `save`, `load`
+   - Inline `?` help, tab completion, keyboard shortcuts, pipe filters (`| include`, `| exclude`, `| count`), and the `-- More --` pager
+   - Diagnostics & maintenance: `ping`, `traceroute`, `speedtest`, `monitor system`, `monitor traffic`, `show`, `clear`, `backup`/`restore`, `update system image`
+2. **[System & Interfaces](02-system-and-interfaces.md)**
+   - `system`: Hostname, domain, IANA timezone, local users, Argon2id passwords, SSH public keys, login banners, NTP, SSH port, RFC 5424 syslog
+   - `interfaces`: Ethernet & `hw-id` MAC pinning, 802.1Q VLANs (`vif`), PPPoE client, LACP bonding (`802.3ad` & other modes), Layer-2 bridging (STP), and WireGuard interfaces
+3. **[Firewall & NAT](03-firewall-and-nat.md)**
+   - Zone-based firewall model (`local` built-in zone, implicit `established,related` + `invalid` drop, `nf_tables` verdict maps)
+   - Address groups, port groups, per-rule logging, hit counters, and rate limiting
+   - Security presets: SYN-flood protection, WAN bogon/martian protection, `nf_tables` flowtable offload
+   - External Dynamic Lists (EDLs) & GeoIP/ASN prefix sets
+   - Source NAT (masquerade / SNAT), Destination NAT (port forwarding), and Hairpin NAT
+4. **[Routing & High Availability](04-routing-and-ha.md)**
+   - Static routes and administrative distance
+   - Policy-Based Routing (PBR) and custom routing tables
+   - Dual-WAN failover with ICMP/TCP health probes and conntrack flushing
+   - ECMP weighted multipath load balancing
+   - Dynamic routing: BGP-4, OSPFv2, and RIPv2
+   - IPv6 Router Advertisements (RA) and DHCPv6 Prefix Delegation (DHCPv6-PD)
+   - VRRP active/passive High Availability
+5. **[Services & VPN](05-services-and-vpn.md)**
+   - Built-in DHCPv4 server (pools, static mappings, custom DHCP options, VRRP lease sync)
+   - Built-in DNS forwarder (ordered upstream failover, DHCP hostname registration, DNS blocklists / RPZ sinkhole)
+   - QoS traffic shaping (SQM/CAKE & per-host HTB/FQ-CoDel bandwidth accounting)
+   - Dynamic DNS (Cloudflare, DuckDNS, generic HTTPS), Netwatch, NetFlow/IPFIX
+   - mDNS & SSDP cross-VLAN reflectors
+   - SNMPv2c/v3, Prometheus `/metrics`, and REST/WebSocket API (1:1 Web UI)
+   - VPNs: WireGuard (`generate wireguard keypair`) and IPsec IKEv1/IKEv2 site-to-site tunnels
+6. **[Sample Full Configurations](06-sample-configurations.md)**
+   - **Setup 1:** Simple Home / Homelab Router (DHCP WAN + LAN + Ad-blocking DNS)
+   - **Setup 2:** VLAN-Segmented Prosumer Edge (PPPoE/VLAN WAN, LAN/Guest/IoT VLANs, SQM/CAKE, Hairpin NAT, WireGuard, mDNS, DDNS)
+   - **Setup 3:** Dual-WAN Failover + Policy-Based Routing (Multi-ISP SMB Edge with EDL/GeoIP, NetFlow, Prometheus)
+   - **Setup 4:** High-Availability Active/Passive Pair + Site-to-Site VPN (LACP `bond0`, VRRP, DHCP sync, IPsec IKEv2, OSPF)
+
+---
+
+## Two Modes at a Glance
+
+| Mode | Prompt | Purpose |
+| :--- | :--- | :--- |
+| **Operational** | `bramble>` | Inspect live kernel/service state (`show`), run diagnostics (`ping`, `traceroute`, `speedtest`, `monitor`), clear counters/leases (`clear`), manage backups/upgrades. |
+| **Configuration** | `bramble#` | Stage changes in a **candidate** configuration (`set`, `delete`, `edit`, `load`), inspect diffs (`compare`, `show`), validate and apply atomically (`commit`, `commit-confirm`), and persist to `/config/running.json` (`save`). |
+
+> [!TIP]
+> You can run any operational command without leaving configuration mode by prefixing it with `do`, for example: `bramble# do show interfaces` or `bramble# do ping 1.1.1.1`.

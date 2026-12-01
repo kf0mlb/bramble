@@ -1,0 +1,228 @@
+# 3. Firewall & NAT
+
+Bramble uses a **zone-based firewall** compiled directly to a single dual-stack `inet bramble` `nf_tables` table using verdict maps (`vmap`) for $O(1)$ zone lookup.
+
+---
+
+## 3.1 How the Zone-Based Firewall Works
+
+Instead of attaching ACLs to individual interfaces, you group interfaces into **security zones** (`wan`, `lan`, `iot`, `vpn`, etc.) and define **policies** for traffic crossing between zone pairs (`from <src_zone> to <dst_zone>`).
+
+### Key Architectural Behaviors
+1. **Built-in `local` zone:** `local` represents the router itself (traffic terminating at or originating from Bramble). You **cannot** define `firewall zone local`—it always exists.
+2. **Implicit Stateful Tracking:** Bramble automatically permits `established,related` return traffic and drops `invalid` packets before evaluating zone-pair rules. You never need boilerplate state rules.
+3. **Default Inter-Zone Actions:**
+   - `zoneA -> zoneB`: **drop** (unless a policy sets `default-action accept` or a rule matches)
+   - `* -> local`: **drop** (protects the router from WAN/untrusted zones by default)
+   - `local -> *`: **accept** (allows the router itself to reach DNS, NTP, OS updates, etc.)
+4. **One Zone per Interface:** An interface can belong to at most **one** zone.
+
+---
+
+## 3.2 Zones, Groups & Policies
+
+### Defining Zones (`firewall zone <name>`)
+
+```text
+bramble# set firewall zone wan description "Untrusted Internet"
+bramble# set firewall zone wan interface eth0
+bramble# set firewall zone lan description "Trusted Internal Network"
+bramble# set firewall zone lan interface eth1
+```
+
+### Address Groups & Port Groups (`firewall group`)
+
+Groups let you reuse sets of IPs/CIDRs or ports across multiple firewall rules:
+
+```text
+bramble# set firewall group address-group web_servers address 10.10.1.20
+bramble# set firewall group address-group web_servers address 10.10.1.21
+bramble# set firewall group port-group web_ports port 80
+bramble# set firewall group port-group web_ports port 443
+```
+
+### Zone-Pair Policies (`firewall policy from <src> to <dst>`)
+
+Rules are evaluated in ascending numeric order (`rule 10`, `rule 20`, ...). The first matching rule wins; if none match, `default-action` applies.
+
+| Parameter | Values | Default | Explanation |
+| :--- | :--- | :--- | :--- |
+| `default-action <action>` | `accept`, `drop`, `reject` | `drop` | Action taken when no numbered rule matches. |
+| `rule <num> action <action>` | `accept`, `drop`, `reject` | `drop` | Verdict for packets matching this rule. |
+| `rule <num> description <text>` | String | Unset | Human-readable rule label shown in `show firewall statistics`. |
+| `rule <num> protocol <proto>` | `tcp`, `udp`, `icmp`, `all` | Any | Layer-4 protocol filter. |
+| `rule <num> log <enable\|disable>` | `enable`, `disable` | `disable` | Enables per-rule `nf_tables` kernel logging (viewable in `show log`). |
+| `rule <num> limit <n\|n/sec>` | Positive integer (e.g. `50/sec`) | Unset | Token-bucket rate limit in packets per second. |
+| `rule <num> source address <addr>` | IP, CIDR, or `@group` | Any | Match source IP/CIDR or address-group. |
+| `rule <num> source port <port>` | Port, range, or `@group` | Any | Match source port(s). |
+| `rule <num> source edl <name>` | EDL name | Unset | Match source IP against an External Dynamic List set. |
+| `rule <num> source geoip <name>` | GeoIP name | Unset | Match source IP against a GeoIP/ASN prefix set. |
+| `rule <num> destination ...` | Same as `source` | Any | Match destination `address`, `port`, `edl`, or `geoip`. |
+
+**Example (Allow LAN -> WAN, Allow SSH/Web UI from LAN -> Local):**
+
+```text
+bramble# set firewall policy from lan to wan default-action accept
+
+bramble# set firewall policy from lan to local default-action drop
+bramble# set firewall policy from lan to local rule 10 description "Allow ICMP ping"
+bramble# set firewall policy from lan to local rule 10 action accept
+bramble# set firewall policy from lan to local rule 10 protocol icmp
+bramble# set firewall policy from lan to local rule 20 description "Allow SSH"
+bramble# set firewall policy from lan to local rule 20 action accept
+bramble# set firewall policy from lan to local rule 20 protocol tcp
+bramble# set firewall policy from lan to local rule 20 destination port 22
+bramble# set firewall policy from lan to local rule 20 log enable
+bramble# set firewall policy from lan to local rule 20 limit 50/sec
+bramble# commit
+```
+
+**Expected outcome (`do show firewall` and `do show firewall statistics`):**
+
+```text
+bramble> show firewall
+From | To  | Default | Rules
+lan  | loc | drop    | 2
+lan  | wan | accept  | 0
+
+bramble> show firewall statistics
+From | To  | Rule | Action | Packets | Bytes | Log | Description
+lan  | loc | 10   | accept | 4       | 336   | off | Allow ICMP ping
+lan  | loc | 20   | accept | 128     | 11420 | on  | Allow SSH
+```
+
+---
+
+## 3.3 Security Presets & Flowtable Offload
+
+| Command | Values | Default | Explanation |
+| :--- | :--- | :--- | :--- |
+| `set firewall syn-flood-protection <enable\|disable>` | `enable`, `disable` | `disable` | Enforces SYN-rate limiting in `nf_tables` to mitigate TCP SYN floods. |
+| `set firewall wan-bogon-protection <enable\|disable>` | `enable`, `disable` | `disable` | Drops RFC 1918 / bogon / martian source packets arriving on `wan` interfaces. *(Keep disabled if your WAN sits behind another RFC 1918 lab router.)* |
+| `set firewall flowtable-offload <mode>` | `off`, `software`, `hardware` | `off` | Offloads established flows to the Linux `nf_tables` flowtable fast-path (`software` for any NIC, `hardware` when supported by NIC/switch drivers). |
+
+**Example:**
+
+```text
+bramble# set firewall syn-flood-protection enable
+bramble# set firewall wan-bogon-protection enable
+bramble# set firewall flowtable-offload software
+bramble# commit
+```
+
+---
+
+## 3.4 External Dynamic Lists (EDLs) & GeoIP / ASN Sets
+
+Bramble periodically fetches IP/CIDR threat feeds (EDLs) and country/ASN prefix lists (GeoIP) and compiles them into high-speed `nf_tables` sets.
+
+### External Dynamic Lists (`firewall edl <name>`)
+
+| Parameter | Values | Default | Explanation |
+| :--- | :--- | :--- | :--- |
+| `url <http(s)://...>` | HTTP/HTTPS URL | Required | Feed URL (supports plain IP/CIDR lists and Spamhaus DROP format). |
+| `refresh <hours>` | `>= 1` | `24` | Refresh interval in hours. |
+| `description <text>` | String | Unset | Optional note. |
+
+**Example (Drop Spamhaus DROP IPs hitting the router):**
+
+```text
+bramble# set firewall edl spamhaus url https://www.spamhaus.org/drop/drop.txt
+bramble# set firewall edl spamhaus refresh 24
+bramble# set firewall policy from wan to local rule 10 action drop
+bramble# set firewall policy from wan to local rule 10 source edl spamhaus
+bramble# set firewall policy from wan to local rule 10 description "Drop Spamhaus DROP"
+bramble# commit
+```
+
+**Expected outcome (`do show firewall edl`):**
+
+```text
+Name     | IPs | CIDRs | Last Refresh
+spamhaus | 0   | 1042  | 2026-11-30 22:35:00 UTC
+```
+
+### GeoIP / ASN Sets (`firewall geoip <name>`)
+
+| Parameter | Values | Default | Explanation |
+| :--- | :--- | :--- | :--- |
+| `country <CC>` | 2-letter ISO code (e.g. `US`, `KP`) | `[]` | Adds all prefixes for the country (automatically uppercased). |
+| `asn <ASn\|n>` | ASN (e.g. `AS13335` or `13335`) | `[]` | Adds all announced prefixes for the ASN (normalized to `AS<n>`). |
+| `refresh <hours>` | `>= 1` | `168` | Refresh interval in hours (default 7 days). |
+| `description <text>` | String | Unset | Optional note. |
+
+**Example:**
+
+```text
+bramble# set firewall geoip blocked_countries country KP
+bramble# set firewall policy from wan to local rule 20 action drop
+bramble# set firewall policy from wan to local rule 20 source geoip blocked_countries
+bramble# commit
+```
+
+**Expected outcome (`do show firewall geoip`):**
+
+```text
+Name              | Prefixes | Targets | Last Refresh
+blocked_countries | 4        | KP      | 2026-11-30 22:36:00 UTC
+```
+
+---
+
+## 3.5 Network Address Translation (`nat`)
+
+### Source NAT (`nat source rule <num>`)
+
+Translates private LAN source addresses to your WAN IP (masquerade or static SNAT).
+
+| Parameter | Values | Explanation |
+| :--- | :--- | :--- |
+| `description <text>` | String | Rule label. |
+| `outbound-interface <ifname>` | Interface name (e.g. `eth0`, `pppoe0`) | Egress WAN interface. |
+| `source address <cidr>` | CIDR (e.g. `10.10.1.0/24`) | Source subnet to translate. |
+| `translation address <ip\|masquerade>` | `masquerade` or static IP | `masquerade` uses the egress interface's dynamic IP. |
+
+**Example (Standard LAN Masquerade):**
+
+```text
+bramble# set nat source rule 100 description "Masquerade LAN to WAN"
+bramble# set nat source rule 100 outbound-interface eth0
+bramble# set nat source rule 100 source address 10.10.1.0/24
+bramble# set nat source rule 100 translation address masquerade
+bramble# commit
+```
+
+### Destination NAT / Port Forwarding & Hairpin NAT (`nat destination rule <num>`)
+
+Forwards incoming WAN ports to an internal host. Remember that **both** a DNAT rule and a `firewall policy from wan to lan` accept rule are required!
+
+| Parameter | Values | Default | Explanation |
+| :--- | :--- | :--- | :--- |
+| `description <text>` | String | Unset | Rule label. |
+| `inbound-interface <ifname>` | Interface name | Unset | Ingress WAN interface. |
+| `protocol <proto>` | `tcp`, `udp`, `tcp_udp` | Unset | Transport protocol(s) to forward. |
+| `destination address <ip>` | IP address | Unset | Optional destination WAN IP match. |
+| `destination port <port>` | Port or range | Unset | External port(s) on the router. |
+| `translation address <ip>` | IP address | Required | Internal server IP. |
+| `translation port <port>` | Port or range | Unset | Internal server port (defaults to `destination port` if omitted). |
+| `hairpin [true\|false]` | Boolean | `false` | Enables **Hairpin NAT** (NAT loopback) so LAN clients can reach the forwarded server using the router's public WAN IP. |
+| `disable [true\|false]` | Boolean | `false` | Temporarily disables the rule. |
+
+**Example (Forward HTTPS 443 to `10.10.1.50` with Hairpin NAT):**
+
+```text
+bramble# set nat destination rule 10 description "HTTPS to reverse proxy"
+bramble# set nat destination rule 10 inbound-interface eth0
+bramble# set nat destination rule 10 protocol tcp
+bramble# set nat destination rule 10 destination port 443
+bramble# set nat destination rule 10 translation address 10.10.1.50
+bramble# set nat destination rule 10 translation port 443
+bramble# set nat destination rule 10 hairpin true
+
+bramble# set firewall policy from wan to lan rule 10 description "Allow HTTPS DNAT"
+bramble# set firewall policy from wan to lan rule 10 action accept
+bramble# set firewall policy from wan to lan rule 10 protocol tcp
+bramble# set firewall policy from wan to lan rule 10 destination address 10.10.1.50
+bramble# set firewall policy from wan to lan rule 10 destination port 443
+bramble# commit
+```
