@@ -785,7 +785,11 @@ impl ShellState {
         let mut guard = self.store.lock().expect("config store lock");
         guard.load_json_str(&json).map_err(|e| e.to_string())?;
         let rev = guard.commit().map_err(|e| e.to_string())?;
-        let note = apply_dataplane(guard.running())?;
+        let note = if self.dry_run {
+            ""
+        } else {
+            apply_dataplane(guard.running())?
+        };
         if let Some(svc) = &self.services {
             svc.reconcile(guard.running()).map_err(|e| e.to_string())?;
             svc.logger()
