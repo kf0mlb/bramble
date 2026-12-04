@@ -669,6 +669,19 @@ fn handle_snmp_packet(
         let auth_flag = (msg_flags & 0x01) != 0;
         let priv_flag = (msg_flags & 0x02) != 0;
 
+        // The message flags are the client's claim about the security level it used, not this
+        // agent's policy about the level it requires. Acting on them alone means a user
+        // configured for authPriv is also reachable at noAuthNoPriv by anyone who knows the
+        // user name: clear both flags and the HMAC check and the decryption below are simply
+        // skipped. RFC 3414 §3.1 requires rejecting a message whose security level is lower
+        // than the one the user is configured for, so enforce the configured level here.
+        let auth_required = ucfg.auth_password.is_some();
+        let priv_required = ucfg.priv_password.is_some() && ucfg.priv_type != "none";
+        if (auth_required && !auth_flag) || (priv_required && !priv_flag) {
+            status.auth_failures.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+
         let auth_key = ucfg
             .auth_password
             .as_deref()
