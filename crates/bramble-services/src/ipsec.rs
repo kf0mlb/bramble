@@ -163,6 +163,13 @@ pub fn parse_payload_chain(mut first_type: u8, data: &[u8]) -> Vec<(u8, Vec<u8>)
     out
 }
 
+/// The only Diffie-Hellman group this implementation performs: 19, ECP-256.
+///
+/// The key exchange in [`Ikev2Keys`] is P-256 throughout. Every SA proposal and every resolved
+/// peer takes its group from here so the transform advertised on the wire and the key actually
+/// computed cannot disagree.
+pub const IMPLEMENTED_DH_GROUP: u16 = 19;
+
 /// Build an IKEv2 SA payload body for either IKE (proto=1) or ESP (proto=3).
 pub fn build_ikev2_sa_body(
     proto_id: u8,
@@ -314,11 +321,21 @@ struct ResolvedPeer {
     ike_version: IkeVersion,
     enc: EncAlg,
     hash: HashAlg,
+    /// Diffie-Hellman group proposed for the IKE SA.
+    ///
+    /// The key exchange itself only performs group 19 (ECP-256), and `Config::validate` refuses
+    /// any other value, so this is carried through rather than hardcoded only so that the
+    /// transform we put on the wire and the key exchange we actually run cannot drift apart
+    /// again — proposing 14 while computing P-256 is what the old hardcoded `Some(19)` hid.
+    dh_group: u16,
     esp_enc: EncAlg,
     esp_hash: HashAlg,
     esp_lifetime: u64,
     psk: Vec<u8>,
     local_id: String,
+    /// Configured `authentication remote-id`, if any. When set, the peer's ID payload must match
+    /// it exactly in addition to proving knowledge of the PSK.
+    remote_id: Option<String>,
     initiate: bool,
     tunnels: Vec<(u16, String, String)>,
 }
@@ -333,11 +350,99 @@ struct ActiveSa {
     spi_out: u32,
     local_prefix: String,
     remote_prefix: String,
+    /// Our own IKE_SA_INIT message, verbatim. RFC 7296 calls this RealMessage1 for the initiator
+    /// and RealMessage2 for the responder; it is the first half of what our AUTH payload signs.
     init_pkt: Vec<u8>,
+    /// The peer's IKE_SA_INIT message, verbatim — the first half of what *their* AUTH payload
+    /// signs, and so required to verify it.
+    peer_init_pkt: Vec<u8>,
     ni: Vec<u8>,
     nr: Vec<u8>,
     dh: Option<DhP256Keypair>,
     is_initiator: bool,
+}
+
+/// Verify the peer's IKE_AUTH payload and identity.
+///
+/// IKEv2 does not mix the pre-shared key into SKEYSEED -- that is derived from the nonces and the
+/// Diffie-Hellman secret alone (RFC 7296 2.14). Decrypting an SK payload therefore proves only
+/// that the sender completed the DH exchange, which anyone who can reach the port can do. The PSK
+/// is proven *solely* by the AUTH payload, so skipping this check means accepting a tunnel from
+/// an unauthenticated peer.
+///
+/// Returns `Ok(())` when the peer proved knowledge of the PSK and, if `remote_id` is configured,
+/// presented that exact identity.
+fn verify_peer_auth(
+    peer: &ResolvedPeer,
+    sa: &ActiveSa,
+    inner_pls: &[(u8, Vec<u8>)],
+) -> Result<(), String> {
+    let expected_id_payload = if sa.is_initiator { PL_IDR } else { PL_IDI };
+    let peer_id_body = inner_pls
+        .iter()
+        .find(|(t, _)| *t == expected_id_payload)
+        .map(|(_, b)| b.clone())
+        .ok_or_else(|| "peer sent no identity payload".to_string())?;
+
+    let auth_body = inner_pls
+        .iter()
+        .find(|(t, _)| *t == PL_AUTH)
+        .map(|(_, b)| b.clone())
+        .ok_or_else(|| "peer sent no AUTH payload".to_string())?;
+    if auth_body.len() < 5 {
+        return Err("peer AUTH payload is truncated".to_string());
+    }
+    if auth_body[0] != 2 {
+        return Err(format!(
+            "peer used AUTH method {}; only pre-shared key (2) is supported",
+            auth_body[0]
+        ));
+    }
+    let peer_sig = &auth_body[4..];
+
+    // RFC 7296 2.15. The initiator signs RealMessage1 | Nr | prf(SK_pi, IDi'); the responder
+    // signs RealMessage2 | Ni | prf(SK_pr, IDr'). We are verifying the opposite role to our own,
+    // so we take the peer's SA_INIT message, our own nonce, and the peer's SK_p.
+    let (peer_nonce, sk_p) = if sa.is_initiator {
+        (&sa.ni, &sa.keys.sk_pr)
+    } else {
+        (&sa.nr, &sa.keys.sk_pi)
+    };
+    let expected = compute_ikev2_psk_auth(
+        peer.hash,
+        &peer.psk,
+        &sa.peer_init_pkt,
+        peer_nonce,
+        &peer_id_body,
+        sk_p,
+    );
+
+    if !constant_time_eq(&expected, peer_sig) {
+        return Err("peer AUTH payload does not match the configured pre-shared secret".to_string());
+    }
+
+    if let Some(expected_id) = &peer.remote_id {
+        let want = build_id_body(expected_id);
+        if !constant_time_eq(&want, &peer_id_body) {
+            return Err(format!(
+                "peer identity does not match the configured remote-id `{expected_id}`"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Compare two byte slices without an early return on the first difference.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
@@ -366,6 +471,11 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
         let hash = ike_prop
             .map(|p| HashAlg::from_name(&p.hash))
             .unwrap_or(HashAlg::Sha256);
+        // The key exchange computes ECP-256 and nothing else, so the configured group is clamped
+        // rather than proposed verbatim: advertising 14 while the wire carries a P-256 key is
+        // exactly the mismatch the old hardcoded `Some(19)` hid. `Config::validate` refuses any
+        // group but 19, so a value needing the clamp can only come from a hand-edited file.
+        let dh_group = IMPLEMENTED_DH_GROUP;
 
         let esp_grp = pcfg
             .default_esp_group
@@ -392,6 +502,7 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
             .id
             .clone()
             .unwrap_or_else(|| local_ip.to_string());
+        let remote_id = pcfg.authentication.remote_id.clone();
         let mut tunnels = Vec::new();
         for (&tid, tun) in &pcfg.tunnel {
             if tun.disable {
@@ -408,11 +519,13 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
             ike_version,
             enc,
             hash,
+            dh_group,
             esp_enc,
             esp_hash,
             esp_lifetime,
             psk,
             local_id,
+            remote_id,
             initiate: pcfg.connection_type == IpsecConnectionType::Initiate,
             tunnels,
         });
@@ -594,7 +707,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                 if random_bytes(&mut spi_i).is_err() || random_bytes(&mut ni).is_err() {
                     continue;
                 }
-                let sa_body = build_ikev2_sa_body(1, &[], p.enc, p.hash, Some(19));
+                let sa_body = build_ikev2_sa_body(1, &[], p.enc, p.hash, Some(p.dh_group));
                 let mut ke_body = Vec::with_capacity(4 + dh.pub_bytes.len());
                 ke_body.extend_from_slice(&19u16.to_be_bytes());
                 ke_body.extend_from_slice(&0u16.to_be_bytes());
@@ -643,6 +756,8 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         local_prefix: lp,
                         remote_prefix: rp,
                         init_pkt: pkt,
+                        // Filled in when the peer's IKE_SA_INIT response arrives.
+                        peer_init_pkt: Vec::new(),
                         ni,
                         nr: Vec::new(),
                         dh: Some(dh),
@@ -711,7 +826,8 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         hdr.spi_i,
                         spi_r,
                     );
-                    let sa_body = build_ikev2_sa_body(1, &[], peer.enc, peer.hash, Some(19));
+                    let sa_body =
+                        build_ikev2_sa_body(1, &[], peer.enc, peer.hash, Some(peer.dh_group));
                     let mut ke_body = Vec::with_capacity(4 + pub_bytes.len());
                     ke_body.extend_from_slice(&19u16.to_be_bytes());
                     ke_body.extend_from_slice(&0u16.to_be_bytes());
@@ -755,6 +871,8 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             local_prefix: lp,
                             remote_prefix: rp,
                             init_pkt: resp,
+                            // RealMessage1: the initiator's request, which their AUTH signs.
+                            peer_init_pkt: raw.to_vec(),
                             ni,
                             nr,
                             dh: None,
@@ -784,6 +902,8 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                     };
                     sa.spi_r = hdr.spi_r;
                     sa.nr = nr.clone();
+                    // RealMessage2: the responder's SA_INIT, which their AUTH signs.
+                    sa.peer_init_pkt = raw.to_vec();
                     sa.keys = derive_ikev2_keys(
                         peer.hash,
                         peer.enc,
@@ -872,7 +992,9 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         sa.msg_id_out += 1;
                     }
                 } else if hdr.exchange_type == EXCH_IKE_AUTH {
-                    let Some(sa) = active.get_mut(&peer.name) else {
+                    // Read-only until the peer is authenticated, so the failure path is free to
+                    // drop the half-open SA from `active`.
+                    let Some(sa) = active.get(&peer.name) else {
                         continue;
                     };
                     if body.len() < 4 {
@@ -893,6 +1015,25 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         continue;
                     };
                     let inner_pls = parse_payload_chain(inner_first, &pt);
+
+                    // Authenticate the peer before anything derived from this exchange reaches
+                    // the kernel. Decryption succeeding proves only that they completed the DH
+                    // exchange; the AUTH payload is the only thing that proves the PSK.
+                    let auth_result = verify_peer_auth(peer, sa, &inner_pls);
+                    if let Err(why) = auth_result {
+                        logger.log(
+                            SyslogLevel::Warning,
+                            "ipsec",
+                            format!("rejected IKE_AUTH from {} ({}): {why}", peer.name, src),
+                        );
+                        active.remove(&peer.name);
+                        continue;
+                    }
+
+                    let Some(sa) = active.get_mut(&peer.name) else {
+                        continue;
+                    };
+
                     // Extract peer ESP SPI from SA payload
                     let peer_spi = inner_pls
                         .iter()
@@ -1121,5 +1262,156 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0], (PL_IDI, id));
         assert_eq!(parsed[1], (PL_AUTH, auth));
+    }
+
+    /// A peer entry with every field a responder needs and nothing else configured.
+    fn test_peer(psk: &[u8], remote_id: Option<&str>) -> ResolvedPeer {
+        ResolvedPeer {
+            name: "203.0.113.7".into(),
+            remote_ip: IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)),
+            local_ip: IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
+            ike_version: IkeVersion::Ikev2,
+            enc: EncAlg::Aes256Cbc,
+            hash: HashAlg::Sha256,
+            dh_group: IMPLEMENTED_DH_GROUP,
+            esp_enc: EncAlg::Aes256Cbc,
+            esp_hash: HashAlg::Sha256,
+            esp_lifetime: 3600,
+            psk: psk.to_vec(),
+            local_id: "198.51.100.1".into(),
+            remote_id: remote_id.map(str::to_owned),
+            initiate: false,
+            tunnels: Vec::new(),
+        }
+    }
+
+    /// A half-open responder SA, as it stands when the peer's IKE_AUTH arrives.
+    fn responder_sa() -> ActiveSa {
+        let dh_i = DhP256Keypair::generate().unwrap();
+        let dh_r = DhP256Keypair::generate().unwrap();
+        let shared = dh_r.agree(&dh_i.pub_bytes).unwrap();
+        let ni = b"nonce-i-12345678".to_vec();
+        let nr = b"nonce-r-87654321".to_vec();
+        let spi_i = [1u8; 8];
+        let spi_r = [2u8; 8];
+        let keys = derive_ikev2_keys(
+            HashAlg::Sha256,
+            EncAlg::Aes256Cbc,
+            &ni,
+            &nr,
+            &shared,
+            spi_i,
+            spi_r,
+        );
+        ActiveSa {
+            spi_i,
+            spi_r,
+            keys,
+            msg_id_out: 0,
+            established_at: Instant::now(),
+            spi_in: 0x1000,
+            spi_out: 0x2000,
+            local_prefix: "10.0.0.0/24".into(),
+            remote_prefix: "10.0.1.0/24".into(),
+            init_pkt: b"our-sa-init".to_vec(),
+            peer_init_pkt: b"their-sa-init".to_vec(),
+            ni,
+            nr,
+            dh: Some(dh_r),
+            is_initiator: false,
+        }
+    }
+
+    /// Build the payload list an initiator sends in IKE_AUTH, signing with `psk`.
+    fn initiator_auth_payloads(sa: &ActiveSa, psk: &[u8], id: &str) -> Vec<(u8, Vec<u8>)> {
+        let id_body = build_id_body(id);
+        let sig = compute_ikev2_psk_auth(
+            HashAlg::Sha256,
+            psk,
+            &sa.peer_init_pkt,
+            &sa.nr,
+            &id_body,
+            &sa.keys.sk_pi,
+        );
+        let mut auth_body = Vec::with_capacity(4 + sig.len());
+        auth_body.push(2); // Shared Key Message Integrity Code
+        auth_body.extend_from_slice(&[0u8; 3]);
+        auth_body.extend_from_slice(&sig);
+        vec![(PL_IDI, id_body), (PL_AUTH, auth_body)]
+    }
+
+    #[test]
+    fn peer_auth_accepts_a_correctly_signed_psk() {
+        let sa = responder_sa();
+        let peer = test_peer(b"correct horse battery staple", None);
+        let pls = initiator_auth_payloads(&sa, &peer.psk, "203.0.113.7");
+        assert_eq!(verify_peer_auth(&peer, &sa, &pls), Ok(()));
+    }
+
+    #[test]
+    fn peer_auth_rejects_a_peer_that_does_not_know_the_psk() {
+        // The whole point of the check: decrypting the SK payload only proves the sender
+        // completed the Diffie-Hellman exchange, which anyone reachable on 500/udp can do.
+        let sa = responder_sa();
+        let peer = test_peer(b"correct horse battery staple", None);
+        let pls = initiator_auth_payloads(&sa, b"wrong-secret", "203.0.113.7");
+        assert!(verify_peer_auth(&peer, &sa, &pls).is_err());
+    }
+
+    #[test]
+    fn peer_auth_rejects_an_identity_that_is_not_the_configured_remote_id() {
+        let sa = responder_sa();
+        let peer = test_peer(b"correct horse battery staple", Some("203.0.113.7"));
+        let pls = initiator_auth_payloads(&sa, &peer.psk, "203.0.113.250");
+        let err = verify_peer_auth(&peer, &sa, &pls).unwrap_err();
+        assert!(err.contains("remote-id"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn peer_auth_accepts_the_configured_remote_id() {
+        let sa = responder_sa();
+        let peer = test_peer(b"correct horse battery staple", Some("203.0.113.7"));
+        let pls = initiator_auth_payloads(&sa, &peer.psk, "203.0.113.7");
+        assert_eq!(verify_peer_auth(&peer, &sa, &pls), Ok(()));
+    }
+
+    #[test]
+    fn peer_auth_rejects_a_message_with_no_auth_payload() {
+        let sa = responder_sa();
+        let peer = test_peer(b"correct horse battery staple", None);
+        let pls = vec![(PL_IDI, build_id_body("203.0.113.7"))];
+        assert!(verify_peer_auth(&peer, &sa, &pls).is_err());
+    }
+
+    #[test]
+    fn constant_time_eq_agrees_with_slice_equality() {
+        assert!(constant_time_eq(b"abcd", b"abcd"));
+        assert!(!constant_time_eq(b"abcd", b"abce"));
+        assert!(!constant_time_eq(b"abcd", b"abc"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn ike_sa_proposal_carries_the_group_the_key_exchange_performs() {
+        // The SA body used to hardcode group 19 while the configured `dh-group` went unread.
+        // Both now come from the same constant, so a future group has one place to change.
+        let body = build_ikev2_sa_body(
+            1,
+            &[],
+            EncAlg::Aes256Cbc,
+            HashAlg::Sha256,
+            Some(IMPLEMENTED_DH_GROUP),
+        );
+        // Transform type 4 (D-H), one reserved byte, then the group id as a big-endian u16.
+        let needle = [
+            4u8,
+            0,
+            (IMPLEMENTED_DH_GROUP >> 8) as u8,
+            IMPLEMENTED_DH_GROUP as u8,
+        ];
+        assert!(
+            body.windows(needle.len()).any(|w| w == needle),
+            "SA body does not propose group {IMPLEMENTED_DH_GROUP}"
+        );
     }
 }
