@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bramble_config::{ConfigStore, complete_path_options, verify_password};
+use bramble_config::{ConfigStore, UserLevel, complete_path_options, verify_password};
 use bramble_services::ServiceManager;
 use rand_core::OsRng;
 use russh::keys::ssh_key::LineEnding;
@@ -56,6 +56,7 @@ impl Server for BrambleSshServer {
             esc_state: HashMap::new(),
             cursor_pos: HashMap::new(),
             monitor_tasks: HashMap::new(),
+            auth_user: None,
         }
     }
 }
@@ -106,6 +107,9 @@ struct BrambleSshHandler {
     esc_state: HashMap<ChannelId, EscState>,
     cursor_pos: HashMap<ChannelId, usize>,
     monitor_tasks: HashMap<ChannelId, tokio::task::JoinHandle<()>>,
+    /// Account name russh accepted, recorded so every shell opened on this connection can be
+    /// given that account's privilege level.
+    auth_user: Option<String>,
 }
 
 fn send_crlf(session: &mut Session, channel: ChannelId, text: &str) {
@@ -324,6 +328,7 @@ impl Handler for BrambleSshHandler {
                 .is_some_and(|hash| verify_password(hash, password))
         };
         if ok {
+            self.auth_user = Some(user.to_owned());
             if let Some(svc) = &self.services {
                 svc.logger()
                     .info("ssh", format!("accepted password for user `{user}`"));
@@ -356,6 +361,7 @@ impl Handler for BrambleSshHandler {
                 .is_some_and(|u| matches_authorized_key(&u.ssh_keys, public_key))
         };
         if ok {
+            self.auth_user = Some(user.to_owned());
             if let Some(svc) = &self.services {
                 svc.logger()
                     .info("ssh", format!("accepted publickey for user `{user}`"));
@@ -383,14 +389,18 @@ impl Handler for BrambleSshHandler {
         self.histories.insert(id, Vec::new());
         self.history_idx.insert(id, None);
         self.esc_state.insert(id, EscState::Normal);
-        self.shells.insert(
-            id,
-            Arc::new(Mutex::new(ShellState::shared(
-                Arc::clone(&self.store),
-                self.config_path.clone(),
-                self.services.clone(),
-            ))),
+        let mut shell = ShellState::shared(
+            Arc::clone(&self.store),
+            self.config_path.clone(),
+            self.services.clone(),
         );
+        // An SSH session always went through authentication, so an account that is somehow not in
+        // the configuration gets the lowest level rather than the default.
+        shell.set_level(match &self.auth_user {
+            Some(user) => ShellState::level_for_user(&self.store, user),
+            None => UserLevel::ReadOnly,
+        });
+        self.shells.insert(id, Arc::new(Mutex::new(shell)));
         Ok(true)
     }
 

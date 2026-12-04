@@ -267,8 +267,9 @@
   <div class="spacer"></div>
   <span class="toast" id="toast"></span>
   <button onclick="openTab('config')">Diff</button>
-  <button class="primary" onclick="commitConfig()">Commit</button>
-  <button class="danger" onclick="discardConfig()">Discard</button>
+  <button class="primary" id="hdr-commit" onclick="commitConfig()">Commit</button>
+  <button class="danger" id="hdr-discard" onclick="discardConfig()">Discard</button>
+  <span id="hdr-level" title="Privilege level of this session" style="font-family:var(--font-mono);font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px"></span>
   <button onclick="logout()">Logout</button>
 </header>
 
@@ -335,6 +336,9 @@
 
 <script>
 let token = sessionStorage.getItem('bramble_token') || '';
+// Advisory only: the server re-checks the level on every request. This just hides controls the
+// account cannot use, so a read-only session is not presented with buttons that will 403.
+let myLevel = sessionStorage.getItem('bramble_level') || 'admin';
 let activeTab = 'dashboard';
 let ws = null;
 let liveSnap = {};
@@ -426,8 +430,11 @@ async function doLogin() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Login failed');
     token = data.token;
+    myLevel = data.level || 'admin';
     sessionStorage.setItem('bramble_token', token);
+    sessionStorage.setItem('bramble_level', myLevel);
     document.getElementById('login-overlay').classList.add('hidden');
+    applyLevelChrome();
     connectWs();
     renderTab();
   } catch (e) {
@@ -437,9 +444,23 @@ async function doLogin() {
 
 function logout() {
   token = '';
+  myLevel = 'admin';
   sessionStorage.removeItem('bramble_token');
+  sessionStorage.removeItem('bramble_level');
   if (ws) ws.close();
   document.getElementById('login-overlay').classList.remove('hidden');
+}
+
+/// Hide the header's config-mutating controls for an account that cannot use them, and show the
+/// level so an operator is never left wondering why a button is missing.
+function applyLevelChrome() {
+  const canWrite = myLevel === 'admin';
+  for (const id of ['hdr-commit', 'hdr-discard']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = canWrite ? '' : 'none';
+  }
+  const badge = document.getElementById('hdr-level');
+  if (badge) badge.textContent = myLevel;
 }
 
 function connectWs() {
@@ -943,8 +964,8 @@ async function renderTab() {
         </div>
         <div class="card">
           ${cardHdr('Login Users &amp; SSH Keys', `<button class="icon-btn primary" title="Add / Edit User" onclick="openUserModal()">+</button>`)}
-          <table><thead><tr><th>Username</th><th>Password</th><th>SSH Keys</th><th class="act-col"></th></tr></thead>
-          <tbody>${users.map(([u, d]) => `<tr><td>${esc(u)}</td><td>${d.encrypted_password?'(set)':'(none)'}</td><td>${(d.ssh_keys||[]).length}</td>${rowActs(`openUserModal('${esc(u)}')`, `confirmDelPath('Delete user ${esc(u)}?', ['system','login','user','${esc(u)}'])`)}</tr>`).join('') || '<tr><td colspan="4">No users configured</td></tr>'}</tbody></table>
+          <table><thead><tr><th>Username</th><th>Level</th><th>Password</th><th>SSH Keys</th><th class="act-col"></th></tr></thead>
+          <tbody>${users.map(([u, d]) => `<tr><td>${esc(u)}</td><td>${esc(d.level||'admin')}</td><td>${d.encrypted_password?'(set)':'(none)'}</td><td>${(d.ssh_keys||[]).length}</td>${rowActs(`openUserModal('${esc(u)}')`, `confirmDelPath('Delete user ${esc(u)}?', ['system','login','user','${esc(u)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No users configured</td></tr>'}</tbody></table>
         </div>
         <div class="card">
           ${cardHdr('Remote Syslog Hosts', `<button class="icon-btn primary" title="Add Syslog Host" onclick="openSyslogModal()">+</button>`)}
@@ -1805,13 +1826,21 @@ function openApiModal() {
 }
 
 function openUserModal(u = '') {
+  const cur = (cand && cand.config && cand.config.system && cand.config.system.login
+    && cand.config.system.login.user && cand.config.system.login.user[u]) || null;
   const body = fld('Username', 'm-usr-n', u, 'admin') + fld('Password (plaintext)', 'm-usr-p', '', '(unchanged or new password)')
+    + selFld('Privilege Level', 'm-usr-l', (cur && cur.level) || 'admin', [
+        ['admin', 'admin - full control'],
+        ['operator', 'operator - diagnostics and backups'],
+        ['read-only', 'read-only - show commands only'],
+      ])
     + fld('Add SSH Public Key', 'm-usr-k', '', 'ssh-ed25519 AAAA...', 'full');
   openFormModal(u ? `Edit User ${u}` : 'Add Login User', body, async () => {
-    const name = val('m-usr-n'), pwd = val('m-usr-p'), key = val('m-usr-k');
+    const name = val('m-usr-n'), pwd = val('m-usr-p'), key = val('m-usr-k'), lvl = val('m-usr-l');
     if (!name) throw new Error('Username required');
-    if (pwd) await stageSetPath(['system', 'login', 'user', name, 'authentication', 'plaintext-password', pwd], true);
-    if (key) await stageSetPath(['system', 'login', 'user', name, 'authentication', 'public-keys', key], true);
+    if (pwd) await stageSetPath(['system', 'login', 'user', name, 'password', pwd], true);
+    if (lvl) await stageSetPath(['system', 'login', 'user', name, 'level', lvl], true);
+    if (key) await stageSetPath(['system', 'login', 'user', name, 'ssh-key', key], true);
     toast(`Staged user ${name}`);
     await renderTab();
   });
@@ -1866,6 +1895,7 @@ async function rollbackRev(rev) {
 
 if (token) {
   document.getElementById('login-overlay').classList.add('hidden');
+  applyLevelChrome();
   connectWs();
   renderTab();
 }

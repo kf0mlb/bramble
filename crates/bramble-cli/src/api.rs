@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use bramble_config::{ConfigStore, render_curly, render_diff, verify_password};
+use bramble_config::{ConfigStore, UserLevel, render_curly, render_diff, verify_password};
 use bramble_services::ServiceManager;
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
@@ -96,6 +96,26 @@ pub fn verify_token(secret: &[u8; 32], token: &str) -> Option<String> {
         return None;
     }
     Some(user.to_owned())
+}
+
+/// Minimum privilege level required for an authenticated API route.
+///
+/// The default for anything that is not a `GET` is [`UserLevel::Admin`], so a route added later
+/// is locked down until someone decides otherwise rather than being open by omission. `GET` routes
+/// expose only operational state and the already-redacted configuration, so they need
+/// [`UserLevel::ReadOnly`].
+pub fn required_api_level(method: &str, path: &str) -> UserLevel {
+    match (method, path) {
+        // Diagnostics and counter resets: no configuration change, no state the box boots from.
+        ("POST", "/api/v1/dhcp/clear")
+        | ("POST", "/api/v1/tools/wg-keygen")
+        | ("POST", "/api/v1/tools/ping")
+        | ("POST", "/api/v1/tools/traceroute") => UserLevel::Operator,
+        // Tab completion over the config tree reveals no values.
+        ("POST", "/api/v1/cli/complete") => UserLevel::ReadOnly,
+        ("GET", _) => UserLevel::ReadOnly,
+        _ => UserLevel::Admin,
+    }
 }
 
 /// Compute RFC 6455 `Sec-WebSocket-Accept` header value.
@@ -269,12 +289,13 @@ async fn handle_http_client(
                 .await;
             return;
         };
+        // A configuration with no users must deny every login, not accept every login. The API is
+        // reachable from any zone whose policy allows it, so an empty user table is a lockout to
+        // be fixed from the console, never an open door.
         let authed = {
             let guard = store.lock().expect("config store lock");
             let users = &guard.running().system.login.user;
-            if users.is_empty() {
-                true
-            } else if let Some(u) = users.get(&req.username)
+            if let Some(u) = users.get(&req.username)
                 && let Some(hash) = &u.encrypted_password
             {
                 verify_password(hash, &req.password)
@@ -288,8 +309,25 @@ async fn handle_http_client(
                 .await;
             return;
         }
+        let level = {
+            let guard = store.lock().expect("config store lock");
+            guard
+                .running()
+                .system
+                .login
+                .user
+                .get(&req.username)
+                .map_or(UserLevel::ReadOnly, |u| u.level)
+        };
         let token = issue_token(&secret, &req.username, 86_400);
-        let resp_body = serde_json::json!({ "token": token, "username": req.username }).to_string();
+        // `level` is advisory: the Web UI uses it to hide controls. Enforcement happens on every
+        // request in `required_api_level`, never here.
+        let resp_body = serde_json::json!({
+            "token": token,
+            "username": req.username,
+            "level": level.as_str(),
+        })
+        .to_string();
         let _ = stream.write_all(&json_resp("200 OK", &resp_body, cors_ref)).await;
         return;
     }
@@ -310,9 +348,43 @@ async fn handle_http_client(
             .await;
         return;
     };
-    if verify_token(&secret, &tok).is_none() {
+    let Some(auth_user) = verify_token(&secret, &tok) else {
         let _ = stream
             .write_all(&err_resp("401 Unauthorized", "invalid or expired token", cors_ref))
+            .await;
+        return;
+    };
+
+    // Resolve the level on every request rather than baking it into the token, so demoting or
+    // deleting an account takes effect at once instead of when its 24-hour token expires.
+    let level = {
+        let guard = store.lock().expect("config store lock");
+        guard
+            .running()
+            .system
+            .login
+            .user
+            .get(&auth_user)
+            .map(|u| u.level)
+    };
+    let Some(level) = level else {
+        let _ = stream
+            .write_all(&err_resp("401 Unauthorized", "account no longer exists", cors_ref))
+            .await;
+        return;
+    };
+    let required = required_api_level(method, path);
+    if !level.allows(required) {
+        let _ = stream
+            .write_all(&err_resp(
+                "403 Forbidden",
+                &format!(
+                    "`{method} {path}` requires level {} but `{auth_user}` is {}",
+                    required.as_str(),
+                    level.as_str()
+                ),
+                cors_ref,
+            ))
             .await;
         return;
     }
@@ -346,10 +418,13 @@ async fn handle_http_client(
     let reply = match (method, path) {
         ("GET", "/api/v1/config") => {
             let guard = store.lock().expect("config store lock");
+            // `redacted()` before serializing: the raw `Config` carries password hashes, WireGuard
+            // private keys, IPsec PSKs, PPPoE and DDNS credentials in cleartext, and the Web UI
+            // never needs any of them.
             let json = serde_json::json!({
                 "revision": guard.history().last().map(|r| r.id).unwrap_or(0),
                 "curly": render_curly(guard.running()),
-                "config": guard.running(),
+                "config": guard.running().redacted(),
             });
             json_resp("200 OK", &json.to_string(), cors_ref)
         }
@@ -359,7 +434,7 @@ async fn handle_http_client(
             let json = serde_json::json!({
                 "has_changes": guard.running() != guard.candidate(),
                 "diff": diff,
-                "config": guard.candidate(),
+                "config": guard.candidate().redacted(),
             });
             json_resp("200 OK", &json.to_string(), cors_ref)
         }

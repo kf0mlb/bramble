@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bramble_config::{
-    Config, ConfigStore, PathOption, complete_path_options, render_json, verify_password,
+    Config, ConfigStore, PathOption, UserLevel, complete_path_options, render_json,
+    verify_password,
 };
 use bramble_dataplane::{DataplaneError, compile_firewall_plan};
 use bramble_services::ServiceManager;
@@ -47,6 +48,30 @@ pub struct ShellState {
     pub confirm_seq: u64,
     pub services: Option<Arc<ServiceManager>>,
     pub dry_run: bool,
+    /// Privilege level of the authenticated account driving this shell.
+    ///
+    /// Defaults to [`UserLevel::Admin`]: a shell nobody authenticated to (the dry-run shell, unit
+    /// tests, and a console on a box with no accounts configured) is as privileged as it has
+    /// always been. The SSH and console paths overwrite it with the real level once the user
+    /// authenticates.
+    pub level: UserLevel,
+}
+
+/// Minimum privilege required by an operational command, keyed on its first token.
+///
+/// Commands absent from this table need [`UserLevel::ReadOnly`], i.e. anyone who got a shell.
+/// Configuration mode is gated separately, in [`ShellState::require_level`]'s caller for
+/// `configure`, because it is a mode switch rather than a single command.
+fn required_level(command: &str) -> UserLevel {
+    match command {
+        // Mutates the box or its software.
+        "configure" | "update" | "restore" | "reboot" | "poweroff" | "set" | "delete"
+        | "commit" | "rollback" | "save" | "load" => UserLevel::Admin,
+        // Resets counters or state, or copies the configuration off the box.
+        "clear" | "backup" | "generate" => UserLevel::Operator,
+        // show, monitor, ping, traceroute, speedtest, exit, help.
+        _ => UserLevel::ReadOnly,
+    }
 }
 
 impl ShellState {
@@ -83,6 +108,38 @@ impl ShellState {
             confirm_seq: 0,
             services,
             dry_run: false,
+            level: UserLevel::Admin,
+        }
+    }
+
+    /// Set the privilege level for this shell, normally straight after authentication.
+    pub fn set_level(&mut self, level: UserLevel) {
+        self.level = level;
+    }
+
+    /// Look up `username`'s configured level, falling back to [`UserLevel::Admin`] for an account
+    /// that is not in the configuration (which is how the console behaves when no accounts exist).
+    pub fn level_for_user(store: &Arc<Mutex<ConfigStore>>, username: &str) -> UserLevel {
+        let guard = store.lock().expect("config store lock");
+        guard
+            .running()
+            .system
+            .login
+            .user
+            .get(username)
+            .map_or(UserLevel::Admin, |u| u.level)
+    }
+
+    /// Reject a command the current level does not reach.
+    fn require_level(&self, required: UserLevel, what: &str) -> Result<(), String> {
+        if self.level.allows(required) {
+            Ok(())
+        } else {
+            Err(format!(
+                "permission denied: `{what}` requires level {} but this account is {}",
+                required.as_str(),
+                self.level.as_str()
+            ))
         }
     }
 
@@ -143,6 +200,11 @@ impl ShellState {
         if tokens[0] == "help" && tokens.len() > 1 {
             return Ok(Some(self.contextual_help(&tokens[1..])));
         }
+
+        // Enforce the privilege level before dispatch, so an under-privileged account cannot
+        // reach any command handler. Configuration mode is covered too: `configure` requires
+        // admin, and every configuration-mode verb is listed as admin in `required_level`.
+        self.require_level(required_level(tokens[0].as_str()), &tokens[0])?;
 
         let output = match self.mode {
             Mode::Operational => self.exec_operational(&tokens)?,
@@ -662,16 +724,59 @@ impl ShellState {
     }
 
     fn exec_update_operational(&self, args: &[String]) -> Result<String, String> {
+        const USAGE: &str = "usage: update system image <url|file> [sha256 <digest>] [allow-insecure-transport]";
         if !matches!(
             (args.first().map(String::as_str), args.get(1).map(String::as_str)),
             (Some("system"), Some("image"))
-        ) || args.len() != 3
+        ) || args.len() < 3
         {
-            return Err("usage: update system image <url|file>".into());
+            return Err(USAGE.into());
         }
         let source = &args[2];
-        let outcome = bramble_services::upgrade::apply_upgrade_from_source(source, &self.config_dir())
-            .map_err(|e| e.to_string())?;
+
+        // Optional trailing modifiers. `sha256 <digest>` pins the whole archive against a digest
+        // the operator got out of band; it is the only check here that detects substitution,
+        // because the bundle's own manifest travels inside the bundle. `allow-insecure-transport`
+        // re-enables plaintext http:// downloads.
+        let mut opts = bramble_services::upgrade::UpgradeOptions::default();
+        let mut i = 3;
+        while i < args.len() {
+            match args[i].as_str() {
+                "sha256" => {
+                    let digest = args.get(i + 1).ok_or_else(|| USAGE.to_string())?;
+                    if digest.len() != 64 || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
+                        return Err(format!(
+                            "`{digest}` is not a 64-character hex sha256 digest"
+                        ));
+                    }
+                    opts.expected_bundle_sha256 = Some(digest.clone());
+                    i += 2;
+                }
+                "allow-insecure-transport" => {
+                    opts.allow_insecure_transport = true;
+                    i += 1;
+                }
+                other => return Err(format!("unexpected `{other}`; {USAGE}")),
+            }
+        }
+
+        if opts.expected_bundle_sha256.is_none() {
+            if let Some(svc) = &self.services {
+                svc.logger().warn(
+                    "upgrade",
+                    format!(
+                        "flashing {source} with no pinned sha256: bundle integrity is self-attested and not authenticated"
+                    ),
+                );
+            }
+        }
+
+        let outcome = bramble_services::upgrade::apply_upgrade_from_source_opts(
+            source,
+            &self.config_dir(),
+            &opts,
+        )
+        .map_err(|e| e.to_string())?;
         if let Some(svc) = &self.services {
             svc.logger().notice(
                 "upgrade",
@@ -1731,12 +1836,15 @@ fn finalize_matches(start: usize, mut matches: Vec<String>) -> (usize, Vec<Strin
 }
 
 /// Prompt for console username/password when `system.login.user` is non-empty.
-fn console_login(store: &Arc<Mutex<ConfigStore>>) {
+///
+/// Returns the authenticated account's name, or `None` when no accounts are configured and the
+/// console is therefore unauthenticated.
+fn console_login(store: &Arc<Mutex<ConfigStore>>) -> Option<String> {
     let pre_login = {
         let guard = store.lock().expect("config store lock");
         let login = &guard.running().system.login;
         if login.user.is_empty() {
-            return;
+            return None;
         }
         login.banner.pre_login.clone()
     };
@@ -1749,7 +1857,7 @@ fn console_login(store: &Arc<Mutex<ConfigStore>>) {
             !guard.running().system.login.user.is_empty()
         };
         if !has_users {
-            return;
+            return None;
         }
 
         print!("bramble login: ");
@@ -1779,7 +1887,7 @@ fn console_login(store: &Arc<Mutex<ConfigStore>>) {
                 .is_some_and(|hash| verify_password(hash, &pass))
         };
         if valid {
-            return;
+            return Some(user.to_owned());
         }
         println!("Login incorrect.");
     }
@@ -1821,7 +1929,7 @@ pub fn run_repl(
     services: Option<Arc<ServiceManager>>,
 ) -> Result<(), String> {
     loop {
-        console_login(&store);
+        let console_user = console_login(&store);
         {
             let guard = store.lock().expect("config store lock");
             let b = &guard.running().system.login.banner;
@@ -1832,11 +1940,14 @@ pub fn run_repl(
                 println!("{post}");
             }
         }
-        let shell = ShellState::shared(
+        let mut shell = ShellState::shared(
             Arc::clone(&store),
             config_path.clone(),
             services.clone(),
         );
+        if let Some(user) = &console_user {
+            shell.set_level(ShellState::level_for_user(&store, user));
+        }
         let state = Arc::new(Mutex::new(shell));
         let helper = BrambleHelper {
             state: Arc::clone(&state),
@@ -2586,7 +2697,7 @@ fn exec_generate_operational(args: &[String]) -> Result<String, String> {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file>  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file> [sha256 <digest>] [allow-insecure-transport]\n                                  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -2771,6 +2882,72 @@ mod tests {
         assert_eq!(
             shell.store.lock().unwrap().running().system.host_name,
             "bramble"
+        );
+    }
+
+    #[test]
+    fn read_only_shell_can_show_but_not_configure() {
+        let mut shell = ShellState::new_dry_run(ConfigStore::default());
+        shell.set_level(UserLevel::ReadOnly);
+
+        assert!(shell.execute("show version").unwrap().is_some());
+
+        for cmd in [
+            "configure",
+            "clear log",
+            "update system image /tmp/x.tar.gz",
+            "reboot",
+        ] {
+            let err = shell
+                .execute(cmd)
+                .expect_err("read-only account must not run `{cmd}`");
+            assert!(err.contains("permission denied"), "{cmd}: {err}");
+        }
+        // Still operational mode: the rejected `configure` must not have switched modes.
+        assert!(shell.prompt().ends_with("> "));
+    }
+
+    #[test]
+    fn operator_shell_can_clear_but_not_configure() {
+        let mut shell = ShellState::new_dry_run(ConfigStore::default());
+        shell.set_level(UserLevel::Operator);
+
+        assert!(shell.execute("clear log").is_ok());
+        let err = shell.execute("configure").expect_err("operator must not configure");
+        assert!(err.contains("permission denied"));
+        assert!(err.contains("admin"));
+    }
+
+    #[test]
+    fn admin_shell_is_unrestricted() {
+        let mut shell = ShellState::new_dry_run(ConfigStore::default());
+        assert_eq!(shell.level, UserLevel::Admin);
+        shell.execute("configure").unwrap();
+        shell.execute("set system host-name gate").unwrap();
+        shell.execute("commit").unwrap();
+        assert_eq!(
+            shell.store.lock().unwrap().running().system.host_name,
+            "gate"
+        );
+    }
+
+    #[test]
+    fn api_route_levels_default_to_admin_for_writes() {
+        use crate::api::required_api_level;
+        assert_eq!(required_api_level("GET", "/api/v1/config"), UserLevel::ReadOnly);
+        assert_eq!(required_api_level("GET", "/api/v1/routes"), UserLevel::ReadOnly);
+        assert_eq!(
+            required_api_level("POST", "/api/v1/config/commit"),
+            UserLevel::Admin
+        );
+        assert_eq!(
+            required_api_level("POST", "/api/v1/dhcp/clear"),
+            UserLevel::Operator
+        );
+        // A route nobody classified must not be reachable below admin.
+        assert_eq!(
+            required_api_level("POST", "/api/v1/some/future/route"),
+            UserLevel::Admin
         );
     }
 }
