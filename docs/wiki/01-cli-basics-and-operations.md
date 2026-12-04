@@ -97,10 +97,22 @@ bramble# set system ?
   syslog       Remote syslog forwarding
 ```
 
+`?` works at every level of an operational command too, including past a free-form argument:
+
+```text
+bramble> update system image https://releases.example.net/bramble.tar.gz ?
+  <cr>                      Flash the bundle with no extra verification
+  sha256                    Pin the bundle to a 64-char hex digest obtained out of band
+  allow-insecure-transport  Permit a plaintext http:// source (refused by default)
+```
+
+In configuration mode, `do <operational-cmd> ?` gives the same help as it would in operational mode.
+
 ### Tab Completion
 
 - **Console (`rustyline`):** Pressing `Tab` completes unambiguous tokens and appends a trailing space. When multiple options match, it lists them. Placeholder arguments (like `<hostname>` or `<cidr>`) display a hint without inserting literal `<...>` brackets.
 - **SSH (`brambled`):** Pressing `Tab` completes single matches inline or prints matching options below the prompt and redraws your current line.
+- Both front-ends read the same table, so the console and SSH always offer the same candidates. Free-form arguments — a URL, a host, an interface name, a SHA-256 digest — have no candidates by design; `?` describes them instead.
 
 ### Keyboard Shortcuts (SSH & Console)
 
@@ -239,6 +251,6 @@ bramble> monitor traffic eth0 port 443
 - **`clear log`**: Empties the in-memory syslog ring buffer (`Cleared <n> log entry(ies).`).
 - **`backup config <url|file> [passphrase <secret>] [username <user> password <pass> | token <bearer>]`**: Exports running config JSON to a local file or HTTPS/WebDAV URL. Passing `passphrase` encrypts the payload with Argon2 + ChaCha20-Poly1305.
 - **`restore config <url|file> [passphrase <secret>] [username <user> password <pass> | token <bearer>]`**: Downloads/reads a backup, commits it, reconciles the dataplane and services, and saves to `/config/running.json`.
-- **`update system image <url|file>`**: Flashes a `.tar.gz` OS upgrade bundle to the inactive A/B slot without touching `/config`. On next `reboot`, an automatic rollback watchdog verifies boot health.
+- **`update system image <url|file> [sha256 <digest>] [allow-insecure-transport]`**: Flashes a `.tar.gz` OS upgrade bundle to the inactive A/B slot without touching `/config`. On next `reboot`, an automatic rollback watchdog verifies boot health. `sha256` pins the whole archive against a digest you obtained out of band — the only check here that detects substitution; `allow-insecure-transport` permits a plaintext `http://` source, which is refused by default. See [Upgrades & Recovery](09-upgrades-and-recovery.md).
 - **`generate wireguard keypair`**: Generates a fresh X25519 private/public keypair for WireGuard interfaces.
 - **`reboot`** / **`poweroff`**: Syncs filesystems and reboots or powers off the appliance (Linux-only).

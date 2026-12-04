@@ -101,6 +101,7 @@
 - [x] Single-transaction firewall apply with a fail-closed emergency deny-all fallback
 - [x] Protocol-aware firewall port matching (UDP/TCP headers, port ranges, source ports, `tcp_udp` expansion)
 - [x] Mandatory upgrade-bundle manifest digests, `https://`-only by default, out-of-band digest pinning
+- [x] One tab-completion table shared by the console and SSH front-ends, with a test asserting every completion candidate is also described by `?` at the same level
 
 ## Milestone 11 (1.0.0) — Production Readiness
 See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the full bar and rationale.

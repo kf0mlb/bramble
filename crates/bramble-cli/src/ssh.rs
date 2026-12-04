@@ -134,148 +134,8 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
         };
 
     let options: Vec<String> = match (eff_mode, eff_parts.first().map(String::as_str)) {
-        (Mode::Operational, None) => [
-            "configure",
-            "show",
-            "clear",
-            "monitor",
-            "update",
-            "backup",
-            "restore",
-            "generate",
-            "speedtest",
-            "ping",
-            "traceroute",
-            "reboot",
-            "poweroff",
-            "help",
-            "exit",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect(),
-        (Mode::Operational, Some("speedtest")) if eff_parts.len() == 1 => {
-            vec!["wan".into(), "server".into(), "client".into()]
-        }
-        (Mode::Operational, Some("generate")) if eff_parts.len() == 1 => {
-            vec!["wireguard".into()]
-        }
-        (Mode::Operational, Some("generate"))
-            if eff_parts.len() == 2 && eff_parts[1] == "wireguard" =>
-        {
-            vec!["keypair".into()]
-        }
-        (Mode::Operational, Some("monitor")) if eff_parts.len() == 1 => {
-            vec!["system".into(), "traffic".into()]
-        }
-        (Mode::Operational, Some("update")) if eff_parts.len() == 1 => vec!["system".into()],
-        (Mode::Operational, Some("backup" | "restore")) if eff_parts.len() == 1 => {
-            vec!["config".into()]
-        }
-        (Mode::Operational, Some("backup" | "restore"))
-            if eff_parts.len() >= 3 && eff_parts[1] == "config" =>
-        {
-            vec![
-                "passphrase".into(),
-                "username".into(),
-                "password".into(),
-                "token".into(),
-            ]
-        }
-        (Mode::Operational, Some("update"))
-            if eff_parts.len() == 2 && eff_parts[1] == "system" =>
-        {
-            vec!["image".into()]
-        }
-        (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 1 => [
-            "version",
-            "date",
-            "ntp",
-            "log",
-            "netwatch",
-            "ddns",
-            "netflow",
-            "qos",
-            "wireguard",
-            "vpn",
-            "snmp",
-            "metrics",
-            "api",
-            "mdns",
-            "ssdp",
-            "bgp",
-            "ospf",
-            "rip",
-            "ecmp",
-            "bandwidth",
-            "wan-failover",
-            "vrrp",
-            "dns",
-            "system",
-            "interfaces",
-            "routes",
-            "firewall",
-            "conntrack",
-            "dhcp",
-            "ip",
-            "configuration",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect(),
-        (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 2 => {
-            match eff_parts[1].as_str() {
-                "system" => vec!["status".into(), "image".into(), "commit".into()],
-                "firewall" | "fw" => vec!["statistics".into(), "edl".into(), "geoip".into()],
-                "dns" => vec!["blocklist".into()],
-                "dhcp" => vec!["leases".into()],
-                "bandwidth" => vec!["interfaces".into(), "hosts".into()],
-                "ip" => vec!["address".into(), "route".into()],
-                "vpn" => vec!["ipsec".into()],
-                "configuration" | "config" | "conf" => vec!["commands".into(), "json".into()],
-                _ => Vec::new(),
-            }
-        }
-        (Mode::Operational, Some("clear")) if eff_parts.len() == 1 => {
-            vec!["dhcp".into(), "firewall".into(), "log".into()]
-        }
-        (Mode::Operational, Some("clear"))
-            if eff_parts.len() == 2 && eff_parts[1] == "dhcp" =>
-        {
-            vec!["leases".into()]
-        }
-        (Mode::Operational, Some("clear"))
-            if eff_parts.len() == 2 && (eff_parts[1] == "firewall" || eff_parts[1] == "fw") =>
-        {
-            vec!["statistics".into()]
-        }
-        (Mode::Operational, Some("show" | "sh"))
-            if eff_parts.len() == 3 && eff_parts[1] == "vpn" && eff_parts[2] == "ipsec" =>
-        {
-            vec!["sa".into(), "status".into()]
-        }
-        (Mode::Configuration, None) => [
-            "set",
-            "delete",
-            "edit",
-            "up",
-            "top",
-            "show",
-            "compare",
-            "commit",
-            "commit-confirm",
-            "confirm",
-            "discard",
-            "rollback",
-            "save",
-            "load",
-            "do",
-            "help",
-            "exit",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect(),
+        // Configuration paths need the candidate config, so they stay here; every other
+        // completion comes from the table the console completer also uses.
         (Mode::Configuration, Some("set" | "delete" | "del" | "edit" | "show" | "sh")) => {
             let mut prefix = shell.edit_path.clone();
             prefix.extend_from_slice(&parts[1..]);
@@ -296,7 +156,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
                 .map(|o| o.name)
                 .collect()
         }
-        _ => Vec::new(),
+        _ => crate::static_completions(eff_mode, eff_parts),
     };
 
     let matches: Vec<String> = options

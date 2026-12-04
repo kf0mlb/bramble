@@ -226,7 +226,16 @@ impl ShellState {
     }
 
     fn contextual_help(&self, prefix: &[String]) -> String {
-        match (self.mode, prefix.first().map(String::as_str)) {
+        self.contextual_help_in(self.mode, prefix)
+    }
+
+    /// `?` / `help ...` output for `prefix` interpreted in `mode`.
+    ///
+    /// The mode is a parameter rather than `self.mode` so configuration mode's `do
+    /// <operational-cmd>` can recurse with `Mode::Operational` and reuse every operational
+    /// help arm, instead of answering with a canned one-liner.
+    fn contextual_help_in(&self, mode: Mode, prefix: &[String]) -> String {
+        match (mode, prefix.first().map(String::as_str)) {
             (Mode::Operational, None) => operational_help().to_owned(),
             (Mode::Operational, Some("show" | "sh")) => match prefix.len() {
                 1 => format_options(&[
@@ -305,6 +314,22 @@ impl ShellState {
                     PathOption {
                         name: "ecmp".into(),
                         description: "Show ECMP weighted multipath next-hops",
+                    },
+                    PathOption {
+                        name: "bandwidth".into(),
+                        description: "Show per-interface or per-host bandwidth accounting",
+                    },
+                    PathOption {
+                        name: "wan-failover".into(),
+                        description: "Show WAN failover probe state and active uplink",
+                    },
+                    PathOption {
+                        name: "vrrp".into(),
+                        description: "Show VRRP group state and virtual addresses",
+                    },
+                    PathOption {
+                        name: "dns".into(),
+                        description: "Show DNS sinkhole blocklist status",
                     },
                     PathOption {
                         name: "system".into(),
@@ -395,6 +420,38 @@ impl ShellState {
                     name: "blocklist".into(),
                     description: "Show DNS sinkhole blocklist counts & blocked query count",
                 }]),
+                2 if prefix[1] == "bandwidth" => format_options(&[
+                    PathOption {
+                        name: "<cr>".into(),
+                        description: "Show both interface and host bandwidth sections",
+                    },
+                    PathOption {
+                        name: "interfaces".into(),
+                        description: "Show per-interface byte/packet accounting only",
+                    },
+                    PathOption {
+                        name: "hosts".into(),
+                        description: "Show per-host byte/packet accounting only",
+                    },
+                ]),
+                2 if prefix[1] == "vpn" => format_options(&[PathOption {
+                    name: "ipsec".into(),
+                    description: "Show IPsec IKEv2 status and security associations",
+                }]),
+                3 if prefix[1] == "vpn" && prefix[2] == "ipsec" => format_options(&[
+                    PathOption {
+                        name: "<cr>".into(),
+                        description: "Show peers and established child security associations",
+                    },
+                    PathOption {
+                        name: "status".into(),
+                        description: "Alias for `show vpn ipsec` (same output)",
+                    },
+                    PathOption {
+                        name: "sa".into(),
+                        description: "Alias for `show vpn ipsec` (same output)",
+                    },
+                ]),
                 2 if prefix[1] == "log" => format_options(&[
                     PathOption {
                         name: "<cr>".into(),
@@ -518,7 +575,23 @@ impl ShellState {
                 ]),
                 _ => "No further options.\n".into(),
             },
-            (Mode::Operational, Some("ping" | "traceroute")) => format_options(&[PathOption {
+            (Mode::Operational, Some("ping")) => match prefix.len() {
+                1 => format_options(&[PathOption {
+                    name: "<host>".into(),
+                    description: "Target IPv4/IPv6 address or hostname (e.g. 1.1.1.1 or google.com)",
+                }]),
+                _ => format_options(&[
+                    PathOption {
+                        name: "<cr>".into(),
+                        description: "Send the default number of echo requests",
+                    },
+                    PathOption {
+                        name: "-c".into(),
+                        description: "Echo request count (e.g. -c 10)",
+                    },
+                ]),
+            },
+            (Mode::Operational, Some("traceroute")) => format_options(&[PathOption {
                 name: "<host>".into(),
                 description: "Target IPv4/IPv6 address or hostname (e.g. 1.1.1.1 or google.com)",
             }]),
@@ -615,11 +688,52 @@ impl ShellState {
                     name: "image".into(),
                     description: "Flash A/B upgrade bundle from <url|file>",
                 }]),
-                _ => "  <url|file>   HTTP(S) URL or local path to .tar.gz bundle\n".into(),
+                3 if prefix[1] == "system" && prefix[2] == "image" => format_options(&[PathOption {
+                    name: "<url|file>".into(),
+                    description: "HTTP(S) URL, file:// URL, or local path to .tar.gz bundle",
+                }]),
+                // Past the source, both modifiers are optional and may appear in either order.
+                _ if prefix.get(1).map(String::as_str) == Some("system")
+                    && prefix.get(2).map(String::as_str) == Some("image") =>
+                {
+                    if prefix.last().map(String::as_str) == Some("sha256") {
+                        format_options(&[PathOption {
+                            name: "<digest>".into(),
+                            description: "64-character hex SHA-256 of the whole bundle",
+                        }])
+                    } else {
+                        format_options(&[
+                            PathOption {
+                                name: "<cr>".into(),
+                                description: "Flash the bundle with no extra verification",
+                            },
+                            PathOption {
+                                name: "sha256".into(),
+                                description:
+                                    "Pin the bundle to a 64-char hex digest obtained out of band",
+                            },
+                            PathOption {
+                                name: "allow-insecure-transport".into(),
+                                description: "Permit a plaintext http:// source (refused by default)",
+                            },
+                        ])
+                    }
+                }
+                _ => "No further options.\n".into(),
+            },
+            (Mode::Operational, Some("generate")) => match prefix.len() {
+                1 => format_options(&[PathOption {
+                    name: "wireguard".into(),
+                    description: "WireGuard key material",
+                }]),
+                2 if prefix[1] == "wireguard" => format_options(&[PathOption {
+                    name: "keypair".into(),
+                    description: "Generate a new WireGuard X25519 private/public keypair",
+                }]),
+                _ => "No further options.\n".into(),
             },
             (Mode::Configuration, Some("do")) => {
-                let saved = OperationalHelpView(&prefix[1..]);
-                saved.render()
+                self.contextual_help_in(Mode::Operational, &prefix[1..])
             }
             _ => "No further help available at this level.\n".into(),
         }
@@ -1553,18 +1667,6 @@ impl ShellState {
     }
 }
 
-struct OperationalHelpView<'a>(&'a [String]);
-
-impl OperationalHelpView<'_> {
-    fn render(&self) -> String {
-        if self.0.is_empty() {
-            operational_help().to_owned()
-        } else {
-            "Use `show version` or `show configuration [commands|json]`.\n".to_owned()
-        }
-    }
-}
-
 fn format_options(opts: &[PathOption]) -> String {
     let width = opts.iter().map(|o| o.name.len()).max().unwrap_or(0).max(12);
     let mut out = String::new();
@@ -1654,92 +1756,61 @@ impl Completer for BrambleHelper {
                 (state.mode, &parts[..])
             };
 
-        let options: Vec<String> = match (eff_mode, eff_parts.first().map(String::as_str)) {
-            (Mode::Operational, None) => [
-                "configure",
-                "show",
-                "clear",
-                "monitor",
-                "update",
-                "backup",
-                "restore",
-                "generate",
-                "speedtest",
-                "ping",
-                "traceroute",
-                "reboot",
-                "poweroff",
-                "help",
-                "exit",
-            ]
+        let options = static_completions(eff_mode, eff_parts);
+
+        let matches: Vec<String> = options
             .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            (Mode::Operational, Some("speedtest")) if eff_parts.len() == 1 => {
-                vec!["wan".into(), "server".into(), "client".into()]
-            }
-            (Mode::Operational, Some("generate")) if eff_parts.len() == 1 => {
-                vec!["wireguard".into()]
-            }
-            (Mode::Operational, Some("generate"))
-                if eff_parts.len() == 2 && eff_parts[1] == "wireguard" =>
-            {
-                vec!["keypair".into()]
-            }
-            (Mode::Operational, Some("speedtest"))
-                if eff_parts.len() >= 2 && eff_parts[1] == "wan" =>
-            {
-                vec!["size".into(), "parallel".into()]
-            }
-            (Mode::Operational, Some("speedtest"))
-                if eff_parts.len() >= 2 && eff_parts[1] == "server" =>
-            {
-                vec!["port".into()]
-            }
-            (Mode::Operational, Some("speedtest"))
-                if eff_parts.len() >= 3 && eff_parts[1] == "client" =>
-            {
-                vec!["port".into(), "seconds".into(), "parallel".into()]
-            }
-            (Mode::Operational, Some("monitor")) if eff_parts.len() == 1 => {
-                vec!["system".into(), "traffic".into()]
-            }
-            (Mode::Operational, Some("update")) if eff_parts.len() == 1 => vec!["system".into()],
-            (Mode::Operational, Some("backup" | "restore")) if eff_parts.len() == 1 => {
-                vec!["config".into()]
-            }
-            (Mode::Operational, Some("clear")) if eff_parts.len() == 1 => {
-                vec!["dhcp".into(), "firewall".into(), "log".into()]
-            }
-            (Mode::Operational, Some("clear")) if eff_parts.len() == 2 => {
-                match eff_parts[1].as_str() {
-                    "dhcp" => vec!["leases".into()],
-                "bandwidth" => vec!["interfaces".into(), "hosts".into()],
-                    "firewall" | "fw" => vec!["statistics".into()],
-                    _ => Vec::new(),
-                }
-            }
-            (Mode::Operational, Some("clear"))
-                if eff_parts.len() == 3 && eff_parts[1] == "dhcp" && eff_parts[2] == "leases" =>
-            {
-                vec!["all".into()]
-            }
-            (Mode::Operational, Some("backup" | "restore"))
-                if eff_parts.len() >= 3 && eff_parts[1] == "config" =>
-            {
-                vec![
-                    "passphrase".into(),
-                    "username".into(),
-                    "password".into(),
-                    "token".into(),
-                ]
-            }
-            (Mode::Operational, Some("update"))
-                if eff_parts.len() == 2 && eff_parts[1] == "system" =>
-            {
-                vec!["image".into()]
-            }
-            (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 1 => [
+            .filter(|opt| opt.starts_with(&current))
+            .collect();
+        Ok(finalize_matches(start, matches))
+    }
+}
+
+fn finalize_matches(start: usize, mut matches: Vec<String>) -> (usize, Vec<String>) {
+    if matches.len() == 1 {
+        matches[0].push(' ');
+    }
+    (start, matches)
+}
+
+/// Tab-completion candidates for everything that is *not* a configuration path.
+///
+/// The console completer (`BrambleHelper::complete`) and the SSH line editor
+/// (`ssh::ssh_complete`) used to carry separate copies of this table and drifted apart, so a
+/// sub-command added to one front-end silently went missing in the other. Both now call this,
+/// and configuration paths — which need the candidate config — stay with their caller.
+///
+/// `eff_parts` is the already-typed words with the trailing partial word removed, and with a
+/// leading `do` stripped in configuration mode. Every candidate here must be a literal the
+/// matching `exec_*` handler actually accepts; free-form arguments (a URL, a host, an interface
+/// name) have no candidates and are described by `contextual_help` instead.
+pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<String> {
+    fn words(ws: &[&str]) -> Vec<String> {
+        ws.iter().map(|w| (*w).to_owned()).collect()
+    }
+    let arg = |i: usize| eff_parts.get(i).map(String::as_str);
+    let last = eff_parts.last().map(String::as_str);
+
+    match (eff_mode, eff_parts.first().map(String::as_str)) {
+        (Mode::Operational, None) => words(&[
+            "configure",
+            "show",
+            "clear",
+            "monitor",
+            "update",
+            "backup",
+            "restore",
+            "generate",
+            "speedtest",
+            "ping",
+            "traceroute",
+            "reboot",
+            "poweroff",
+            "help",
+            "exit",
+        ]),
+        (Mode::Operational, Some("show" | "sh")) => match eff_parts.len() {
+            1 => words(&[
                 "version",
                 "date",
                 "ntp",
@@ -1771,68 +1842,108 @@ impl Completer for BrambleHelper {
                 "dhcp",
                 "ip",
                 "configuration",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            (Mode::Operational, Some("show" | "sh")) if eff_parts.len() == 2 => {
-                match eff_parts[1].as_str() {
-                    "system" => vec!["status".into(), "image".into(), "commit".into()],
-                    "firewall" | "fw" => vec!["statistics".into(), "edl".into(), "geoip".into()],
-                    "dns" => vec!["blocklist".into()],
-                    "dhcp" => vec!["leases".into()],
-                "bandwidth" => vec!["interfaces".into(), "hosts".into()],
-                    "ip" => vec!["address".into(), "route".into()],
-                    "vpn" => vec!["ipsec".into()],
-                    "configuration" | "config" | "conf" => {
-                        vec!["commands".into(), "json".into()]
-                    }
-                    _ => Vec::new(),
+            ]),
+            2 => match eff_parts[1].as_str() {
+                "system" => words(&["status", "image", "commit"]),
+                "firewall" | "fw" => words(&["statistics", "edl", "geoip"]),
+                "dns" => words(&["blocklist"]),
+                "dhcp" => words(&["leases"]),
+                "bandwidth" => words(&["interfaces", "hosts"]),
+                "ip" => words(&["address", "route"]),
+                "vpn" => words(&["ipsec"]),
+                "configuration" | "config" | "conf" => words(&["commands", "json"]),
+                _ => Vec::new(),
+            },
+            3 if eff_parts[1] == "vpn" && eff_parts[2] == "ipsec" => words(&["sa", "status"]),
+            _ => Vec::new(),
+        },
+        (Mode::Operational, Some("clear")) => match eff_parts.len() {
+            1 => words(&["dhcp", "firewall", "log"]),
+            2 => match eff_parts[1].as_str() {
+                "dhcp" => words(&["leases"]),
+                "firewall" | "fw" => words(&["statistics"]),
+                _ => Vec::new(),
+            },
+            // `clear dhcp leases <ip|mac>` also takes a free-form target.
+            3 if eff_parts[1] == "dhcp" && eff_parts[2] == "leases" => words(&["all"]),
+            _ => Vec::new(),
+        },
+        (Mode::Operational, Some("monitor")) => match eff_parts.len() {
+            1 => words(&["system", "traffic"]),
+            // `monitor traffic <interface>` takes an interface name, then repeatable filters.
+            n if n >= 3 && eff_parts[1] == "traffic" => {
+                if matches!(last, Some("port" | "host")) {
+                    Vec::new()
+                } else {
+                    words(&["tcp", "udp", "icmp", "arp", "port", "host"])
                 }
             }
-            (Mode::Operational, Some("show" | "sh"))
-                if eff_parts.len() == 3 && eff_parts[1] == "vpn" && eff_parts[2] == "ipsec" =>
-            {
-                vec!["sa".into(), "status".into()]
-            }
-            (Mode::Configuration, None) => [
-                "set",
-                "delete",
-                "edit",
-                "up",
-                "top",
-                "show",
-                "compare",
-                "commit",
-                "commit-confirm",
-                "confirm",
-                "discard",
-                "rollback",
-                "save",
-                "load",
-                "do",
-                "help",
-                "exit",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
             _ => Vec::new(),
-        };
-
-        let matches: Vec<String> = options
-            .into_iter()
-            .filter(|opt| opt.starts_with(&current))
-            .collect();
-        Ok(finalize_matches(start, matches))
+        },
+        (Mode::Operational, Some("update")) => match eff_parts.len() {
+            1 => words(&["system"]),
+            2 if eff_parts[1] == "system" => words(&["image"]),
+            // `update system image <url|file>` takes the source, then optional modifiers.
+            n if n >= 4 && arg(1) == Some("system") && arg(2) == Some("image") => {
+                if last == Some("sha256") {
+                    Vec::new()
+                } else {
+                    words(&["sha256", "allow-insecure-transport"])
+                }
+            }
+            _ => Vec::new(),
+        },
+        (Mode::Operational, Some("backup" | "restore")) => match eff_parts.len() {
+            1 => words(&["config"]),
+            n if n >= 3 && eff_parts[1] == "config" => {
+                if matches!(last, Some("passphrase" | "username" | "password" | "token")) {
+                    Vec::new()
+                } else {
+                    words(&["passphrase", "username", "password", "token"])
+                }
+            }
+            _ => Vec::new(),
+        },
+        // `ping <host>` takes the target first; `-c <count>` is the only modifier.
+        (Mode::Operational, Some("ping")) if eff_parts.len() >= 2 && last != Some("-c") => {
+            words(&["-c"])
+        }
+        (Mode::Operational, Some("generate")) => match eff_parts.len() {
+            1 => words(&["wireguard"]),
+            2 if eff_parts[1] == "wireguard" => words(&["keypair"]),
+            _ => Vec::new(),
+        },
+        (Mode::Operational, Some("speedtest")) => match eff_parts.len() {
+            1 => words(&["wan", "server", "client"]),
+            _ => match eff_parts[1].as_str() {
+                "wan" => words(&["size", "parallel"]),
+                "server" => words(&["port"]),
+                // `speedtest client <host>` takes the target before any modifier.
+                "client" if eff_parts.len() >= 3 => words(&["port", "seconds", "parallel"]),
+                _ => Vec::new(),
+            },
+        },
+        (Mode::Configuration, None) => words(&[
+            "set",
+            "delete",
+            "edit",
+            "up",
+            "top",
+            "show",
+            "compare",
+            "commit",
+            "commit-confirm",
+            "confirm",
+            "discard",
+            "rollback",
+            "save",
+            "load",
+            "do",
+            "help",
+            "exit",
+        ]),
+        _ => Vec::new(),
     }
-}
-
-fn finalize_matches(start: usize, mut matches: Vec<String>) -> (usize, Vec<String>) {
-    if matches.len() == 1 {
-        matches[0].push(' ');
-    }
-    (start, matches)
 }
 
 /// Prompt for console username/password when `system.login.user` is non-empty.
@@ -2697,7 +2808,7 @@ fn exec_generate_operational(args: &[String]) -> Result<String, String> {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show firewall                   Show zone-pair firewall policy matrix\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [fmt]        Show running config (curly, commands, json)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live packet capture on interface\n  update system image <url|file> [sha256 <digest>] [allow-insecure-transport]\n                                  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host>                     Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show ddns                       Show Dynamic DNS client status\n  show netflow                    Show NetFlow/IPFIX exporter status\n  show qos                        Show SQM/CAKE QoS shaping status\n  show bandwidth [interfaces|hosts]\n                                  Show per-interface or per-host accounting\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show api                        Show REST & WebSocket API server status\n  show mdns                       Show mDNS repeater interfaces and relayed packets\n  show ssdp                       Show SSDP relay interfaces and relayed packets\n  show bgp                        Show BGP-4 neighbor summary\n  show ospf                       Show OSPFv2 neighbor table\n  show rip                        Show RIPv2 learned routes\n  show ecmp                       Show ECMP weighted multipath next-hops\n  show wan-failover               Show WAN failover probe state and active uplink\n  show vrrp                       Show VRRP group state and virtual addresses\n  show dns blocklist              Show DNS sinkhole blocklist counts\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show ip address                 Show live kernel interface addresses\n  show firewall                   Show zone-pair firewall policy matrix\n  show firewall statistics        Show per-rule packet/byte hit counters\n  show firewall edl               Show External Dynamic List status & counts\n  show firewall geoip             Show GeoIP/ASN prefix set status & counts\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [commands|json]\n                                  Show running config (curly-brace by default)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live capture; filter tcp|udp|icmp|arp, port <n>, host <ip>\n  update system image <url|file> [sha256 <digest>] [allow-insecure-transport]\n                                  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host> [-c <count>]        Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -2751,6 +2862,136 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(dns_help.contains("<ip>"));
+    }
+
+    fn owned(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    /// Every tab-completion candidate must also be described by `?` at the same level.
+    ///
+    /// The two tables are written by hand and had drifted: `update system image` completed
+    /// nothing past the URL and `?` never named `sha256` or `allow-insecure-transport`, and
+    /// `show bandwidth`, `show wan-failover`, `show vrrp`, `show dns` and `show vpn` completed
+    /// but were absent from `show ?`.
+    #[test]
+    fn every_completion_candidate_is_described_by_contextual_help() {
+        let shell = ShellState::new(ConfigStore::default(), None);
+        let levels: &[&[&str]] = &[
+            &["show"],
+            &["show", "system"],
+            &["show", "firewall"],
+            &["show", "ip"],
+            &["show", "vpn"],
+            &["show", "vpn", "ipsec"],
+            &["show", "bandwidth"],
+            &["show", "dhcp"],
+            &["show", "dns"],
+            &["show", "configuration"],
+            &["clear"],
+            &["clear", "dhcp"],
+            &["clear", "dhcp", "leases"],
+            &["clear", "firewall"],
+            &["monitor"],
+            &["generate"],
+            &["generate", "wireguard"],
+            &["speedtest"],
+            &["backup"],
+            &["restore"],
+            &["update"],
+            &["update", "system"],
+        ];
+        for level in levels {
+            let prefix = owned(level);
+            let help = shell.contextual_help(&prefix);
+            for name in static_completions(Mode::Operational, &prefix) {
+                assert!(
+                    help.lines()
+                        .any(|l| l.split_whitespace().next() == Some(name.as_str())),
+                    "`{path} {name}` completes but `{path} ?` does not list it:\n{help}",
+                    path = level.join(" "),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn update_image_help_and_completion_list_the_optional_modifiers() {
+        let mut shell = ShellState::new(ConfigStore::default(), None);
+        let source = "https://releases.example.net/bramble-update-x86_64.tar.gz";
+
+        let help = shell
+            .execute(&format!("update system image {source} ?"))
+            .unwrap()
+            .unwrap();
+        assert!(help.contains("sha256"), "{help}");
+        assert!(help.contains("allow-insecure-transport"), "{help}");
+
+        let after_source = owned(&["update", "system", "image", source]);
+        let opts = static_completions(Mode::Operational, &after_source);
+        assert!(opts.contains(&"sha256".to_owned()));
+        assert!(opts.contains(&"allow-insecure-transport".to_owned()));
+
+        // The source itself and the digest are free-form: suggest nothing in either slot.
+        assert!(static_completions(Mode::Operational, &after_source[..3]).is_empty());
+        let mut awaiting_digest = after_source.clone();
+        awaiting_digest.push("sha256".into());
+        assert!(static_completions(Mode::Operational, &awaiting_digest).is_empty());
+        let digest_help = shell
+            .execute(&format!("update system image {source} sha256 ?"))
+            .unwrap()
+            .unwrap();
+        assert!(digest_help.contains("<digest>"), "{digest_help}");
+        assert!(!digest_help.contains("allow-insecure-transport"), "{digest_help}");
+    }
+
+    #[test]
+    fn monitor_traffic_completes_its_filter_keywords() {
+        let after_iface = owned(&["monitor", "traffic", "eth0"]);
+        let opts = static_completions(Mode::Operational, &after_iface);
+        for kw in ["tcp", "udp", "icmp", "arp", "port", "host"] {
+            assert!(opts.contains(&kw.to_owned()), "missing `{kw}`: {opts:?}");
+        }
+        // The interface name is free-form, and so is the value after `port`/`host`.
+        assert!(static_completions(Mode::Operational, &after_iface[..2]).is_empty());
+        let mut awaiting_port = after_iface.clone();
+        awaiting_port.push("port".into());
+        assert!(static_completions(Mode::Operational, &awaiting_port).is_empty());
+    }
+
+    /// `do <operational-cmd> ?` used to answer with a canned one-liner instead of the real
+    /// operational help for that level.
+    #[test]
+    fn do_prefix_reuses_operational_contextual_help() {
+        let mut shell = ShellState::new(ConfigStore::default(), None);
+        shell.execute("configure").unwrap();
+
+        let help = shell.execute("do show system ?").unwrap().unwrap();
+        assert!(help.contains("image"), "{help}");
+        assert!(help.contains("commit"), "{help}");
+
+        let top = shell.execute("do ?").unwrap().unwrap();
+        assert_eq!(top, operational_help());
+    }
+
+    #[test]
+    fn operational_help_matches_what_the_handlers_accept() {
+        let help = operational_help();
+        for line in [
+            "show bandwidth",
+            "show wan-failover",
+            "show vrrp",
+            "show dns blocklist",
+            "show ip address",
+            "show firewall edl",
+            "show firewall geoip",
+            "ping <host> [-c <count>]",
+            "[sha256 <digest>] [allow-insecure-transport]",
+        ] {
+            assert!(help.contains(line), "`help` is missing `{line}`");
+        }
+        // `show configuration curly` is rejected by the handler; the default is curly-brace.
+        assert!(!help.contains("curly, commands, json"));
     }
 
     #[test]

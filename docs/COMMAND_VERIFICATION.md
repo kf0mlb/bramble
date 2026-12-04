@@ -127,10 +127,33 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
   - [ ] Startup line names the interfaces: `show log | match ospf` must read `OSPFv2 daemon started (router-id <id>) on <if>(<ip>/<len>)...`, not just a count
   - [ ] DHCP interface: with `set interfaces ethernet eth0 address dhcp` and an `area 0.0.0.0 network <lease subnet>`, eth0 must appear in that startup line once the lease is held
   - [ ] VLAN interface: `set interfaces ethernet eth0 vif 201 address <ip>/<len>` + a matching network statement must enable `eth0.201`
-  - [ ] Adjacency on a shared segment: four VMs on one switch in one subnet, `show ospf` must list the other three as neighbours on each
-  - [ ] Routes install: `show routes` must list the other routers' stub networks with proto `ospf`
+  - [x] Adjacency on a shared segment: four VMs on one switch in one subnet, `show ospf` must list the other three as neighbours on each — confirmed 2026-12-04, all three `Full` in area 0.0.0.0
+  - [x] Routes install: `show routes` must list the other routers' stub networks with proto `ospf` — confirmed 2026-12-04, `10.10.{1,2,4}.0/24` learned via eth0
   - [ ] Multicast binding: with two OSPF interfaces, `tcpdump -i <each> proto 89` must show hellos egressing **both**, not only the one the 224.0.0.5 route selects
   - [ ] No duplicate hellos: with a static address also present in the kernel, `tcpdump` must show one hello per interval per interface, not two
   - [ ] Late DHCP lease: boot with the DHCP server unavailable, confirm the "no local interface address matches" warning, then start the server — within ~15s `show log` must carry `OSPFv2 interfaces changed ... now on <if>` and `show ospf` must populate, with no restart
   - [ ] Address removed: `delete interfaces ethernet <if> address <ip>/<len>` + `commit` — the neighbours on that interface must leave `show ospf` and their routes must leave `show routes`
   - [ ] No churn in steady state: `show log | match ospf` must not repeat the interface line every 15 seconds
+
+## 15. Operational `?` Help and Tab Completion
+The console completer and the SSH line editor each carried their own copy of the completion table
+and had drifted apart; both now read one table (`static_completions`), and `?` was brought back
+into step with what the `exec_*` handlers actually accept.
+
+- **Unit Tests:** `[x]` `every_completion_candidate_is_described_by_contextual_help`,
+  `update_image_help_and_completion_list_the_optional_modifiers`,
+  `monitor_traffic_completes_its_filter_keywords`,
+  `do_prefix_reuses_operational_contextual_help`,
+  `operational_help_matches_what_the_handlers_accept`
+- **Hardware / Live Commands:** run each pair on the console **and** over SSH; the two must agree.
+  - [ ] `update system image <url> ?` must list `sha256` and `allow-insecure-transport`; `<TAB>` in the same position must offer both
+  - [ ] `update system image <url> sha256 ?` must ask for `<digest>` only, and `<TAB>` must offer nothing
+  - [ ] `show ?` must list `bandwidth`, `wan-failover`, `vrrp`, `dns` and `vpn`, and `<TAB>` must complete each
+  - [ ] `show vpn ipsec ?` and `show bandwidth ?` must list their sub-options
+  - [ ] `monitor traffic eth0 ?` must list `tcp`, `udp`, `icmp`, `arp`, `port`, `host`
+  - [ ] `generate ?` and `generate wireguard ?` must list `wireguard` / `keypair`
+  - [ ] `ping <host> ?` must list `-c`
+  - [ ] In configuration mode, `do show system ?` must give the same output as `show system ?` in operational mode
+  - [ ] Over SSH, `speedtest wan <TAB>` must offer `size` and `parallel`, and `clear dhcp leases <TAB>` must offer `all` (both previously completed on the console only)
+  - [ ] `clear bandwidth <TAB>` must offer nothing — `clear` has no `bandwidth` sub-command
+  - [ ] `help` must list every `show` sub-command the handler accepts, and must not claim `curly` is a `show configuration` format
