@@ -178,7 +178,34 @@ Verify with `show bgp`.
 | `passive-interface <ifname>` | Interface | Advertises the interface's subnet without sending Hello packets. |
 | `default-information originate` | Flag | Advertises a default route (`0.0.0.0/0`) into OSPF. |
 
+**Which interfaces OSPF runs on.** A `network` statement is matched against every address an
+interface holds — both the statically configured ones and the addresses the kernel currently
+has, so an interface set to `address dhcp` is enabled once its lease is in range. Ethernet and
+bonding interfaces, their `vif` VLAN sub-interfaces (`eth0.201`), and bridges are all eligible.
+WireGuard is not: the link carries no multicast, so a hello sent there would never be heard.
+
+The daemon names its choices at startup, which is the first thing to check when no neighbour
+appears — `show log | match ospf` gives either
+
+```text
+ospf: OSPFv2 daemon started (router-id 10.0.0.1) on eth0(192.0.2.37/24), eth1(10.10.0.4/24)
+```
+
+or, when nothing matched,
+
+```text
+ospf: OSPF configured but no local interface address matches any area network statement
+```
+
 Verify with `show ospf`.
+
+> **Adjacency needs a shared segment, and shared subnets.** Hellos go to `224.0.0.5` with
+> TTL 1, so neighbours must sit on the same layer-2 network — a per-router isolated switch or
+> port group will never form an adjacency however the `network` statements are written. The
+> hello handler currently compares only the area ID, not the netmask or the timers, so routers
+> on *different* subnets over one wire will reach 2-Way and then fail to install each other's
+> routes, because the next hop is not on a connected subnet. Put every router on the segment in
+> one subnet.
 
 ### RIPv2 (`routing rip`)
 

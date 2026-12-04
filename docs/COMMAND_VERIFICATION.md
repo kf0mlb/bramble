@@ -120,3 +120,14 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
   - [ ] Existing config upgrade: a saved configuration using `dh-group 14` / `pfs dh-group14` must fail to load with a message naming the setting
   - [ ] eBGP multihop: `set routing bgp <asn> neighbor <ip> ebgp-multihop 4` to a neighbour two hops away; the session must establish, and `ss -tn` / a capture must show TTL 4 on the outgoing SYN
   - [ ] SNMPv3 level enforcement: with a user configured `auth` + `privacy`, an `snmpget -l noAuthNoPriv -u <user>` must get no response and increment the auth-failure counter; `-l authPriv` with the right keys must succeed
+
+## 14. OSPF Interface Selection
+- **Unit Tests:** `[x]` `a_static_address_inside_the_area_network_enables_the_interface`, `a_dhcp_interface_is_enabled_from_its_runtime_address`, `a_runtime_address_outside_the_area_network_does_not_enable_the_interface`, `vlan_bonding_and_bridge_interfaces_are_eligible`, `a_disabled_interface_or_vif_is_skipped`, `an_interface_is_enabled_once_even_when_matched_twice`, `wireguard_interfaces_are_not_eligible`
+- **Hardware / Live Commands:**
+  - [ ] Startup line names the interfaces: `show log | match ospf` must read `OSPFv2 daemon started (router-id <id>) on <if>(<ip>/<len>)...`, not just a count
+  - [ ] DHCP interface: with `set interfaces ethernet eth0 address dhcp` and an `area 0.0.0.0 network <lease subnet>`, eth0 must appear in that startup line once the lease is held
+  - [ ] VLAN interface: `set interfaces ethernet eth0 vif 201 address <ip>/<len>` + a matching network statement must enable `eth0.201`
+  - [ ] Adjacency on a shared segment: four VMs on one switch in one subnet, `show ospf` must list the other three as neighbours on each
+  - [ ] Routes install: `show routes` must list the other routers' stub networks with proto `ospf`
+  - [ ] Multicast binding: with two OSPF interfaces, `tcpdump -i <each> proto 89` must show hellos egressing **both**, not only the one the 224.0.0.5 route selects
+  - [ ] No duplicate hellos: with a static address also present in the kernel, `tcpdump` must show one hello per interval per interface, not two

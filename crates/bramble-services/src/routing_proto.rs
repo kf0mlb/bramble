@@ -722,38 +722,143 @@ struct OspfIface {
     area_id: Ipv4Addr,
 }
 
-fn ospf_enabled_interfaces(config: &Config) -> Vec<OspfIface> {
-    let mut out = Vec::new();
+/// Every enabled interface that can carry an IPv4 address, with its configured addresses.
+///
+/// Covers ethernet and bonding interfaces, their `vif` VLAN sub-interfaces (named
+/// `<parent>.<vid>`, matching what the dataplane creates), and bridges. WireGuard is left out on
+/// purpose: a WireGuard link carries no multicast, so an OSPF socket there could never hear a
+/// hello, and enabling one would only produce a neighbour that never comes up.
+fn addressable_interfaces(config: &Config) -> Vec<(String, &Vec<String>)> {
+    let mut out: Vec<(String, &Vec<String>)> = Vec::new();
+
+    for (ifname, eth) in &config.interfaces.ethernet {
+        if eth.disable {
+            continue;
+        }
+        out.push((ifname.clone(), &eth.address));
+        for (vid, vlan) in &eth.vif {
+            if !vlan.disable {
+                out.push((format!("{ifname}.{vid}"), &vlan.address));
+            }
+        }
+    }
+    for (ifname, bond) in &config.interfaces.bonding {
+        if bond.disable {
+            continue;
+        }
+        out.push((ifname.clone(), &bond.address));
+        for (vid, vlan) in &bond.vif {
+            if !vlan.disable {
+                out.push((format!("{ifname}.{vid}"), &vlan.address));
+            }
+        }
+    }
+    for (ifname, br) in &config.interfaces.bridge {
+        if !br.disable {
+            out.push((ifname.clone(), &br.address));
+        }
+    }
+
+    out
+}
+
+/// Parse the `a.b.c.d/len` entries of an address list, skipping anything that is not one.
+///
+/// `dhcp` lives in the same list as static addresses, so this is also what filters it out; the
+/// address a DHCP interface actually holds comes from the running kernel instead.
+fn parse_v4_addrs<'a>(addrs: impl IntoIterator<Item = &'a String>) -> Vec<(Ipv4Addr, u8)> {
+    addrs
+        .into_iter()
+        .filter_map(|a| {
+            let (ip_s, pfx_s) = a.split_once('/')?;
+            Some((ip_s.parse::<Ipv4Addr>().ok()?, pfx_s.parse::<u8>().ok()?))
+        })
+        .collect()
+}
+
+/// Decide which interfaces OSPF runs on.
+///
+/// `runtime` maps interface name to the addresses the kernel currently holds, as
+/// `query_interfaces` reports them; it is empty when that lookup is unavailable (non-Linux, or a
+/// failed query), in which case this falls back to the configured addresses alone.
+///
+/// Both sources are consulted because neither is sufficient on its own. The configuration is the
+/// only place a not-yet-created interface appears, but an interface configured `address dhcp`
+/// has no address there at all — its lease is held by the kernel and never written back to the
+/// config, so matching on configuration alone made a DHCP interface permanently invisible to
+/// OSPF no matter which `network` statement was written.
+fn ospf_enabled_interfaces(
+    config: &Config,
+    runtime: &HashMap<String, Vec<String>>,
+) -> Vec<OspfIface> {
+    let mut out: Vec<OspfIface> = Vec::new();
+    let ifaces = addressable_interfaces(config);
+
     for (aid_s, area_cfg) in &config.routing.ospf.area {
         let area_id = aid_s.parse::<Ipv4Addr>().unwrap_or(Ipv4Addr::UNSPECIFIED);
         for net_s in &area_cfg.network {
             let Some((net_ip, net_len)) = parse_v4_cidr(net_s) else {
                 continue;
             };
-            for (ifname, eth) in &config.interfaces.ethernet {
-                if eth.disable {
-                    continue;
+            for (ifname, cfg_addrs) in &ifaces {
+                let mut candidates = parse_v4_addrs(*cfg_addrs);
+                if let Some(live) = runtime.get(ifname) {
+                    candidates.extend(parse_v4_addrs(live));
                 }
-                for addr_s in &eth.address {
-                    let Some((ip_s, pfx_s)) = addr_s.split_once('/') else {
+                for (ip, pfx) in candidates {
+                    if !v4_in_cidr(ip, net_ip, net_len) {
                         continue;
-                    };
-                    let (Ok(ip), Ok(pfx)) = (ip_s.parse::<Ipv4Addr>(), pfx_s.parse::<u8>()) else {
-                        continue;
-                    };
-                    if v4_in_cidr(ip, net_ip, net_len) {
-                        out.push(OspfIface {
-                            ifname: ifname.clone(),
-                            local_ip: ip,
-                            prefix_len: pfx,
-                            area_id,
-                        });
                     }
+                    // Two `network` statements can cover the same address, and a static address
+                    // also shows up in the kernel's list. Either would otherwise open a second
+                    // socket on the interface and double every hello.
+                    if out
+                        .iter()
+                        .any(|o| &o.ifname == ifname && o.local_ip == ip && o.area_id == area_id)
+                    {
+                        continue;
+                    }
+                    out.push(OspfIface {
+                        ifname: ifname.clone(),
+                        local_ip: ip,
+                        prefix_len: pfx,
+                        area_id,
+                    });
                 }
             }
         }
     }
     out
+}
+
+/// Interface name -> live kernel addresses, for [`ospf_enabled_interfaces`].
+///
+/// An empty map means "ask the configuration instead", which is what happens off Linux and when
+/// the query fails; OSPF then behaves as it did before runtime addresses were consulted.
+#[cfg(target_os = "linux")]
+async fn runtime_interface_addrs(logger: &LogRingBuffer) -> HashMap<String, Vec<String>> {
+    match bramble_dataplane::linux::interfaces::query_interfaces_async().await {
+        Ok(ifaces) => ifaces
+            .into_iter()
+            .map(|i| (i.name, i.addresses))
+            .collect::<HashMap<_, _>>(),
+        Err(e) => {
+            logger.log(
+                SyslogLevel::Warning,
+                "ospf",
+                format!(
+                    "could not read live interface addresses ({e}); falling back to configured \
+                     addresses only, so a `dhcp` interface will not be enabled"
+                ),
+            );
+            HashMap::new()
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn runtime_interface_addrs(_logger: &LogRingBuffer) -> HashMap<String, Vec<String>> {
+    HashMap::new()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -814,7 +919,8 @@ pub async fn run_ospf_daemon(config: Config, status: DynamicRoutingStatus, logge
         .unwrap_or(Ipv4Addr::new(10, 0, 0, 1));
     let passive = ospf.passive_interface.clone();
 
-    let enabled = ospf_enabled_interfaces(&config);
+    let runtime = runtime_interface_addrs(&logger).await;
+    let enabled = ospf_enabled_interfaces(&config, &runtime);
     if enabled.is_empty() {
         logger.log(
             SyslogLevel::Warning,
@@ -827,13 +933,18 @@ pub async fn run_ospf_daemon(config: Config, status: DynamicRoutingStatus, logge
         }
     }
 
+    // Name the interfaces, not just the count. Which interface OSPF chose is the first thing
+    // worth knowing when no neighbour appears, and a count of 1 on a two-NIC box says nothing
+    // about whether it picked the one that reaches a peer.
+    let enabled_desc = enabled
+        .iter()
+        .map(|i| format!("{}({}/{})", i.ifname, i.local_ip, i.prefix_len))
+        .collect::<Vec<_>>()
+        .join(", ");
     logger.log(
         SyslogLevel::Info,
         "ospf",
-        format!(
-            "OSPFv2 daemon started (router-id {router_id}, {} interface(s))",
-            enabled.len()
-        ),
+        format!("OSPFv2 daemon started (router-id {router_id}) on {enabled_desc}"),
     );
 
     let local_networks: Vec<(Ipv4Addr, u8)> = enabled
@@ -937,11 +1048,24 @@ async fn run_ospf_interface_linux(
             &loop_flag as *const _ as *const libc::c_void,
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
         );
+        // Join and transmit on *this* interface. `imr_interface` was INADDR_ANY, which leaves
+        // the choice to the route for 224.0.0.5, so on a box with more than one OSPF interface
+        // every join landed on whichever one that route picked.
+        let local = libc::in_addr {
+            s_addr: u32::from_ne_bytes(iface.local_ip.octets()),
+        };
+        libc::setsockopt(
+            sock,
+            libc::IPPROTO_IP,
+            libc::IP_MULTICAST_IF,
+            &local as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::in_addr>() as libc::socklen_t,
+        );
         let mreq = libc::ip_mreq {
             imr_multiaddr: libc::in_addr {
                 s_addr: u32::from_ne_bytes(OSPF_ALL_SPF.octets()),
             },
-            imr_interface: libc::in_addr { s_addr: 0 },
+            imr_interface: local,
         };
         libc::setsockopt(
             sock,
@@ -1930,5 +2054,157 @@ mod tests {
             v4_network(Ipv4Addr::new(172, 30, 19, 5), 0),
             Ipv4Addr::new(0, 0, 0, 0)
         );
+    }
+
+    /// Build a config with one OSPF area covering `network`, and the given interface addresses.
+    fn ospf_config(network: &str, eth: &[(&str, &[&str])]) -> Config {
+        let mut cfg = Config::default();
+        cfg.routing.ospf.router_id = Some("10.0.0.1".into());
+        cfg.routing
+            .ospf
+            .area
+            .entry("0.0.0.0".into())
+            .or_default()
+            .network
+            .push(network.to_owned());
+        for (name, addrs) in eth {
+            let e = cfg
+                .interfaces
+                .ethernet
+                .entry((*name).to_owned())
+                .or_default();
+            e.address = addrs.iter().map(|a| (*a).to_owned()).collect();
+        }
+        cfg
+    }
+
+    fn names(ifaces: &[OspfIface]) -> Vec<String> {
+        ifaces.iter().map(|i| i.ifname.clone()).collect()
+    }
+
+    #[test]
+    fn a_static_address_inside_the_area_network_enables_the_interface() {
+        let cfg = ospf_config("10.10.0.0/24", &[("eth1", &["10.10.0.4/24"])]);
+        let got = ospf_enabled_interfaces(&cfg, &HashMap::new());
+        assert_eq!(names(&got), vec!["eth1"]);
+        assert_eq!(got[0].local_ip, Ipv4Addr::new(10, 10, 0, 4));
+        assert_eq!(got[0].prefix_len, 24);
+    }
+
+    /// A `dhcp` interface has no address in the configuration at all -- its lease lives in the
+    /// kernel and is never written back -- so matching on configuration alone left it
+    /// permanently out of OSPF whatever `network` statement was written.
+    #[test]
+    fn a_dhcp_interface_is_enabled_from_its_runtime_address() {
+        let cfg = ospf_config("192.0.2.0/24", &[("eth0", &["dhcp"])]);
+
+        assert!(
+            ospf_enabled_interfaces(&cfg, &HashMap::new()).is_empty(),
+            "with no runtime addresses there is nothing to match"
+        );
+
+        let runtime = HashMap::from([("eth0".to_owned(), vec!["192.0.2.37/24".to_owned()])]);
+        let got = ospf_enabled_interfaces(&cfg, &runtime);
+        assert_eq!(names(&got), vec!["eth0"]);
+        assert_eq!(got[0].local_ip, Ipv4Addr::new(192, 0, 2, 37));
+    }
+
+    #[test]
+    fn a_runtime_address_outside_the_area_network_does_not_enable_the_interface() {
+        let cfg = ospf_config("10.10.0.0/24", &[("eth0", &["dhcp"])]);
+        let runtime = HashMap::from([("eth0".to_owned(), vec!["192.0.2.37/24".to_owned()])]);
+        assert!(ospf_enabled_interfaces(&cfg, &runtime).is_empty());
+    }
+
+    #[test]
+    fn vlan_bonding_and_bridge_interfaces_are_eligible() {
+        let mut cfg = ospf_config("10.10.0.0/24", &[("eth0", &["10.10.0.1/24"])]);
+        cfg.interfaces
+            .ethernet
+            .get_mut("eth0")
+            .unwrap()
+            .vif
+            .entry(201)
+            .or_default()
+            .address = vec!["10.10.0.2/24".into()];
+        cfg.interfaces
+            .bonding
+            .entry("bond0".into())
+            .or_default()
+            .address = vec!["10.10.0.3/24".into()];
+        cfg.interfaces
+            .bonding
+            .get_mut("bond0")
+            .unwrap()
+            .vif
+            .entry(10)
+            .or_default()
+            .address = vec!["10.10.0.4/24".into()];
+        cfg.interfaces
+            .bridge
+            .entry("br0".into())
+            .or_default()
+            .address = vec!["10.10.0.5/24".into()];
+
+        let got = names(&ospf_enabled_interfaces(&cfg, &HashMap::new()));
+        for want in ["eth0", "eth0.201", "bond0", "bond0.10", "br0"] {
+            assert!(got.contains(&want.to_owned()), "{want} missing from {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_disabled_interface_or_vif_is_skipped() {
+        let mut cfg = ospf_config("10.10.0.0/24", &[("eth0", &["10.10.0.1/24"])]);
+        cfg.interfaces
+            .ethernet
+            .get_mut("eth0")
+            .unwrap()
+            .vif
+            .entry(201)
+            .or_default()
+            .address = vec!["10.10.0.2/24".into()];
+        cfg.interfaces
+            .ethernet
+            .get_mut("eth0")
+            .unwrap()
+            .vif
+            .get_mut(&201)
+            .unwrap()
+            .disable = true;
+        assert_eq!(
+            names(&ospf_enabled_interfaces(&cfg, &HashMap::new())),
+            vec!["eth0"]
+        );
+
+        cfg.interfaces.ethernet.get_mut("eth0").unwrap().disable = true;
+        assert!(ospf_enabled_interfaces(&cfg, &HashMap::new()).is_empty());
+    }
+
+    /// A static address also appears in the kernel's list, and two `network` statements can
+    /// cover the same address. Either would otherwise open a second socket and double the hellos.
+    #[test]
+    fn an_interface_is_enabled_once_even_when_matched_twice() {
+        let mut cfg = ospf_config("10.10.0.0/24", &[("eth1", &["10.10.0.4/24"])]);
+        cfg.routing
+            .ospf
+            .area
+            .get_mut("0.0.0.0")
+            .unwrap()
+            .network
+            .push("10.10.0.0/16".into());
+        let runtime = HashMap::from([("eth1".to_owned(), vec!["10.10.0.4/24".to_owned()])]);
+        assert_eq!(names(&ospf_enabled_interfaces(&cfg, &runtime)), vec!["eth1"]);
+    }
+
+    /// WireGuard carries no multicast, so an OSPF socket there could never hear a hello.
+    #[test]
+    fn wireguard_interfaces_are_not_eligible() {
+        let mut cfg = ospf_config("10.20.0.0/24", &[]);
+        cfg.interfaces
+            .wireguard
+            .entry("wg0".into())
+            .or_default()
+            .address = vec!["10.20.0.1/24".into()];
+        assert!(ospf_enabled_interfaces(&cfg, &HashMap::new()).is_empty());
     }
 }

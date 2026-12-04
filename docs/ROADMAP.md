@@ -107,6 +107,7 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [ ] Static route and ECMP withdrawal on delete; honour `static route distance`
 - [ ] Real `action reject` (`nf_tables` reject verdict instead of a silent `drop`)
 - [ ] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF
+- [ ] OSPF Hello validation per RFC 2328 §10.5 — reject a Hello whose network mask, HelloInterval or RouterDeadInterval disagrees with the receiving interface, instead of forming a 2-Way adjacency whose routes cannot install
 - [ ] Ship or remove IPv6 RA / DHCPv6-PD — no stubs in a 1.0 schema
 - [ ] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
 - [ ] CI check that every schema leaf has a reader outside `bramble-config`, so a setting cannot be accepted and then ignored

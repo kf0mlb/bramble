@@ -113,6 +113,8 @@ What does not exist: a proper link-state database, DR/BDR election, Database Des
 
 Consequences: Bramble will form adjacencies with another Bramble and exchange reachability. It will **not** interoperate correctly with a conformant OSPF speaker in a non-trivial topology, and it will not converge correctly around a failure that requires recomputing a shortest-path tree. Treat OSPF as a lab feature. A full RFC 2328 implementation is the goal — see [the roadmap](../ROADMAP.md).
 
+One part of that gap bites earlier than the rest. RFC 2328 §10.5 requires a received Hello to be rejected when its network mask, HelloInterval or RouterDeadInterval disagree with the receiving interface's; Bramble checks only the area ID. Two routers on one wire in different subnets will therefore reach 2-Way and then fail to install each other's routes, because the next hop is not on a connected subnet — a more confusing failure than refusing the adjacency outright would be. Keep every router on a segment in the same subnet.
+
 ### BGP-4
 
 Sessions, OPEN/UPDATE/KEEPALIVE/NOTIFICATION, and route installation (tagged `RTPROT_BGP`, 186) with withdrawal on teardown all work. There is no route-map or policy engine: no prefix lists, no AS-path filtering, no local-pref or MED manipulation. Everything received is accepted; everything configured as a network is advertised.
