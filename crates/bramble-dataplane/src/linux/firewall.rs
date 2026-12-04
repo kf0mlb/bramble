@@ -101,12 +101,40 @@ fn proto_number(proto: &str) -> Result<u8, DataplaneError> {
     }
 }
 
-/// Apply a compiled [`FirewallPlan`] atomically to the `inet bramble` `nf_tables` table.
+/// Apply a compiled [`FirewallPlan`] to the `inet bramble` `nf_tables` table.
+///
+/// # Atomicity
+///
+/// Without flowtable offload the whole apply is one `nf_tables` transaction - `add table`,
+/// `delete table`, `add table`, then every chain and rule - so the kernel either swaps in the new
+/// ruleset wholesale or rejects it and leaves the previous one untouched. There is no window in
+/// which the box is unfiltered.
+///
+/// With flowtable offload enabled, `create_flowtable` has to send its own netlink message, and
+/// the flowtable it creates would be destroyed by a `delete table` in a later batch. That path
+/// therefore still tears the table down, creates the flowtable, and sends the rules in a second
+/// transaction. Two things narrow the risk: the batch is built (and so the plan fully validated)
+/// before anything is torn down, and if the second transaction is rejected the table is left empty
+/// - fail *open* - so [`install_emergency_deny_all`] replaces it with a deny-all ruleset instead.
 pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     let table_name = cstr(TABLE_NAME)?;
     let table = Table::new(&table_name, ProtoFamily::Inet);
 
-    // Step 1: Ensure `inet bramble` exists, then atomically delete and recreate it.
+    let want_flowtable = plan.flowtable_offload != bramble_config::FlowtableOffloadMode::Off
+        && !plan.iface_to_zone.is_empty();
+
+    if !want_flowtable {
+        // One transaction. Every `?` below fires while the batch is still being assembled in
+        // userspace, so a malformed plan is rejected without the kernel being touched at all.
+        let batch = build_ruleset_batch(plan, &table, true, false)?;
+        return send_batch(batch.finalize());
+    }
+
+    // Validate the plan by building the batch and discarding it. A bad CIDR or port must not be
+    // discovered after the table has already been flushed.
+    let _ = build_ruleset_batch(plan, &table, false, true)?;
+
+    // Ensure `inet bramble` exists, then delete and recreate it.
     let mut init_batch = Batch::new();
     init_batch.add(&table, MsgType::Add);
     send_batch(init_batch.finalize())?;
@@ -116,27 +144,54 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     reset_batch.add(&table, MsgType::Add);
     send_batch(reset_batch.finalize())?;
 
-    // Step 2: Create flowtable BEFORE adding `flow offload @ft_fastpath` rules.
-    let mut flowtable_ready = false;
-    if plan.flowtable_offload != bramble_config::FlowtableOffloadMode::Off
-        && !plan.iface_to_zone.is_empty()
-    {
-        let devs: Vec<&str> = plan.iface_to_zone.keys().map(String::as_str).collect();
-        let hw = plan.flowtable_offload == bramble_config::FlowtableOffloadMode::Hardware;
-        if create_flowtable(&devs, hw).is_ok() {
-            flowtable_ready = true;
-        } else if hw && create_flowtable(&devs, false).is_ok() {
-            flowtable_ready = true;
-        }
-    }
+    // From here the table is empty: any failure leaves the box unfiltered unless we fail closed.
+    let devs: Vec<&str> = plan.iface_to_zone.keys().map(String::as_str).collect();
+    let hw = plan.flowtable_offload == bramble_config::FlowtableOffloadMode::Hardware;
+    let flowtable_ready =
+        create_flowtable(&devs, hw).is_ok() || (hw && create_flowtable(&devs, false).is_ok());
 
+    let result = build_ruleset_batch(plan, &table, false, flowtable_ready)
+        .and_then(|batch| send_batch(batch.finalize()));
+
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) => match install_emergency_deny_all() {
+            Ok(()) => Err(DataplaneError::Nftables(format!(
+                "firewall apply failed ({e}); an emergency deny-all ruleset was installed in its place"
+            ))),
+            Err(fallback) => Err(DataplaneError::Nftables(format!(
+                "firewall apply failed ({e}) and the emergency deny-all fallback also failed ({fallback}); the system may be unfiltered"
+            ))),
+        },
+    }
+}
+
+/// Build the full chain/rule transaction for `plan`.
+///
+/// `reset_table` prepends `add`/`delete`/`add` of the table itself, which makes the returned batch
+/// a complete self-contained replacement of the ruleset. `flowtable_ready` says whether a
+/// `flow offload @ft_fastpath` rule may be emitted into the forward chain.
+fn build_ruleset_batch<'a>(
+    plan: &FirewallPlan,
+    table: &'a Table,
+    reset_table: bool,
+    flowtable_ready: bool,
+) -> Result<Batch, DataplaneError> {
     let mut batch = Batch::new();
+
+    if reset_table {
+        // `add` first so the `delete` cannot fail on a table that does not exist yet; the trailing
+        // `add` recreates it empty. All three are part of the same transaction.
+        batch.add(table, MsgType::Add);
+        batch.add(table, MsgType::Del);
+        batch.add(table, MsgType::Add);
+    }
 
     // Create object chains (`obj_<name>_s` / `_d`) before zone-pair chains so rules can jump to them.
     for obj_name in &plan.object_names {
         for suffix in ["s", "d"] {
             let cname = cstr(&format!("obj_{obj_name}_{suffix}"))?;
-            let chain = Chain::new(&cname, &table);
+            let chain = Chain::new(&cname, table);
             batch.add(&chain, MsgType::Add);
         }
     }
@@ -145,7 +200,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     let mut chain_objs: Vec<(Chain<'_>, &ZoneChain)> = Vec::with_capacity(plan.zone_chains.len());
     for zc in &plan.zone_chains {
         let cname = cstr(&zc.chain_name)?;
-        let chain = Chain::new(&cname, &table);
+        let chain = Chain::new(&cname, table);
         batch.add(&chain, MsgType::Add);
         chain_objs.push((chain, zc));
     }
@@ -164,7 +219,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
 
     // Base chains: input, forward, output.
     let input_name = cstr("input")?;
-    let mut input_chain = Chain::new(&input_name, &table);
+    let mut input_chain = Chain::new(&input_name, table);
     input_chain.set_hook(Hook::In, PRI_FILTER);
     input_chain.set_type(ChainType::Filter);
     input_chain.set_policy(Policy::Drop);
@@ -187,7 +242,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     }
 
     let forward_name = cstr("forward")?;
-    let mut forward_chain = Chain::new(&forward_name, &table);
+    let mut forward_chain = Chain::new(&forward_name, table);
     forward_chain.set_hook(Hook::Forward, PRI_FILTER);
     forward_chain.set_type(ChainType::Filter);
     forward_chain.set_policy(Policy::Drop);
@@ -219,7 +274,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     }
 
     let output_name = cstr("output")?;
-    let mut output_chain = Chain::new(&output_name, &table);
+    let mut output_chain = Chain::new(&output_name, table);
     output_chain.set_hook(Hook::Out, PRI_FILTER);
     output_chain.set_type(ChainType::Filter);
     output_chain.set_policy(Policy::Accept);
@@ -238,7 +293,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     // NAT chains (if any SNAT, DNAT, or Hairpin rules exist).
     if !plan.snat_rules.is_empty() || !plan.hairpin_lan_interfaces.is_empty() {
         let post_name = cstr("postrouting")?;
-        let mut post_chain = Chain::new(&post_name, &table);
+        let mut post_chain = Chain::new(&post_name, table);
         post_chain.set_hook(Hook::PostRouting, PRI_NAT_SRC);
         post_chain.set_type(ChainType::Nat);
         post_chain.set_policy(Policy::Accept);
@@ -305,7 +360,7 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
 
     if !plan.dnat_rules.is_empty() {
         let pre_name = cstr("prerouting")?;
-        let mut pre_chain = Chain::new(&pre_name, &table);
+        let mut pre_chain = Chain::new(&pre_name, table);
         pre_chain.set_hook(Hook::PreRouting, PRI_NAT_DST);
         pre_chain.set_type(ChainType::Nat);
         pre_chain.set_policy(Policy::Accept);
@@ -376,14 +431,55 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
         }
     }
 
-    send_batch(batch.finalize())?;
+    Ok(batch)
+}
 
-    Ok(())
+/// Replace the `inet bramble` table with a minimal deny-all ruleset.
+///
+/// Used only when a firewall apply has already torn the real table down and then failed, which
+/// would otherwise leave the box forwarding and accepting everything. Loopback and
+/// established/related traffic are still accepted so an in-flight console or SSH session survives
+/// long enough for an operator to fix the configuration; forwarding is dropped outright.
+pub fn install_emergency_deny_all() -> Result<(), DataplaneError> {
+    let table_name = cstr(TABLE_NAME)?;
+    let table = Table::new(&table_name, ProtoFamily::Inet);
+
+    let mut batch = Batch::new();
+    batch.add(&table, MsgType::Add);
+    batch.add(&table, MsgType::Del);
+    batch.add(&table, MsgType::Add);
+
+    let input_name = cstr("input")?;
+    let mut input_chain = Chain::new(&input_name, &table);
+    input_chain.set_hook(Hook::In, PRI_FILTER);
+    input_chain.set_type(ChainType::Filter);
+    input_chain.set_policy(Policy::Drop);
+    batch.add(&input_chain, MsgType::Add);
+    add_lo_accept(&mut batch, &input_chain, true)?;
+    add_conntrack_rules(&mut batch, &input_chain)?;
+
+    let forward_name = cstr("forward")?;
+    let mut forward_chain = Chain::new(&forward_name, &table);
+    forward_chain.set_hook(Hook::Forward, PRI_FILTER);
+    forward_chain.set_type(ChainType::Filter);
+    forward_chain.set_policy(Policy::Drop);
+    batch.add(&forward_chain, MsgType::Add);
+
+    let output_name = cstr("output")?;
+    let mut output_chain = Chain::new(&output_name, &table);
+    output_chain.set_hook(Hook::Out, PRI_FILTER);
+    output_chain.set_type(ChainType::Filter);
+    output_chain.set_policy(Policy::Accept);
+    batch.add(&output_chain, MsgType::Add);
+
+    send_batch(batch.finalize())
 }
 
 fn expand_protocols(proto: Option<&str>) -> Result<Vec<Option<u8>>, DataplaneError> {
     match proto {
         None => Ok(vec![None]),
+        // `all` is the schema's "do not constrain the protocol" value, same as leaving it unset.
+        Some(p) if p.eq_ignore_ascii_case("all") => Ok(vec![None]),
         Some(p) if p.eq_ignore_ascii_case("tcp_udp") || p.eq_ignore_ascii_case("tcp/udp") => {
             Ok(vec![Some(6), Some(17)])
         }
@@ -395,17 +491,31 @@ fn add_ip_match(rule: &mut Rule<'_>, ip: IpAddr, is_src: bool) {
     let _ = add_cidr_match(rule, &ip.to_string(), is_src);
 }
 
-fn add_l4_dport_match(
+/// Emit a transport-layer port match for `port_spec`, which is either `<port>` or `<start>-<end>`.
+///
+/// The L4 header is selected from `pnum` so that a UDP rule matches `udp sport`/`udp dport` rather
+/// than silently comparing TCP header offsets.
+fn add_l4_port_match(
     rule: &mut Rule<'_>,
     pnum: Option<u8>,
     port_spec: &str,
+    is_src: bool,
 ) -> Result<(), DataplaneError> {
-    let push_dport = |r: &mut Rule<'_>| {
-        if pnum == Some(17) {
-            r.add_expr(&nft_expr!(payload udp dport));
-        } else {
-            r.add_expr(&nft_expr!(payload tcp dport));
-        }
+    // ICMP and friends have no port numbers; reading the TCP header offsets there would match
+    // arbitrary payload bytes.
+    if let Some(p) = pnum
+        && p != 6
+        && p != 17
+    {
+        return Err(DataplaneError::Nftables(format!(
+            "protocol number {p} has no ports, but port `{port_spec}` was configured"
+        )));
+    }
+    let push_port = |r: &mut Rule<'_>| match (pnum, is_src) {
+        (Some(17), true) => r.add_expr(&nft_expr!(payload udp sport)),
+        (Some(17), false) => r.add_expr(&nft_expr!(payload udp dport)),
+        (_, true) => r.add_expr(&nft_expr!(payload tcp sport)),
+        (_, false) => r.add_expr(&nft_expr!(payload tcp dport)),
     };
     if let Some((start_s, end_s)) = port_spec.split_once('-') {
         let start: u16 = start_s
@@ -416,19 +526,32 @@ fn add_l4_dport_match(
             .trim()
             .parse()
             .map_err(|_| DataplaneError::Nftables(format!("invalid port range `{port_spec}`")))?;
-        push_dport(rule);
+        if start > end {
+            return Err(DataplaneError::Nftables(format!(
+                "invalid port range `{port_spec}`: start is greater than end"
+            )));
+        }
+        push_port(rule);
         rule.add_expr(&Cmp::new(CmpOp::Gte, &start.to_be_bytes()[..]));
-        push_dport(rule);
+        push_port(rule);
         rule.add_expr(&Cmp::new(CmpOp::Lte, &end.to_be_bytes()[..]));
     } else {
         let port: u16 = port_spec
             .trim()
             .parse()
             .map_err(|_| DataplaneError::Nftables(format!("invalid port `{port_spec}`")))?;
-        push_dport(rule);
+        push_port(rule);
         rule.add_expr(&Cmp::new(CmpOp::Eq, &port.to_be_bytes()[..]));
     }
     Ok(())
+}
+
+fn add_l4_dport_match(
+    rule: &mut Rule<'_>,
+    pnum: Option<u8>,
+    port_spec: &str,
+) -> Result<(), DataplaneError> {
+    add_l4_port_match(rule, pnum, port_spec, false)
 }
 
 fn add_dnat_l4_and_action(
@@ -810,13 +933,19 @@ impl Expression for NftLimit {
     }
 }
 
-fn add_static_match_exprs(rule: &mut Rule<'_>, cfg: &FirewallRule) -> Result<(), DataplaneError> {
-    if let Some(proto) = &cfg.protocol
-        && proto != "all"
-    {
-        let pnum = proto_number(proto)?;
+/// Emit the match expressions for one (protocol, source-port, destination-port) combination of a
+/// policy rule. A rule listing several ports, or `protocol tcp_udp`, expands into one `nf_tables`
+/// rule per combination - see [`add_policy_rule`].
+fn add_static_match_exprs(
+    rule: &mut Rule<'_>,
+    cfg: &FirewallRule,
+    pnum: Option<u8>,
+    sport: Option<&str>,
+    dport: Option<&str>,
+) -> Result<(), DataplaneError> {
+    if let Some(p) = pnum {
         rule.add_expr(&nft_expr!(meta l4proto));
-        rule.add_expr(&Cmp::new(CmpOp::Eq, &[pnum][..]));
+        rule.add_expr(&Cmp::new(CmpOp::Eq, &[p][..]));
     }
     if let Some(src) = &cfg.source.address {
         add_cidr_match(rule, src, true)?;
@@ -824,16 +953,31 @@ fn add_static_match_exprs(rule: &mut Rule<'_>, cfg: &FirewallRule) -> Result<(),
     if let Some(dst) = &cfg.destination.address {
         add_cidr_match(rule, dst, false)?;
     }
-    if let Some(port_str) = cfg.destination.port.first() {
-        let port: u16 = port_str.parse().map_err(|_| {
-            DataplaneError::Nftables(format!("invalid destination port `{port_str}`"))
-        })?;
-        rule.add_expr(&nft_expr!(payload tcp dport));
-        rule.add_expr(&Cmp::new(CmpOp::Eq, &port.to_be_bytes()[..]));
+    if let Some(sp) = sport {
+        add_l4_port_match(rule, pnum, sp, true)?;
+    }
+    if let Some(dp) = dport {
+        add_l4_port_match(rule, pnum, dp, false)?;
     }
     Ok(())
 }
 
+/// One `None` entry when no ports are configured, otherwise one entry per configured port.
+fn port_variants(ports: &[String]) -> Vec<Option<&str>> {
+    if ports.is_empty() {
+        vec![None]
+    } else {
+        ports.iter().map(|p| Some(p.as_str())).collect()
+    }
+}
+
+/// Compile one configured policy rule into `nf_tables` rules.
+///
+/// A single configured rule can name several protocols (`tcp_udp`) and several source and
+/// destination ports. `nf_tables` has no "match any of these" form for a bare `Cmp`, so the rule is
+/// expanded into the cartesian product: one emitted rule per (protocol, source port, destination
+/// port) combination. With no protocol and no ports that product is a single combination, which is
+/// the common case.
 fn add_policy_rule<'a>(
     batch: &mut Batch,
     chain: &'a Chain<'a>,
@@ -854,9 +998,58 @@ fn add_policy_rule<'a>(
         obj_chains.push(format!("obj_geo_{geo}_d"));
     }
 
+    let protos = expand_protocols(cfg.protocol.as_deref())?;
+    let sports = port_variants(&cfg.source.port);
+    let dports = port_variants(&cfg.destination.port);
+
+    // A port match has to read a TCP or UDP header, so it needs a protocol to read it from.
+    // Silently emitting a TCP match for a rule with no protocol is how the shipped default
+    // `lan -> local` DNS rule (udp/53) ended up never matching, so refuse it loudly instead.
+    if protos == vec![None] && (sports != vec![None] || dports != vec![None]) {
+        return Err(DataplaneError::Nftables(
+            "firewall rule matches a port but sets no protocol; set `protocol tcp`, `udp`, or `tcp_udp`"
+                .to_string(),
+        ));
+    }
+
+    for pnum in &protos {
+        for sport in &sports {
+            for dport in &dports {
+                emit_policy_variant(
+                    batch,
+                    chain,
+                    cfg,
+                    log_prefix,
+                    &obj_chains,
+                    *pnum,
+                    *sport,
+                    *dport,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Emit the `nf_tables` rule(s) for one combination produced by [`add_policy_rule`].
+///
+/// Without EDL/GeoIP objects this is a single rule. With them it is a jump chain: a first rule that
+/// clears the packet mark and jumps to the first object chain, one relay rule per further object
+/// chain, and a final rule carrying the counter, log and verdict.
+#[allow(clippy::too_many_arguments)]
+fn emit_policy_variant<'a>(
+    batch: &mut Batch,
+    chain: &'a Chain<'a>,
+    cfg: &FirewallRule,
+    log_prefix: &str,
+    obj_chains: &[String],
+    pnum: Option<u8>,
+    sport: Option<&str>,
+    dport: Option<&str>,
+) -> Result<(), DataplaneError> {
     if obj_chains.is_empty() {
         let mut rule = Rule::new(chain);
-        add_static_match_exprs(&mut rule, cfg)?;
+        add_static_match_exprs(&mut rule, cfg, pnum, sport, dport)?;
         if let Some(pps) = cfg.rate_limit_per_sec {
             rule.add_expr(&NftLimit {
                 rate: u64::from(pps),
@@ -877,7 +1070,7 @@ fn add_policy_rule<'a>(
     }
 
     let mut first = Rule::new(chain);
-    add_static_match_exprs(&mut first, cfg)?;
+    add_static_match_exprs(&mut first, cfg, pnum, sport, dport)?;
     first.add_expr(&Immediate::new(&0u32.to_ne_bytes()[..], Register::Reg1));
     first.add_expr(&nft_expr!(meta mark set));
     first.add_expr(&Verdict::Jump {
@@ -1138,4 +1331,47 @@ fn add_cidr_match(rule: &mut Rule<'_>, cidr: &str, is_src: bool) -> Result<(), D
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_protocols_covers_schema_values() {
+        assert_eq!(expand_protocols(None).unwrap(), vec![None]);
+        assert_eq!(expand_protocols(Some("all")).unwrap(), vec![None]);
+        assert_eq!(expand_protocols(Some("tcp")).unwrap(), vec![Some(6)]);
+        assert_eq!(expand_protocols(Some("udp")).unwrap(), vec![Some(17)]);
+        assert_eq!(expand_protocols(Some("icmp")).unwrap(), vec![Some(1)]);
+        assert_eq!(
+            expand_protocols(Some("tcp_udp")).unwrap(),
+            vec![Some(6), Some(17)]
+        );
+        assert_eq!(
+            expand_protocols(Some("tcp/udp")).unwrap(),
+            vec![Some(6), Some(17)]
+        );
+        assert!(expand_protocols(Some("sctp")).is_err());
+    }
+
+    #[test]
+    fn port_variants_yields_one_none_when_empty() {
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(port_variants(&empty), vec![None]);
+
+        let ports = vec!["53".to_string(), "5353".to_string()];
+        assert_eq!(port_variants(&ports), vec![Some("53"), Some("5353")]);
+    }
+
+    /// `tcp_udp` with two destination ports has to become four `nf_tables` rules.
+    #[test]
+    fn protocol_and_port_product_is_the_rule_count() {
+        let protos = expand_protocols(Some("tcp_udp")).unwrap();
+        let src: Vec<String> = Vec::new();
+        let dst = vec!["53".to_string(), "853".to_string()];
+        let sports = port_variants(&src);
+        let dports = port_variants(&dst);
+        assert_eq!(protos.len() * sports.len() * dports.len(), 4);
+    }
 }
