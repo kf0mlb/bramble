@@ -47,6 +47,36 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
    - **Setup 2:** VLAN-Segmented Prosumer Edge (PPPoE/VLAN WAN, LAN/Guest/IoT VLANs, SQM/CAKE, Hairpin NAT, WireGuard, mDNS, DDNS)
    - **Setup 3:** Dual-WAN Failover + Policy-Based Routing (Multi-ISP SMB Edge with EDL/GeoIP, NetFlow, Prometheus)
    - **Setup 4:** High-Availability Active/Passive Pair + Site-to-Site VPN (LACP `bond0`, VRRP, DHCP sync, IPsec IKEv2, OSPF)
+7. **[Architecture & Internals](07-architecture-and-internals.md)**
+   - Crate layout and the dependency graph; the pure-Rust, no-shelling-out design rule
+   - Boot sequence from `/init` to a reconciled dataplane
+   - The configuration pipeline: candidate vs. running, the path engine, renderers, the revision store
+   - `nf_tables` table and chain structure, and the single-transaction firewall apply
+   - Service lifecycle, the Tokio concurrency rules, A/B slots, and where state lives
+8. **[Installation & Hardware Requirements](08-installation-and-hardware.md)**
+   - Minimum hardware, reference platforms (ZimaBoard, QEMU, Hyper-V), NIC driver list
+   - Disk layout, building the image, flashing, first boot, default credentials
+9. **[Upgrades & Recovery](09-upgrades-and-recovery.md)**
+   - The A/B slot model and `update system image`, including digest pinning
+   - What bundle verification does and does not prove
+   - The boot watchdog, configuration backup/restore, and every recovery path
+10. **[REST & WebSocket API Reference](10-api-reference.md)**
+    - Enabling the listener, bearer-token authentication, per-route privilege levels
+    - Configuration, operational state, tools, and the live telemetry WebSocket
+11. **[Development & Testing](11-development-and-testing.md)**
+    - Building, static musl binaries, the cross-platform `#[cfg(target_os = "linux")]` trap
+    - What the tests cover, the netns and QEMU harnesses, CI
+    - The checklist every new configuration feature has to satisfy
+12. **[Feature Status & Known Limitations](12-feature-status-and-limitations.md)**
+    - Complete / partial / stub status for every feature, with the gaps spelled out
+13. **[Security & Hardening](13-security-and-hardening.md)**
+    - Current posture, privilege levels, a deployment hardening checklist
+    - Threat model (in scope and out), the hardening roadmap, and the bar for 1.0
+
+---
+
+> [!IMPORTANT]
+> Bramble today is a **homelab and lab-network router**, and production capability is the goal rather than a current claim. Read [Security & Hardening](13-security-and-hardening.md) and [Feature Status & Known Limitations](12-feature-status-and-limitations.md) before putting it at an edge that matters.
 
 ---
 

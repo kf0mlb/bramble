@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../assets/mascot-operational.png" alt="Otis Bramble" width="120" />
+</p>
+
 # 3. Firewall & NAT
 
 Bramble uses a **zone-based firewall** compiled directly to a single dual-stack `inet bramble` `nf_tables` table using verdict maps (`vmap`) for $O(1)$ zone lookup.
@@ -50,7 +54,7 @@ Rules are evaluated in ascending numeric order (`rule 10`, `rule 20`, ...). The 
 | `default-action <action>` | `accept`, `drop`, `reject` | `drop` | Action taken when no numbered rule matches. |
 | `rule <num> action <action>` | `accept`, `drop`, `reject` | `drop` | Verdict for packets matching this rule. |
 | `rule <num> description <text>` | String | Unset | Human-readable rule label shown in `show firewall statistics`. |
-| `rule <num> protocol <proto>` | `tcp`, `udp`, `icmp`, `all` | Any | Layer-4 protocol filter. |
+| `rule <num> protocol <proto>` | `tcp`, `udp`, `tcp_udp`, `icmp`, `icmpv6`, `all` | Any | Layer-4 protocol filter. Required when the rule matches a port. |
 | `rule <num> log <enable\|disable>` | `enable`, `disable` | `disable` | Enables per-rule `nf_tables` kernel logging (viewable in `show log`). |
 | `rule <num> limit <n\|n/sec>` | Positive integer (e.g. `50/sec`) | Unset | Token-bucket rate limit in packets per second. |
 | `rule <num> source address <addr>` | IP, CIDR, or `@group` | Any | Match source IP/CIDR or address-group. |
@@ -58,6 +62,18 @@ Rules are evaluated in ascending numeric order (`rule 10`, `rule 20`, ...). The 
 | `rule <num> source edl <name>` | EDL name | Unset | Match source IP against an External Dynamic List set. |
 | `rule <num> source geoip <name>` | GeoIP name | Unset | Match source IP against a GeoIP/ASN prefix set. |
 | `rule <num> destination ...` | Same as `source` | Any | Match destination `address`, `port`, `edl`, or `geoip`. |
+
+### How ports compile
+
+A port match has to read a TCP or UDP header, so a rule that sets `source port` or `destination port` **must** also set `protocol`. The compiler reads the UDP header for `protocol udp` and the TCP header for `protocol tcp`. A port set without a protocol is rejected at `commit` rather than silently compiled as a TCP match.
+
+A rule listing several ports, or using `protocol tcp_udp`, expands into one `nf_tables` rule per combination — `tcp_udp` with two destination ports becomes four rules. Ranges are written `<start>-<end>` (for example `8000-8010`) and compile to a `>=` / `<=` pair. `protocol icmp` or `icmpv6` with a port is rejected, since neither has port numbers.
+
+> [!WARNING]
+> **`action reject` currently behaves as `drop`.** The compiler maps both to the `nf_tables` drop verdict, so a rejected packet is silently discarded with no ICMP unreachable or TCP RST. Traffic *is* blocked — the block is just not announced. Use `drop` so the configuration says what the box does. Tracked in [Feature Status](12-feature-status-and-limitations.md).
+
+> [!IMPORTANT]
+> Name your internet-facing zone **`wan`**, exactly. Bogon/martian protection applies to interfaces in a zone with that literal name, and hairpin NAT masquerades back onto interfaces in zones *not* named `wan`. A zone called `internet` or `uplink` gets neither behaviour.
 
 **Example (Allow LAN -> WAN, Allow SSH/Web UI from LAN -> Local):**
 

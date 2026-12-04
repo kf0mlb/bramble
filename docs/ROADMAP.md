@@ -71,7 +71,9 @@
 ## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Telemetry
 - [x] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
 - [x] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
-- [x] Dynamic routing (OSPF / BGP / RIP), ECMP / weighted multipath WAN load balancing, and IPv6 RA / DHCPv6-PD
+- [x] ECMP / weighted multipath WAN load balancing
+- [~] Dynamic routing — BGP-4 sessions and route installation work; RIPv2 learns, installs, and withdraws; **OSPFv2 is Hello/adjacency plus a simplified flood, not RFC 2328** (no LSDB, DR/BDR election, DD exchange, or SPF). See [Feature Status](wiki/12-feature-status-and-limitations.md).
+- [ ] IPv6 RA / DHCPv6-PD — **stubs.** The schema, encoders, and CLI exist; nothing is transmitted.
 - [x] mDNS / SSDP reflector across VLANs/zones
 - [x] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint
 
@@ -87,3 +89,22 @@
 - [x] Operational diagnostics (`ping`, `traceroute`, `show firewall`, `show conntrack`, `reboot`/`poweroff`)
 - [x] SSH server embedded in `brambled` (`russh`) for remote CLI access
 - [x] Local user accounts & authentication (`system login user`) to protect console and SSH access
+- [x] Privilege levels (`admin` / `operator` / `read-only`) enforced on the console, SSH, and every REST route
+- [x] Secret redaction on every read path (REST API, `show configuration commands`, `compare`)
+- [x] Single-transaction firewall apply with a fail-closed emergency deny-all fallback
+- [x] Protocol-aware firewall port matching (UDP/TCP headers, port ranges, source ports, `tcp_udp` expansion)
+- [x] Mandatory upgrade-bundle manifest digests, `https://`-only by default, out-of-band digest pinning
+
+## Milestone 11 (1.0.0) — Production Readiness
+See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the full bar and rationale.
+
+- [ ] TLS on the REST API (self-signed by default, configurable cert/key)
+- [ ] Signed upgrade bundles verified against a release key embedded in the image
+- [ ] Forced password change on first login for the seeded `admin` account
+- [ ] Authentication rate limiting and lockout on SSH, console, and the API
+- [ ] Configuration audit log recording account, source, and timestamp per commit
+- [ ] Kernel-path test coverage in CI (netns harness on every push)
+- [ ] Static route and ECMP withdrawal on delete; honour `static route distance`
+- [ ] Real `action reject` (`nf_tables` reject verdict instead of a silent `drop`)
+- [ ] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF
+- [ ] Ship or remove IPv6 RA / DHCPv6-PD — no stubs in a 1.0 schema

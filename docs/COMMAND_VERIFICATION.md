@@ -87,3 +87,21 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 
 ## 11. Milestone 9 (`0.9.0`) — REST & WebSocket API
 - [ ] Management API (`set service api enable true`, `show api`, `POST /api/v1/auth/login`, `GET /api/v1/config`, `GET /api/v1/ws`)
+
+## 12. Security Hardening Pass
+- **Unit Tests:** `[x]` `expand_protocols_covers_schema_values`, `port_variants_yields_one_none_when_empty`, `protocol_and_port_product_is_the_rule_count`, `redacted_config_drops_every_stored_credential`, `diff_reports_credential_changes_without_printing_them`, `show_commands_redacts_but_keeps_structure`, `user_levels_round_trip_and_keep_an_admin`, `commit_rejects_a_config_with_no_admin_user`, `read_only_shell_can_show_but_not_configure`, `operator_shell_can_clear_but_not_configure`, `admin_shell_is_unrestricted`, `api_route_levels_default_to_admin_for_writes`, `rip_next_hop_and_metric_rules`, upgrade-bundle verification cases
+- **Hardware / Live Commands:**
+  - [ ] UDP port matching: `set firewall policy from lan to local rule 30 protocol udp` + `destination port 53` + `commit`, then `nslookup example.com 10.10.1.1` from a LAN client
+  - [ ] Port range: `set firewall policy from lan to wan rule 40 protocol tcp` + `destination port 8000-8010` + `commit`, verify `nft list ruleset` shows a `>=`/`<=` pair
+  - [ ] `tcp_udp` expansion: `set ... protocol tcp_udp` + two destination ports, verify four rules are emitted
+  - [ ] Port with no protocol is refused: `set ... destination port 53` with no `protocol` + `commit` must fail with a clear message
+  - [ ] Privilege levels: `set system login user noc level operator` + `commit`, SSH in as `noc`, confirm `configure` is denied and `show`/`clear` work
+  - [ ] Read-only: `set system login user viewer level read-only`, confirm `clear log` and `reboot` are denied
+  - [ ] Last-admin guard: `set system login user admin level read-only` + `commit` must fail
+  - [ ] API 403: log in as `viewer`, `POST /api/v1/config/set` must return `403`
+  - [ ] Redaction: `GET /api/v1/config` must contain no WireGuard private key or password hash; `show configuration commands` must show `password "<redacted>"`
+  - [ ] Upgrade pinning: `update system image <url> sha256 <wrong-digest>` must fail; with the correct digest must succeed
+  - [ ] Insecure transport: `update system image http://...` must be refused without `allow-insecure-transport`
+  - [ ] Bundle without a manifest digest must be refused
+  - [ ] RIP installation: `show routes` must list RIP-learned prefixes with proto `rip` after a neighbour advertises them
+  - [ ] IPv6 stub honesty: configure `routing ipv6 ra`, confirm `show log` carries a `warning` naming the interface and no success banner

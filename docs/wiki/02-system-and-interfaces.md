@@ -42,6 +42,7 @@ Bramble's embedded SSH server (`russh`) and console login authenticate against `
 | `set system login user <name> password <plaintext>` | String | Hashes `<plaintext>` with Argon2id and stores the hash. |
 | `set system login user <name> encrypted-password <hash>` | Argon2id PHC string | Stores a pre-hashed password verbatim (useful when importing configs). |
 | `set system login user <name> ssh-key "<openssh-key>"` | `ssh-ed25519 ...`, `ssh-rsa ...`, `ecdsa-sha2-...`, `sk-ssh-...` | Adds an authorized OpenSSH public key for key-based SSH login. |
+| `set system login user <name> level <level>` | `admin`, `operator`, `read-only` | Privilege level. Defaults to `admin` when unset. |
 | `set system login banner pre-login "<text>"` | String (`\n` supported) | Displayed before the authentication prompt. |
 | `set system login banner motd "<text>"` | String (`\n` supported) | Message of the Day displayed after login. |
 | `set system login banner post-login "<text>"` | String (`\n` supported) | Displayed immediately after successful authentication. |
@@ -51,6 +52,8 @@ Bramble's embedded SSH server (`russh`) and console login authenticate against `
 ```text
 bramble# set system login user admin password "Correct-Horse-Battery!"
 bramble# set system login user admin ssh-key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey admin@workstation"
+bramble# set system login user noc password "Monitoring-Only-Please"
+bramble# set system login user noc level operator
 bramble# set system login banner motd "Authorized access only.\nManaged by Bramble."
 bramble# commit
 ```
@@ -64,12 +67,34 @@ system {
             motd "Authorized access only.\nManaged by Bramble."
         }
         user admin {
-            encrypted-password "********"
+            encrypted-password <redacted>
+            level admin
             ssh-key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey admin@workstation"
+        }
+        user noc {
+            encrypted-password <redacted>
+            level operator
         }
     }
 }
 ```
+
+### Privilege levels
+
+| Level | Can | Cannot |
+| :--- | :--- | :--- |
+| `read-only` | Operational `show`, `monitor`, `ping`, `traceroute`, `speedtest`; every API `GET` | Change anything, clear anything |
+| `operator` | All of the above, plus `clear`, `generate`, `backup config`, and diagnostic API routes | Enter configuration mode, upgrade, restore, reboot |
+| `admin` | Everything | — |
+
+The levels are a ladder: each includes everything below it. Enforcement is server-side on the console, SSH, and every API route.
+
+> [!IMPORTANT]
+> **An account with no `level` is `admin`.** That keeps configurations written before levels existed working unchanged, but it means a new account you forget to classify has full control. Set it explicitly.
+>
+> `commit` refuses a configuration in which no account is `admin` — demoting the last one would make configuration mode unreachable.
+
+See [Security & Hardening](13-security-and-hardening.md) for the full capability breakdown and a deployment checklist.
 
 ---
 
