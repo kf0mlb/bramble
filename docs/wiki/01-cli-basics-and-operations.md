@@ -231,10 +231,27 @@ Tests either **WAN** throughput (via HTTPS) or **LAN** TCP throughput between tw
 
 ```text
 bramble> speedtest wan size 25 parallel 4
-Testing WAN latency...
-Downloading 25 MB across 4 stream(s)...
-Uploading 25 MB across 4 stream(s)...
+Running WAN speedtest (Cloudflare, 4 parallel stream(s))...
+  Probing latency (1 warm-up + 5 samples)...
+  Latency:  avg 11.8 ms (min 11.2 ms, max 12.9 ms), connect 143.6 ms
+  Testing download (24 MB across 4 stream(s))...
+  Download: 912.44 Mbps (24.0 MB in 0.21s)
+  Testing upload (12 MB across 4 stream(s))...
+  Upload:   38.17 Mbps (12.0 MB in 2.52s)
 ```
+
+`size` is the **download** total; it is divided across the streams and rounded down, so `size 25 parallel 4` transfers 6 MB per stream (24 MB), and each stream uploads half what it downloaded. Per-stream size is capped at 95 MB.
+
+What the numbers mean:
+
+| Figure | Covers | Excludes |
+| :--- | :--- | :--- |
+| `connect` | DNS, TCP handshake, TLS handshake — a cold connection, measured once | — |
+| `Latency` | Round trips on an already-open connection | Connection setup (reported as `connect`) |
+| `Download` | Bytes read from the response body, from first byte to last, across all streams | DNS, handshakes, time to first byte |
+| `Upload` | Bytes handed to the connection, from first chunk to last, across all streams | Handshakes, the server's processing, the response |
+
+Throughput is bytes moved divided by the window from the earliest stream start to the latest stream end, so it is marginally conservative when stream handshakes finish at different moments. Downloads request `accept-encoding: identity`, so the byte count is what crossed the link rather than what a compressed body expanded to.
 
 #### `monitor system` & `monitor traffic`
 - `monitor system`: Opens an `htop`-style live TUI on the console (or 1-second streaming status updates over SSH) showing CPU, memory, disk, and per-interface RX/TX rates. Press `q` or `Ctrl+C` to exit.

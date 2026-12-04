@@ -157,3 +157,24 @@ into step with what the `exec_*` handlers actually accept.
   - [ ] Over SSH, `speedtest wan <TAB>` must offer `size` and `parallel`, and `clear dhcp leases <TAB>` must offer `all` (both previously completed on the console only)
   - [ ] `clear bandwidth <TAB>` must offer nothing — `clear` has no `bandwidth` sub-command
   - [ ] `help` must list every `show` sub-command the handler accepts, and must not claim `curly` is a `show configuration` format
+
+## 16. `speedtest wan` Measurement
+The download clock used to start in the parent thread the moment the barrier released, so DNS,
+the TCP handshake and the TLS handshake were all billed to the transfer. The upload figure was
+the constant the worker had been handed, not bytes anyone observed, and its clock ran until the
+server had replied. Each stream now times only its own body transfer, and the upload body goes
+through a counting reader.
+
+- **Unit Tests:** `[x]` `parallel_spans_aggregate_over_the_whole_transfer_window`,
+  `a_span_covers_only_the_marked_window`,
+  `spans_that_never_moved_report_no_time_instead_of_dividing_by_zero`,
+  `the_upload_payload_counts_and_times_what_was_actually_read`,
+  `the_upload_payload_sends_exactly_the_requested_bytes`
+- **Hardware / Live Commands:**
+  - [ ] Download figure rises: on the same link, `speedtest wan` must report a higher download than 0.10.0 did, by roughly the handshake time as a fraction of the run — the gap should widen as `size` shrinks
+  - [ ] Sanity against a known link: on a connection whose rate is known from the ISP or a second tool, download must land within ~10% rather than consistently low
+  - [ ] Latency line: must carry a separate `connect` figure, and `avg`/`min`/`max` must now sit close together instead of `max` being an outlier
+  - [ ] Upload figure rises and the byte count matches: `Upload: … (N MB …)` must equal `per_stream_up_mb × streams`, and the rate must exceed what 0.10.0 reported on the same link
+  - [ ] Upload against a slow uplink: on a link slower than ~10 Mbps, the reported upload must not collapse toward zero the way it did when the server's response was inside the window
+  - [ ] Memory: `speedtest wan size 1520 parallel 16` must not grow RSS by hundreds of MB — the payload is now a 64 KB chunk a stream, not the whole body
+  - [ ] `tcpdump`/counter cross-check: bytes on the WAN interface during the download phase must be close to the reported MB, not ~1000× smaller (which would mean a compressed body was being counted after decompression)
