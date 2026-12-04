@@ -122,7 +122,7 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
   - [ ] SNMPv3 level enforcement: with a user configured `auth` + `privacy`, an `snmpget -l noAuthNoPriv -u <user>` must get no response and increment the auth-failure counter; `-l authPriv` with the right keys must succeed
 
 ## 14. OSPF Interface Selection
-- **Unit Tests:** `[x]` `a_static_address_inside_the_area_network_enables_the_interface`, `a_dhcp_interface_is_enabled_from_its_runtime_address`, `a_runtime_address_outside_the_area_network_does_not_enable_the_interface`, `vlan_bonding_and_bridge_interfaces_are_eligible`, `a_disabled_interface_or_vif_is_skipped`, `an_interface_is_enabled_once_even_when_matched_twice`, `wireguard_interfaces_are_not_eligible`
+- **Unit Tests:** `[x]` `a_static_address_inside_the_area_network_enables_the_interface`, `a_dhcp_interface_is_enabled_from_its_runtime_address`, `a_runtime_address_outside_the_area_network_does_not_enable_the_interface`, `vlan_bonding_and_bridge_interfaces_are_eligible`, `a_disabled_interface_or_vif_is_skipped`, `an_interface_is_enabled_once_even_when_matched_twice`, `wireguard_interfaces_are_not_eligible`, `the_enabled_set_changes_only_when_an_address_appears_or_moves`, `dropping_an_interface_forgets_its_neighbours_and_their_routes`
 - **Hardware / Live Commands:**
   - [ ] Startup line names the interfaces: `show log | match ospf` must read `OSPFv2 daemon started (router-id <id>) on <if>(<ip>/<len>)...`, not just a count
   - [ ] DHCP interface: with `set interfaces ethernet eth0 address dhcp` and an `area 0.0.0.0 network <lease subnet>`, eth0 must appear in that startup line once the lease is held
@@ -131,3 +131,6 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
   - [ ] Routes install: `show routes` must list the other routers' stub networks with proto `ospf`
   - [ ] Multicast binding: with two OSPF interfaces, `tcpdump -i <each> proto 89` must show hellos egressing **both**, not only the one the 224.0.0.5 route selects
   - [ ] No duplicate hellos: with a static address also present in the kernel, `tcpdump` must show one hello per interval per interface, not two
+  - [ ] Late DHCP lease: boot with the DHCP server unavailable, confirm the "no local interface address matches" warning, then start the server — within ~15s `show log` must carry `OSPFv2 interfaces changed ... now on <if>` and `show ospf` must populate, with no restart
+  - [ ] Address removed: `delete interfaces ethernet <if> address <ip>/<len>` + `commit` — the neighbours on that interface must leave `show ospf` and their routes must leave `show routes`
+  - [ ] No churn in steady state: `show log | match ospf` must not repeat the interface line every 15 seconds

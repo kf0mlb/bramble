@@ -592,6 +592,14 @@ pub const OSPF_PROTO: i32 = 89;
 pub const OSPF_ALL_SPF: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 5);
 const OSPF_HELLO_INTERVAL: u64 = 10;
 const OSPF_DEAD_INTERVAL: u64 = 40;
+/// How often the daemon re-reads interface addresses and reconsiders which to run on.
+///
+/// An interface's address is not fixed at boot: a DHCP lease can arrive after the daemon has
+/// started, and the routing daemons come up alongside the DHCP client rather than after it. One
+/// evaluation at startup therefore loses a race it has no way to detect, and the interface stays
+/// out until something restarts the daemon. Well under the dead interval so a late interface
+/// joins before a peer would have given up on it.
+const OSPF_IFACE_RESCAN_SECS: u64 = 15;
 
 fn rfc1071_checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = 0;
@@ -714,7 +722,7 @@ fn v4_in_cidr(ip: Ipv4Addr, net: Ipv4Addr, prefix_len: u8) -> bool {
 
 /// A local interface enabled for OSPF by an `area <id> network <cidr>` statement matching one of
 /// its configured addresses.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct OspfIface {
     ifname: String,
     local_ip: Ipv4Addr,
@@ -889,6 +897,59 @@ struct OspfNeighborEntry {
 type OspfNeighborMap = Arc<Mutex<HashMap<(String, Ipv4Addr), OspfNeighborEntry>>>;
 type OspfLearnedRoutes = Arc<Mutex<HashMap<(String, Ipv4Addr), Vec<(Ipv4Addr, u8)>>>>;
 
+/// Forget every neighbour on `ifname` and withdraw the routes they taught us.
+///
+/// Called when an interface stops being OSPF-enabled — its address was removed, or a DHCP lease
+/// expired into a different subnet. Without this the neighbours would sit in `show ospf` with a
+/// dead timer nobody is running, and their routes would stay in the kernel forever: the
+/// dead-interval aging that normally withdraws them lives in the per-interface task, which is
+/// precisely what has just been stopped.
+async fn drop_interface_state(
+    ifname: &str,
+    neighbors: &OspfNeighborMap,
+    learned: &OspfLearnedRoutes,
+    status: &DynamicRoutingStatus,
+    logger: &LogRingBuffer,
+) {
+    let gone: Vec<Ipv4Addr> = {
+        let mut guard = neighbors.lock().expect("ospf neighbor lock");
+        let mut gone = Vec::new();
+        guard.retain(|(n, nbr_ip), _| {
+            if n == ifname {
+                gone.push(*nbr_ip);
+                false
+            } else {
+                true
+            }
+        });
+        gone
+    };
+
+    for nbr_ip in &gone {
+        let routes = learned
+            .lock()
+            .expect("ospf learned-routes lock")
+            .remove(&(ifname.to_owned(), *nbr_ip));
+        for (net, len) in routes.unwrap_or_default() {
+            let _ = bramble_dataplane::withdraw_dynamic_route_async(
+                &format!("{net}/{len}"),
+                IpAddr::V4(*nbr_ip),
+                bramble_dataplane::RTPROT_OSPF,
+            )
+            .await;
+        }
+        logger.log(
+            SyslogLevel::Warning,
+            "ospf",
+            format!("neighbor {nbr_ip} on `{ifname}` Down (interface left OSPF)"),
+        );
+    }
+
+    if !gone.is_empty() {
+        rebuild_ospf_status(neighbors, status);
+    }
+}
+
 fn rebuild_ospf_status(neighbors: &OspfNeighborMap, status: &DynamicRoutingStatus) {
     let guard = neighbors.lock().expect("ospf neighbor lock");
     let snap: Vec<OspfNeighborStatus> = guard
@@ -919,73 +980,110 @@ pub async fn run_ospf_daemon(config: Config, status: DynamicRoutingStatus, logge
         .unwrap_or(Ipv4Addr::new(10, 0, 0, 1));
     let passive = ospf.passive_interface.clone();
 
-    let runtime = runtime_interface_addrs(&logger).await;
-    let enabled = ospf_enabled_interfaces(&config, &runtime);
-    if enabled.is_empty() {
-        logger.log(
-            SyslogLevel::Warning,
-            "ospf",
-            "OSPF configured but no local interface address matches any area network statement"
-                .to_string(),
-        );
-        loop {
-            tokio::time::sleep(Duration::from_secs(3600)).await;
-        }
-    }
-
-    // Name the interfaces, not just the count. Which interface OSPF chose is the first thing
-    // worth knowing when no neighbour appears, and a count of 1 on a two-NIC box says nothing
-    // about whether it picked the one that reaches a peer.
-    let enabled_desc = enabled
-        .iter()
-        .map(|i| format!("{}({}/{})", i.ifname, i.local_ip, i.prefix_len))
-        .collect::<Vec<_>>()
-        .join(", ");
-    logger.log(
-        SyslogLevel::Info,
-        "ospf",
-        format!("OSPFv2 daemon started (router-id {router_id}) on {enabled_desc}"),
-    );
-
-    let local_networks: Vec<(Ipv4Addr, u8)> = enabled
-        .iter()
-        .map(|i| (v4_network(i.local_ip, i.prefix_len), i.prefix_len))
-        .collect();
-
     let neighbors: OspfNeighborMap = Arc::new(Mutex::new(HashMap::new()));
     let learned: OspfLearnedRoutes = Arc::new(Mutex::new(HashMap::new()));
 
-    for iface in enabled {
-        let is_passive = passive.iter().any(|p| p == &iface.ifname);
-        let iface_net = v4_network(iface.local_ip, iface.prefix_len);
-        let flood_networks: Vec<(Ipv4Addr, u8)> = local_networks
-            .iter()
-            .copied()
-            .filter(|&(n, l)| !(n == iface_net && l == iface.prefix_len))
-            .collect();
-        let nb = neighbors.clone();
-        let lr = learned.clone();
-        let st = status.clone();
-        let log = logger.clone();
-        #[cfg(target_os = "linux")]
-        tokio::spawn(run_ospf_interface_linux(
-            iface,
-            router_id,
-            is_passive,
-            flood_networks,
-            nb,
-            lr,
-            st,
-            log,
-        ));
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (iface, is_passive, flood_networks, nb, lr, st, log);
-        }
-    }
+    let mut running: Vec<OspfIface> = Vec::new();
+    let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let mut warned_empty = false;
+    let mut first_pass = true;
 
     loop {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
+        let runtime = runtime_interface_addrs(&logger).await;
+        let enabled = ospf_enabled_interfaces(&config, &runtime);
+
+        // `first_pass` forces one trip through here even when nothing is enabled, so a
+        // configuration that matches no interface still says so once; after that only a real
+        // change does anything.
+        if first_pass || enabled != running {
+            // Respawn the whole set rather than diffing it. `flood_networks` is derived from
+            // every enabled interface, so an interface appearing changes what the others should
+            // advertise; patching the set in place would leave the existing tasks flooding a
+            // stale list. The set changes rarely — a lease arriving, an address removed — and an
+            // adjacency re-forms within a hello interval, so the churn is cheap and the result
+            // is always self-consistent.
+            for h in handles.drain(..) {
+                h.abort();
+            }
+            for old in &running {
+                if !enabled.iter().any(|n| n.ifname == old.ifname) {
+                    drop_interface_state(&old.ifname, &neighbors, &learned, &status, &logger).await;
+                }
+            }
+
+            if enabled.is_empty() {
+                // Only once per transition: this loop runs every few seconds and the condition
+                // is usually a standing misconfiguration, not news.
+                if !warned_empty {
+                    logger.log(
+                        SyslogLevel::Warning,
+                        "ospf",
+                        "OSPF configured but no local interface address matches any area network \
+                         statement"
+                            .to_string(),
+                    );
+                    warned_empty = true;
+                }
+            } else {
+                warned_empty = false;
+                // Name the interfaces, not just the count. Which interface OSPF chose is the
+                // first thing worth knowing when no neighbour appears, and a count of 1 on a
+                // two-NIC box says nothing about whether it picked the one that reaches a peer.
+                let desc = enabled
+                    .iter()
+                    .map(|i| format!("{}({}/{})", i.ifname, i.local_ip, i.prefix_len))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                logger.log(
+                    SyslogLevel::Info,
+                    "ospf",
+                    if first_pass {
+                        format!("OSPFv2 daemon started (router-id {router_id}) on {desc}")
+                    } else {
+                        format!("OSPFv2 interfaces changed (router-id {router_id}), now on {desc}")
+                    },
+                );
+
+                let local_networks: Vec<(Ipv4Addr, u8)> = enabled
+                    .iter()
+                    .map(|i| (v4_network(i.local_ip, i.prefix_len), i.prefix_len))
+                    .collect();
+
+                for iface in enabled.iter().cloned() {
+                    let is_passive = passive.iter().any(|p| p == &iface.ifname);
+                    let iface_net = v4_network(iface.local_ip, iface.prefix_len);
+                    let flood_networks: Vec<(Ipv4Addr, u8)> = local_networks
+                        .iter()
+                        .copied()
+                        .filter(|&(n, l)| !(n == iface_net && l == iface.prefix_len))
+                        .collect();
+                    let nb = neighbors.clone();
+                    let lr = learned.clone();
+                    let st = status.clone();
+                    let log = logger.clone();
+                    #[cfg(target_os = "linux")]
+                    handles.push(tokio::spawn(run_ospf_interface_linux(
+                        iface,
+                        router_id,
+                        is_passive,
+                        flood_networks,
+                        nb,
+                        lr,
+                        st,
+                        log,
+                    )));
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = (iface, is_passive, flood_networks, nb, lr, st, log);
+                    }
+                }
+            }
+
+            running = enabled;
+            first_pass = false;
+        }
+
+        tokio::time::sleep(Duration::from_secs(OSPF_IFACE_RESCAN_SECS)).await;
     }
 }
 
@@ -2194,6 +2292,77 @@ mod tests {
             .push("10.10.0.0/16".into());
         let runtime = HashMap::from([("eth1".to_owned(), vec!["10.10.0.4/24".to_owned()])]);
         assert_eq!(names(&ospf_enabled_interfaces(&cfg, &runtime)), vec!["eth1"]);
+    }
+
+    /// The daemon re-evaluates on a timer and acts only when the answer changes, so the
+    /// comparison it makes has to notice a late DHCP lease and ignore a steady state.
+    #[test]
+    fn the_enabled_set_changes_only_when_an_address_appears_or_moves() {
+        let cfg = ospf_config("192.0.2.0/24", &[("eth0", &["dhcp"])]);
+        let none = HashMap::new();
+        let leased = HashMap::from([("eth0".to_owned(), vec!["192.0.2.37/24".to_owned()])]);
+        let renumbered = HashMap::from([("eth0".to_owned(), vec!["192.0.2.38/24".to_owned()])]);
+
+        let before = ospf_enabled_interfaces(&cfg, &none);
+        let after = ospf_enabled_interfaces(&cfg, &leased);
+        assert_ne!(before, after, "a lease arriving must be seen as a change");
+        assert_eq!(
+            after,
+            ospf_enabled_interfaces(&cfg, &leased),
+            "a steady state must not look like a change, or the daemon respawns every tick"
+        );
+        assert_ne!(
+            after,
+            ospf_enabled_interfaces(&cfg, &renumbered),
+            "the same interface on a new address must be seen as a change"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_an_interface_forgets_its_neighbours_and_their_routes() {
+        let neighbors: OspfNeighborMap = Arc::new(Mutex::new(HashMap::new()));
+        let learned: OspfLearnedRoutes = Arc::new(Mutex::new(HashMap::new()));
+        let status = DynamicRoutingStatus::default();
+        let logger = LogRingBuffer::new(16);
+
+        let gone_nbr = Ipv4Addr::new(192, 0, 2, 9);
+        let kept_nbr = Ipv4Addr::new(10, 10, 0, 2);
+        {
+            let mut g = neighbors.lock().unwrap();
+            for (ifname, ip) in [("eth0", gone_nbr), ("eth1", kept_nbr)] {
+                g.insert(
+                    (ifname.to_owned(), ip),
+                    OspfNeighborEntry {
+                        router_id: ip,
+                        area: Ipv4Addr::UNSPECIFIED,
+                        state: OspfNbrState::Full,
+                        last_seen: Instant::now(),
+                    },
+                );
+            }
+            let mut l = learned.lock().unwrap();
+            l.insert(
+                ("eth0".to_owned(), gone_nbr),
+                vec![(Ipv4Addr::new(10, 10, 9, 0), 24)],
+            );
+            l.insert(
+                ("eth1".to_owned(), kept_nbr),
+                vec![(Ipv4Addr::new(10, 10, 2, 0), 24)],
+            );
+        }
+
+        drop_interface_state("eth0", &neighbors, &learned, &status, &logger).await;
+
+        let n = neighbors.lock().unwrap();
+        assert!(!n.contains_key(&("eth0".to_owned(), gone_nbr)));
+        assert!(
+            n.contains_key(&("eth1".to_owned(), kept_nbr)),
+            "an unrelated interface must be left alone"
+        );
+        let l = learned.lock().unwrap();
+        assert!(!l.contains_key(&("eth0".to_owned(), gone_nbr)));
+        assert!(l.contains_key(&("eth1".to_owned(), kept_nbr)));
+        assert_eq!(status.snapshot().ospf_neighbors.len(), 1);
     }
 
     /// WireGuard carries no multicast, so an OSPF socket there could never hear a hello.

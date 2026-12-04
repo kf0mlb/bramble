@@ -184,7 +184,13 @@ has, so an interface set to `address dhcp` is enabled once its lease is in range
 bonding interfaces, their `vif` VLAN sub-interfaces (`eth0.201`), and bridges are all eligible.
 WireGuard is not: the link carries no multicast, so a hello sent there would never be heard.
 
-The daemon names its choices at startup, which is the first thing to check when no neighbour
+This is re-evaluated every 15 seconds, not just at startup. A DHCP lease often arrives after the
+routing daemons are already up, so a one-time check at boot would lose that race and leave the
+interface out until something restarted the daemon. An interface that gains a matching address
+later is picked up; one that loses its address is dropped, its neighbours forgotten and the
+routes they taught withdrawn.
+
+The daemon names its choices, which is the first thing to check when no neighbour
 appears — `show log | match ospf` gives either
 
 ```text
@@ -195,6 +201,12 @@ or, when nothing matched,
 
 ```text
 ospf: OSPF configured but no local interface address matches any area network statement
+```
+
+and, when the set changes later,
+
+```text
+ospf: OSPFv2 interfaces changed (router-id 10.0.0.1), now on eth0(192.0.2.37/24), eth1(10.10.0.4/24)
 ```
 
 Verify with `show ospf`.
