@@ -6,9 +6,76 @@
 use std::collections::BTreeMap;
 
 use bramble_config::schema::{
-    Config, DestNatRule, FirewallAction, FirewallRule, FlowtableOffloadMode, PolicyConfig,
-    SourceNatRule,
+    Config, DestNatRule, FirewallAction, FirewallGroups, FirewallRule, FlowtableOffloadMode,
+    PolicyConfig, SourceNatRule,
 };
+
+/// Resolve a `@group` reference to its members, or return the literal value unchanged.
+///
+/// An unknown or empty group yields the literal `@name` back, which fails downstream with a clear
+/// parse error. `Config::validate` rejects both cases before a commit gets this far, so this is
+/// the belt to that braces: a plan compiled from an unvalidated config still fails loudly rather
+/// than silently matching nothing.
+fn resolve_group<'a>(members: Option<&'a Vec<String>>, value: &'a str) -> Vec<String> {
+    match members {
+        Some(list) if !list.is_empty() => list.clone(),
+        _ => vec![value.to_owned()],
+    }
+}
+
+/// Every concrete value a rule endpoint's address can take, expanding one `@group` reference.
+fn address_variants(groups: &FirewallGroups, address: Option<&String>) -> Vec<Option<String>> {
+    match address {
+        None => vec![None],
+        Some(a) => match a.strip_prefix('@') {
+            None => vec![Some(a.clone())],
+            Some(name) => resolve_group(groups.address_group.get(name), a)
+                .into_iter()
+                .map(Some)
+                .collect(),
+        },
+    }
+}
+
+/// Every concrete port a rule endpoint matches, expanding any `@group` references in place.
+///
+/// Ports are already a list that the `nf_tables` backend expands into one rule per entry, so a
+/// group here just makes the list longer rather than duplicating the rule.
+fn port_values(groups: &FirewallGroups, ports: &[String]) -> Vec<String> {
+    ports
+        .iter()
+        .flat_map(|p| match p.strip_prefix('@') {
+            None => vec![p.clone()],
+            Some(name) => resolve_group(groups.port_group.get(name), p),
+        })
+        .collect()
+}
+
+/// Expand the `@group` references in one configured rule into concrete rules.
+///
+/// Source and destination addresses each hold a single value, so a group reference there has to
+/// duplicate the rule: `source @lan-hosts` against `destination @servers` yields the cartesian
+/// product. All copies keep the configured rule id, so they share a log prefix and are counted
+/// together — the same way the backend's protocol and port expansion already behaves.
+fn expand_rule_groups(groups: &FirewallGroups, rule: &FirewallRule) -> Vec<FirewallRule> {
+    let src_addrs = address_variants(groups, rule.source.address.as_ref());
+    let dst_addrs = address_variants(groups, rule.destination.address.as_ref());
+    let src_ports = port_values(groups, &rule.source.port);
+    let dst_ports = port_values(groups, &rule.destination.port);
+
+    let mut out = Vec::with_capacity(src_addrs.len() * dst_addrs.len());
+    for sa in &src_addrs {
+        for da in &dst_addrs {
+            let mut r = rule.clone();
+            r.source.address = sa.clone();
+            r.destination.address = da.clone();
+            r.source.port = src_ports.clone();
+            r.destination.port = dst_ports.clone();
+            out.push(r);
+        }
+    }
+    out
+}
 
 /// Compiled `inet bramble` firewall + NAT plan ready for atomic `nf_tables` application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,11 +144,15 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
                 None => FirewallAction::Drop,
             };
 
-            let rules = explicit
+            let rules: Vec<(u32, FirewallRule)> = explicit
                 .map(|p| {
                     p.rules
                         .iter()
-                        .map(|(id, r)| (*id, r.clone()))
+                        .flat_map(|(id, r)| {
+                            expand_rule_groups(&config.firewall.group, r)
+                                .into_iter()
+                                .map(move |expanded| (*id, expanded))
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
@@ -139,5 +210,97 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         wan_bogon_protection: config.firewall.wan_bogon_protection,
         flowtable_offload: config.firewall.flowtable_offload,
         object_names,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bramble_config::schema::RuleEndpoint;
+
+    fn groups(addr: &[(&str, &[&str])], port: &[(&str, &[&str])]) -> FirewallGroups {
+        let mut g = FirewallGroups::default();
+        for (name, members) in addr {
+            g.address_group.insert(
+                (*name).to_owned(),
+                members.iter().map(|m| (*m).to_owned()).collect(),
+            );
+        }
+        for (name, members) in port {
+            g.port_group.insert(
+                (*name).to_owned(),
+                members.iter().map(|m| (*m).to_owned()).collect(),
+            );
+        }
+        g
+    }
+
+    fn rule(src: Option<&str>, dst: Option<&str>, dports: &[&str]) -> FirewallRule {
+        FirewallRule {
+            action: FirewallAction::Accept,
+            protocol: Some("tcp".to_owned()),
+            source: RuleEndpoint {
+                address: src.map(str::to_owned),
+                ..RuleEndpoint::default()
+            },
+            destination: RuleEndpoint {
+                address: dst.map(str::to_owned),
+                port: dports.iter().map(|p| (*p).to_owned()).collect(),
+                ..RuleEndpoint::default()
+            },
+            ..FirewallRule::default()
+        }
+    }
+
+    #[test]
+    fn a_rule_without_group_references_is_passed_through_unchanged() {
+        let g = groups(&[("servers", &["10.0.0.1/32"])], &[]);
+        let r = rule(Some("192.0.2.0/24"), None, &["443"]);
+        let out = expand_rule_groups(&g, &r);
+        assert_eq!(out, vec![r]);
+    }
+
+    #[test]
+    fn an_address_group_becomes_one_rule_per_member() {
+        let g = groups(&[("servers", &["10.0.0.1/32", "10.0.0.2/32"])], &[]);
+        let out = expand_rule_groups(&g, &rule(None, Some("@servers"), &["443"]));
+        let addrs: Vec<_> = out
+            .iter()
+            .map(|r| r.destination.address.clone().unwrap())
+            .collect();
+        assert_eq!(addrs, vec!["10.0.0.1/32", "10.0.0.2/32"]);
+    }
+
+    #[test]
+    fn groups_on_both_endpoints_yield_the_cartesian_product() {
+        let g = groups(
+            &[
+                ("clients", &["192.0.2.1/32", "192.0.2.2/32"]),
+                ("servers", &["10.0.0.1/32", "10.0.0.2/32", "10.0.0.3/32"]),
+            ],
+            &[],
+        );
+        let out = expand_rule_groups(&g, &rule(Some("@clients"), Some("@servers"), &[]));
+        assert_eq!(out.len(), 6);
+    }
+
+    #[test]
+    fn a_port_group_lengthens_the_port_list_instead_of_duplicating_the_rule() {
+        // The nf_tables backend already emits one rule per port, so a port group does not need
+        // to multiply the rule the way an address group does.
+        let g = groups(&[], &[("web", &["80", "443", "8443"])]);
+        let out = expand_rule_groups(&g, &rule(None, None, &["@web", "22"]));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].destination.port, vec!["80", "443", "8443", "22"]);
+    }
+
+    #[test]
+    fn an_unknown_group_keeps_the_literal_so_the_backend_fails_loudly() {
+        // `Config::validate` rejects this before a commit, so reaching here means the config was
+        // never validated. Silently matching everything would be the dangerous outcome.
+        let g = groups(&[], &[]);
+        let out = expand_rule_groups(&g, &rule(None, Some("@nope"), &[]));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].destination.address.as_deref(), Some("@nope"));
     }
 }
