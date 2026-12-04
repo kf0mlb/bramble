@@ -48,7 +48,77 @@ pub struct Config {
     pub vpn: VpnConfig,
 }
 
+/// Placeholder substituted for a stored credential whenever a configuration is serialized for
+/// display, export, or an API response rather than for reload.
+pub const REDACTED: &str = "<redacted>";
+
 impl Config {
+    /// Return a copy of this configuration with every stored credential replaced by [`REDACTED`].
+    ///
+    /// Any path that hands a whole `Config` to a reader rather than to the config store must go
+    /// through this: the REST API, `show configuration`, and configuration exports or backups. A
+    /// field that was `None` stays `None`, so the result still shows which secrets are set without
+    /// disclosing them.
+    ///
+    /// The result is for reading only. Committing it back would overwrite real credentials with
+    /// the literal placeholder.
+    ///
+    /// Not covered: SNMP v1/v2c community strings, which are map *keys* under
+    /// `service.snmp.community` and cannot be blanked without changing the structure. Treat a
+    /// redacted configuration as still carrying those.
+    #[must_use]
+    pub fn redacted(&self) -> Config {
+        fn blank(field: &mut Option<String>) {
+            if field.is_some() {
+                *field = Some(REDACTED.to_string());
+            }
+        }
+        fn blank_pppoe(map: &mut BTreeMap<u16, PppoeConfig>) {
+            for p in map.values_mut() {
+                blank(&mut p.password);
+            }
+        }
+
+        let mut c = self.clone();
+
+        for user in c.system.login.user.values_mut() {
+            blank(&mut user.encrypted_password);
+        }
+
+        for eth in c.interfaces.ethernet.values_mut() {
+            blank_pppoe(&mut eth.pppoe);
+            for vif in eth.vif.values_mut() {
+                blank_pppoe(&mut vif.pppoe);
+            }
+        }
+        for bond in c.interfaces.bonding.values_mut() {
+            blank_pppoe(&mut bond.pppoe);
+            for vif in bond.vif.values_mut() {
+                blank_pppoe(&mut vif.pppoe);
+            }
+        }
+        for wg in c.interfaces.wireguard.values_mut() {
+            blank(&mut wg.private_key);
+            for peer in wg.peer.values_mut() {
+                blank(&mut peer.preshared_key);
+            }
+        }
+
+        for ddns in c.service.ddns.values_mut() {
+            blank(&mut ddns.token);
+        }
+        for user in c.service.snmp.v3.user.values_mut() {
+            blank(&mut user.auth_password);
+            blank(&mut user.priv_password);
+        }
+
+        for peer in c.vpn.ipsec.site_to_site.peer.values_mut() {
+            blank(&mut peer.authentication.pre_shared_secret);
+        }
+
+        c
+    }
+
     /// Validate cross-section invariants before committing a configuration.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.system.host_name.trim().is_empty() {
@@ -59,6 +129,21 @@ impl Config {
 
         if let Some(tz) = &self.system.time_zone {
             validate_time_zone(tz)?;
+        }
+
+        // Demoting the last admin would leave nobody able to enter configuration mode, and the
+        // only way back would be reflashing. Refuse the commit instead.
+        if !self.system.login.user.is_empty()
+            && !self
+                .system
+                .login
+                .user
+                .values()
+                .any(|u| u.level == UserLevel::Admin)
+        {
+            return Err(ConfigError::Validation(
+                "at least one user must have `level admin`; otherwise no one could enter configuration mode".into(),
+            ));
         }
 
         if self.firewall.zones.contains_key("local") {
@@ -456,12 +541,78 @@ pub struct BannerConfig {
     pub post_login: Option<String>,
 }
 
+/// Privilege level of a local account.
+///
+/// Levels are a strict ladder: every `Operator` capability is also a `ReadOnly` capability plus
+/// more, and `Admin` adds the rest. Use [`UserLevel::rank`] to compare rather than matching on
+/// every variant at each call site.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UserLevel {
+    /// Operational `show` and diagnostic commands only. Cannot enter configuration mode, clear
+    /// counters, or change system state.
+    ReadOnly,
+    /// Everything `ReadOnly` can do, plus clearing counters and leases, live monitoring, and
+    /// taking configuration backups. Cannot enter configuration mode, flash an image, restore a
+    /// backup, or reboot.
+    Operator,
+    /// Full control: configuration mode, image upgrades, restores, and reboot.
+    ///
+    /// This is the default so that an account defined before privilege levels existed keeps the
+    /// access it had. Set a level explicitly on every account you add.
+    #[default]
+    Admin,
+}
+
+impl UserLevel {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::Operator => "operator",
+            Self::Admin => "admin",
+        }
+    }
+
+    /// Position on the privilege ladder: higher grants strictly more.
+    #[must_use]
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::ReadOnly => 0,
+            Self::Operator => 1,
+            Self::Admin => 2,
+        }
+    }
+
+    /// True when this level includes everything `required` allows.
+    #[must_use]
+    pub fn allows(self, required: UserLevel) -> bool {
+        self.rank() >= required.rank()
+    }
+
+    pub fn parse(s: &str) -> Result<Self, ConfigError> {
+        match s {
+            "admin" => Ok(Self::Admin),
+            "operator" => Ok(Self::Operator),
+            "read-only" | "readonly" => Ok(Self::ReadOnly),
+            other => Err(ConfigError::InvalidValue {
+                field: "level".into(),
+                value: other.into(),
+                reason: "expected admin, operator, or read-only".into(),
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encrypted_password: Option<String>,
     pub ssh_keys: Vec<String>,
+    /// Privilege level. Defaults to [`UserLevel::Admin`] so that configurations written before
+    /// levels existed keep working unchanged.
+    pub level: UserLevel,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

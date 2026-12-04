@@ -10,8 +10,8 @@ pub use render::{render_commands, render_curly, render_diff, render_json};
 pub use schema::{
     Config, ConfigError, DdnsConfig, DdnsProvider, EdlConfig, FirewallAction,
     FlowtableOffloadMode, GeoIpConfig, NetflowConfig, NetflowVersion, NetwatchHostConfig,
-    NetwatchMode, QosInterfaceConfig, SyslogHostConfig, SyslogLevel, SystemConfig,
-    hash_password, verify_password,
+    NetwatchMode, QosInterfaceConfig, REDACTED, SyslogHostConfig, SyslogLevel, SystemConfig,
+    UserLevel, hash_password, verify_password,
 };
 pub use store::{ConfigStore, Revision};
 
@@ -882,5 +882,128 @@ mod tests {
         let curly = render_curly(store.running());
         assert!(curly.contains("api {"));
         assert!(curly.contains("port 8443"));
+    }
+
+    /// Every credential the schema stores must be gone from `Config::redacted()`, because that is
+    /// what the REST API serializes and what `show configuration commands` renders.
+    #[test]
+    fn redacted_config_drops_every_stored_credential() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("system login user admin password secret-pass")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 pppoe 0 user-id fiber@isp.net")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 pppoe 0 password pppoe-s3cr3t")).unwrap();
+        store.set(&tok("interfaces ethernet eth1 vif 201 pppoe 1 user-id other@isp.net")).unwrap();
+        store.set(&tok("interfaces ethernet eth1 vif 201 pppoe 1 password vlan-s3cr3t")).unwrap();
+        store
+            .set(&tok(
+                "interfaces wireguard wg0 private-key AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            ))
+            .unwrap();
+        store
+            .set(&tok(
+                "interfaces wireguard wg0 peer remote preshared-key CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+            ))
+            .unwrap();
+        store.set(&tok("service ddns cf token ddns-s3cr3t")).unwrap();
+        store
+            .set(&tok(
+                "vpn ipsec site-to-site peer 198.51.100.2 authentication pre-shared-secret ipsec-s3cr3t",
+            ))
+            .unwrap();
+
+        let redacted = store.candidate().redacted();
+        let json = render_json(&redacted).expect("serialize redacted config");
+        for secret in [
+            "secret-pass",
+            "pppoe-s3cr3t",
+            "vlan-s3cr3t",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+            "ddns-s3cr3t",
+            "ipsec-s3cr3t",
+        ] {
+            assert!(!json.contains(secret), "redacted config still contains {secret}");
+        }
+
+        // Non-secret neighbours survive, and an unset secret stays unset.
+        assert!(json.contains("fiber@isp.net"));
+        assert!(json.contains("other@isp.net"));
+        assert!(
+            redacted.system.login.user["admin"].encrypted_password.as_deref() == Some(REDACTED)
+        );
+        assert!(store.candidate().system.login.user["admin"].encrypted_password.as_deref() != Some(REDACTED));
+    }
+
+    /// A changed credential must still show up as a diff line, with the value removed.
+    #[test]
+    fn diff_reports_credential_changes_without_printing_them() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("service ddns cf token first-token")).unwrap();
+        store.commit().unwrap();
+        store.set(&tok("service ddns cf token second-token")).unwrap();
+
+        let diff = store.compare();
+        assert!(!diff.contains("first-token"));
+        assert!(!diff.contains("second-token"));
+        assert!(diff.contains("- set service ddns cf token \"<redacted>\""));
+        assert!(diff.contains("+ set service ddns cf token \"<redacted>\""));
+    }
+
+    #[test]
+    fn user_levels_round_trip_and_keep_an_admin() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("system login user admin password pw1")).unwrap();
+        store.set(&tok("system login user noc password pw2")).unwrap();
+        store.set(&tok("system login user noc level operator")).unwrap();
+        store.set(&tok("system login user viewer password pw3")).unwrap();
+        store.set(&tok("system login user viewer level read-only")).unwrap();
+        store.commit().unwrap();
+
+        let users = &store.running().system.login.user;
+        // An account created without a level keeps the pre-levels behaviour: full control.
+        assert_eq!(users["admin"].level, UserLevel::Admin);
+        assert_eq!(users["noc"].level, UserLevel::Operator);
+        assert_eq!(users["viewer"].level, UserLevel::ReadOnly);
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set system login user noc level operator"));
+        assert!(cmds.contains("set system login user viewer level read-only"));
+        let curly = render_curly(store.running());
+        assert!(curly.contains("level operator"));
+
+        // `delete ... level` restores the default rather than leaving an invalid state.
+        store.delete(&tok("system login user noc level")).unwrap();
+        assert_eq!(store.candidate().system.login.user["noc"].level, UserLevel::Admin);
+
+        assert!(UserLevel::Admin.allows(UserLevel::Operator));
+        assert!(UserLevel::Operator.allows(UserLevel::ReadOnly));
+        assert!(!UserLevel::Operator.allows(UserLevel::Admin));
+        assert!(!UserLevel::ReadOnly.allows(UserLevel::Operator));
+        assert!(UserLevel::parse("nonsense").is_err());
+    }
+
+    /// Demoting the last admin would make configuration mode unreachable, so the commit must fail.
+    #[test]
+    fn commit_rejects_a_config_with_no_admin_user() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("system login user admin password pw1")).unwrap();
+        store.commit().unwrap();
+
+        store.set(&tok("system login user admin level read-only")).unwrap();
+        let err = store.commit().expect_err("demoting the only admin must be refused");
+        assert!(format!("{err}").contains("level admin"));
+    }
+
+    #[test]
+    fn show_commands_redacts_but_keeps_structure() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("interfaces ethernet eth0 pppoe 0 user-id fiber@isp.net")).unwrap();
+        store.set(&tok("interfaces ethernet eth0 pppoe 0 password s3cr3t")).unwrap();
+        store.commit().unwrap();
+
+        let shown = store.show_running_commands();
+        assert!(!shown.contains("s3cr3t"));
+        assert!(shown.contains("set interfaces ethernet eth0 pppoe 0 password \"<redacted>\""));
+        assert!(shown.contains("set interfaces ethernet eth0 pppoe 0 user-id \"fiber@isp.net\""));
     }
 }

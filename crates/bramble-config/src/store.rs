@@ -60,8 +60,17 @@ impl ConfigStore {
         Ok(Self::new(cfg))
     }
 
-    /// Save the current running configuration to a JSON file atomically.
+    /// Save the current running configuration to a JSON file, durably.
+    ///
+    /// Write to a temporary file, flush it to the disk, rename it over the target, then flush the
+    /// containing directory. A rename alone is atomic with respect to a *reader* but says nothing
+    /// about what survives power loss: without the `sync_all` calls a router that loses power
+    /// seconds after `save` can come back up with the previous configuration, or with a
+    /// zero-length file. On this box `save` is usually the last thing done before a reboot, so
+    /// that window matters.
     pub fn save_json_file(&self, path: &Path) -> Result<(), ConfigError> {
+        use std::io::Write as _;
+
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -69,8 +78,25 @@ impl ConfigStore {
         }
         let json = serde_json::to_string_pretty(&self.running)?;
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, format!("{json}\n"))?;
+
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(json.as_bytes())?;
+            f.write_all(b"\n")?;
+            f.sync_all()?;
+        }
+
         std::fs::rename(&tmp, path)?;
+
+        // Flush the directory entry so the rename itself is on the disk, not just in the page
+        // cache. Not every platform allows opening a directory; where it fails, the data write
+        // above has already happened and there is nothing useful to do about it.
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(dir) = std::fs::File::open(parent)
+        {
+            let _ = dir.sync_all();
+        }
         Ok(())
     }
 
@@ -210,16 +236,23 @@ impl ConfigStore {
         render_curly(&self.running)
     }
 
+    /// `show configuration commands` for the running config, with credentials redacted.
+    ///
+    /// `render_commands` itself emits secrets verbatim because it is also the replay format. These
+    /// `show_*` methods are the display path, so they redact: the output is for reading and for
+    /// pasting into a ticket, not for restoring a box.
     pub fn show_running_commands(&self) -> String {
-        render_commands(&self.running)
+        render_commands(&self.running.redacted())
     }
 
+    /// `show configuration commands` for the candidate config, with credentials redacted.
     pub fn show_candidate_commands(&self) -> String {
-        render_commands(&self.candidate)
+        render_commands(&self.candidate.redacted())
     }
 
+    /// As [`Self::show_candidate_commands`], limited to one configuration subtree.
     pub fn show_candidate_commands_at(&self, prefix: &[String]) -> String {
-        render_commands_at(&self.candidate, prefix)
+        render_commands_at(&self.candidate.redacted(), prefix)
     }
 }
 

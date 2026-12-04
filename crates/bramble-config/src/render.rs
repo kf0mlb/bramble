@@ -3,7 +3,44 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::schema::{Config, ConfigError, PppoeAuto, PppoeConfig, VlanConfig};
+use crate::schema::{Config, ConfigError, PppoeAuto, PppoeConfig, REDACTED, VlanConfig};
+
+/// Leaf keywords in a `set ...` command line whose following value is a credential.
+///
+/// Used by [`redact_command_line`] so that line-oriented output (diffs in particular) can hide a
+/// secret's value while still being derived from the real one, which is what lets a diff report
+/// *that* a credential changed without disclosing it.
+const SECRET_LEAF_TOKENS: &[&str] = &[
+    "password",
+    "plaintext-password",
+    "encrypted-password",
+    "private-key",
+    "preshared-key",
+    "plaintext-key",
+    "pre-shared-secret",
+    "auth-password",
+    "priv-password",
+    "token",
+];
+
+/// Truncate a rendered `set ...` line after a credential keyword, replacing the value with
+/// [`REDACTED`]. Lines that set no credential are returned unchanged.
+///
+/// Matching is on the keyword, not on position, so a value containing spaces is still removed in
+/// full. A configuration element that happens to be *named* one of these keywords is over-redacted
+/// rather than leaked.
+#[must_use]
+pub fn redact_command_line(line: &str) -> String {
+    let toks: Vec<&str> = line.split(' ').collect();
+    for (i, tok) in toks.iter().enumerate() {
+        if i + 1 < toks.len() && SECRET_LEAF_TOKENS.contains(tok) {
+            // `quote` so the placeholder is spelled exactly as it would be had the value itself
+            // been replaced before rendering, which is what `Config::redacted` does.
+            return format!("{} {}", toks[..=i].join(" "), quote(REDACTED));
+        }
+    }
+    line.to_owned()
+}
 
 fn quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c)) && !s.is_empty() {
@@ -159,6 +196,7 @@ pub fn render_curly(config: &Config) -> String {
             if user.encrypted_password.is_some() {
                 writeln!(out, "            encrypted-password <redacted>").ok();
             }
+            writeln!(out, "            level {}", user.level.as_str()).ok();
             for k in &user.ssh_keys {
                 writeln!(out, "            ssh-key {}", quote(k)).ok();
             }
@@ -1217,6 +1255,12 @@ pub fn render_commands(config: &Config) -> String {
             )
             .ok();
         }
+        writeln!(
+            out,
+            "set system login user {uname} level {}",
+            user.level.as_str()
+        )
+        .ok();
         for k in &user.ssh_keys {
             writeln!(out, "set system login user {uname} ssh-key {}", quote(k)).ok();
         }
@@ -2388,6 +2432,11 @@ pub fn render_json(config: &Config) -> Result<String, ConfigError> {
 }
 
 /// Render a simple line-by-line diff between `running` and `candidate` `set` commands.
+/// Render a `-`/`+` line diff between two configurations.
+///
+/// Lines are *compared* with their real values, so changing a password still produces a diff, but
+/// are *printed* through [`redact_command_line`], so the value itself never reaches a terminal, an
+/// API response, or a pasted bug report.
 pub fn render_diff(running: &Config, candidate: &Config) -> String {
     let old_lines: Vec<String> = render_commands(running).lines().map(str::to_owned).collect();
     let new_lines: Vec<String> = render_commands(candidate).lines().map(str::to_owned).collect();
@@ -2395,12 +2444,12 @@ pub fn render_diff(running: &Config, candidate: &Config) -> String {
     let mut out = String::new();
     for line in &old_lines {
         if !new_lines.contains(line) {
-            writeln!(out, "- {line}").ok();
+            writeln!(out, "- {}", redact_command_line(line)).ok();
         }
     }
     for line in &new_lines {
         if !old_lines.contains(line) {
-            writeln!(out, "+ {line}").ok();
+            writeln!(out, "+ {}", redact_command_line(line)).ok();
         }
     }
     if out.is_empty() {

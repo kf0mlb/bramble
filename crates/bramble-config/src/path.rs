@@ -123,6 +123,10 @@ fn set_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                         user.encrypted_password =
                             Some(need(path, 4, "encrypted-password")?.to_owned());
                     }
+                    "level" => {
+                        user.level =
+                            crate::schema::UserLevel::parse(need(path, 4, "admin|operator|read-only")?)?;
+                    }
                     "ssh-key" => {
                         if path.len() < 5 {
                             return Err(ConfigError::MissingValue("ssh public key".into()));
@@ -221,6 +225,8 @@ fn delete_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError
                 } else if let Some(user) = config.system.login.user.get_mut(username) {
                     match path[3].as_str() {
                         "password" | "encrypted-password" => user.encrypted_password = None,
+                        // Deleting the level restores the default, which is `admin`.
+                        "level" => user.level = crate::schema::UserLevel::default(),
                         "ssh-key" => {
                             if path.len() > 4 {
                                 let key = path[4..].join(" ");
@@ -3500,10 +3506,16 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["system", "login", "user", _] => vec![
             PathOption::new("password", "Set user password (hashed with Argon2)"),
             PathOption::new("ssh-key", "Add OpenSSH public key for key auth"),
+            PathOption::new("level", "Privilege level (admin, operator, read-only)"),
         ],
         ["system", "login", "user", _, "password"] => {
             vec![PathOption::new("<password>", "Plaintext password (hashed on set)")]
         }
+        ["system", "login", "user", _, "level"] => vec![
+            PathOption::new("admin", "Full control: configuration mode, upgrades, reboot"),
+            PathOption::new("operator", "Diagnostics, clear counters, backups; no config changes"),
+            PathOption::new("read-only", "Operational `show` and diagnostics only"),
+        ],
         ["system", "login", "user", _, "ssh-key"] => vec![PathOption::new(
             "<openssh-key>",
             "OpenSSH public key (e.g. \"ssh-ed25519 AAAA... user@host\")",
