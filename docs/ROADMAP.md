@@ -70,7 +70,7 @@
 
 ## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Telemetry
 - [x] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
-- [x] IPsec IKEv1 / IKEv2 site-to-site tunnels (kernel XFRM)
+- [~] IPsec site-to-site tunnels (kernel XFRM) — IKEv2 only, DH group 19 only, peer AUTH verified; no CREATE_CHILD_SA (no rekey, no PFS), one proposal per group
 - [x] ECMP / weighted multipath WAN load balancing
 - [~] Dynamic routing — BGP-4 sessions and route installation work; RIPv2 learns, installs, and withdraws; **OSPFv2 is Hello/adjacency plus a simplified flood, not RFC 2328** (no LSDB, DR/BDR election, DD exchange, or SPF). See [Feature Status](wiki/12-feature-status-and-limitations.md).
 - [ ] IPv6 RA / DHCPv6-PD — **stubs.** The schema, encoders, and CLI exist; nothing is transmitted.
@@ -108,3 +108,5 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [ ] Real `action reject` (`nf_tables` reject verdict instead of a silent `drop`)
 - [ ] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF
 - [ ] Ship or remove IPv6 RA / DHCPv6-PD — no stubs in a 1.0 schema
+- [ ] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
+- [ ] CI check that every schema leaf has a reader outside `bramble-config`, so a setting cannot be accepted and then ignored

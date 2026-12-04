@@ -201,10 +201,17 @@ Verify with `show mdns` and `show ssdp`.
 
 ## 5.7 IPsec Site-to-Site VPN (`vpn ipsec`)
 
-Uses Linux kernel `NETLINK_XFRM` with Bramble's pure-Rust IKEv1/IKEv2 daemon.
+Uses Linux kernel `NETLINK_XFRM` with Bramble's pure-Rust IKEv2 daemon.
 
-1. Define an **IKE Group** (Phase 1): `lifetime` (default `28800`), `key-exchange` (`ikev2` or `ikev1`), and `proposal <n>` (`encryption`: `aes256`/`aes128`/`aes256gcm16`, `hash`: `sha256`/`sha512`/`sha1`, `dh-group`: `14` or `19`).
-2. Define an **ESP Group** (Phase 2): `lifetime` (default `3600`), `pfs` (`enable`/`disable`/`dh-group14`/`dh-group19`), and `proposal <n>`.
+> **Scope.** The daemon speaks IKEv2 only, performs Diffie-Hellman group 19 (ECP-256) only,
+> negotiates the lowest-numbered proposal in a group and ignores the rest, and never sends
+> `CREATE_CHILD_SA`, so there is no rekeying and no PFS. Settings describing anything else —
+> `key-exchange ikev1`, `dh-group 14`, `pfs dh-group14`, a second `proposal` — are refused at
+> `commit` rather than accepted and ignored. See
+> [Feature Status & Limitations](12-feature-status-and-limitations.md).
+
+1. Define an **IKE Group** (Phase 1): `lifetime` (default `28800`), `key-exchange` (`ikev2`), and `proposal 1` (`encryption`: `aes256`/`aes128`/`aes256gcm16`, `hash`: `sha256`/`sha512`/`sha1`, `dh-group`: `19`).
+2. Define an **ESP Group** (Phase 2): `lifetime` (default `3600`), `pfs` (`disable`), and `proposal 1`.
 3. Define a **Site-to-Site Peer** (`vpn ipsec site-to-site peer <remote_ip>`) referencing `ike-group`, `default-esp-group`, `local-address`, `connection-type` (`initiate`/`respond`), `authentication pre-shared-secret`, and `tunnel <n>` (`local prefix`, `remote prefix`).
 
 **Example:**
@@ -213,9 +220,9 @@ Uses Linux kernel `NETLINK_XFRM` with Bramble's pure-Rust IKEv1/IKEv2 daemon.
 bramble# set vpn ipsec ike-group IKE-MAIN key-exchange ikev2
 bramble# set vpn ipsec ike-group IKE-MAIN proposal 1 encryption aes256
 bramble# set vpn ipsec ike-group IKE-MAIN proposal 1 hash sha256
-bramble# set vpn ipsec ike-group IKE-MAIN proposal 1 dh-group 14
+bramble# set vpn ipsec ike-group IKE-MAIN proposal 1 dh-group 19
 
-bramble# set vpn ipsec esp-group ESP-MAIN pfs dh-group14
+bramble# set vpn ipsec esp-group ESP-MAIN pfs disable
 bramble# set vpn ipsec esp-group ESP-MAIN proposal 1 encryption aes256
 bramble# set vpn ipsec esp-group ESP-MAIN proposal 1 hash sha256
 
@@ -229,5 +236,9 @@ bramble# set vpn ipsec site-to-site peer 198.51.100.2 tunnel 1 local prefix 10.1
 bramble# set vpn ipsec site-to-site peer 198.51.100.2 tunnel 1 remote prefix 10.20.1.0/24
 bramble# commit
 ```
+
+Optionally pin the peer's identity with `authentication remote-id <id>`. When it is set, the
+peer's IKE ID payload must match it exactly in addition to proving knowledge of the PSK; when
+it is unset, any identity that signs correctly with the configured PSK is accepted.
 
 Verify with `show vpn ipsec status` and `show vpn ipsec sa`.

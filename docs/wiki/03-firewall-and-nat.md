@@ -45,6 +45,27 @@ bramble# set firewall group port-group web_ports port 80
 bramble# set firewall group port-group web_ports port 443
 ```
 
+Reference a group from a rule by prefixing its name with `@`:
+
+```text
+bramble# set firewall policy from wan to dmz rule 10 action accept
+bramble# set firewall policy from wan to dmz rule 10 protocol tcp
+bramble# set firewall policy from wan to dmz rule 10 destination address @web_servers
+bramble# set firewall policy from wan to dmz rule 10 destination port @web_ports
+```
+
+**How a group compiles.** Groups are expanded when the plan is built, before any `nf_tables`
+rule is emitted. An address group duplicates the rule once per member, so a rule with a
+two-member source group and a three-member destination group becomes six rules; a port group
+is folded into the rule's port list instead, which the backend already expands one rule per
+port. Every copy keeps the configured rule number, so `show firewall statistics` reports them
+together under that one rule.
+
+Groups cannot be nested — a member that is itself `@something` is refused at `commit`. A
+reference to a group that does not exist, or to one with no members, is refused too, naming
+the group. NAT rules take a literal address or CIDR and do not expand groups; using `@name`
+there is likewise refused at `commit`.
+
 ### Zone-Pair Policies (`firewall policy from <src> to <dst>`)
 
 Rules are evaluated in ascending numeric order (`rule 10`, `rule 20`, ...). The first matching rule wins; if none match, `default-action` applies.

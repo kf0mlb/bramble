@@ -866,7 +866,7 @@ async function renderTab() {
           ${cardHdr('IPsec IKE / ESP Groups &amp; Site-to-Site Peers', `<button class="sm primary" onclick="openIkeModal()">+ IKE Group</button><button class="sm primary" onclick="openEspModal()">+ ESP Group</button><button class="icon-btn primary" title="Add IPsec Peer" onclick="openIpsecPeerModal()">+</button>`)}
           <div style="color:var(--muted);margin-bottom:8px">
             IKE Groups: ${ikeGrps.map(([n,g])=>`${esc(n)} (${esc(g.key_exchange||'ikev2')})`).join(', ') || 'none'} |
-            ESP Groups: ${espGrps.map(([n,g])=>`${esc(n)} (${esc(g.pfs||'dh-group14')})`).join(', ') || 'none'}
+            ESP Groups: ${espGrps.map(([n,g])=>`${esc(n)} (pfs ${esc(g.pfs||'disable')})`).join(', ') || 'none'}
           </div>
           <table><thead><tr><th>Peer</th><th>Local</th><th>IKE / ESP</th><th>Tunnels</th><th class="act-col"></th></tr></thead>
           <tbody>${ipsPeers.map(([n, p]) => `<tr><td>${esc(n)}</td><td>${esc(p.local_address||'-')}</td><td>${esc(p.ike_group||'-')} / ${esc(p.default_esp_group||'-')}</td><td>${Object.keys(p.tunnel||{}).length}</td>${rowActs(`openIpsecPeerModal('${esc(n)}')`, `confirmDelPath('Delete IPsec peer ${esc(n)}?', ['vpn','ipsec','site-to-site','peer','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No IPsec peers</td></tr>'}</tbody></table>
@@ -1595,22 +1595,24 @@ function openWgPeerModal(key = '') {
 }
 
 function openIkeModal() {
-  const body = fld('IKE Group Name', 'm-ike-n', '', 'IKE-1') + selFld('Version', 'm-ike-v', 'ikev2', ['ikev2','ikev1'])
-    + selFld('Encryption', 'm-ike-e', 'aes256', ['aes256','aes128','chacha20poly1305']) + selFld('Hash', 'm-ike-h', 'sha256', ['sha256','sha384','sha512']);
+  const body = fld('IKE Group Name', 'm-ike-n', '', 'IKE-1') + selFld('Version', 'm-ike-v', 'ikev2', ['ikev2'])
+    + selFld('Encryption', 'm-ike-e', 'aes256', ['aes256','aes128','aes256gcm16']) + selFld('Hash', 'm-ike-h', 'sha256', ['sha256','sha512','sha1'])
+    + selFld('DH Group', 'm-ike-dh', '19', ['19']);
   openFormModal('Add IPsec IKE Group', body, async () => {
-    const n = val('m-ike-n'), v = val('m-ike-v'), e = val('m-ike-e'), h = val('m-ike-h');
+    const n = val('m-ike-n'), v = val('m-ike-v'), e = val('m-ike-e'), h = val('m-ike-h'), dh = val('m-ike-dh');
     if (!n) throw new Error('IKE group name required');
     await stageSetPath(['vpn', 'ipsec', 'ike-group', n, 'key-exchange', v], true);
     await stageSetPath(['vpn', 'ipsec', 'ike-group', n, 'proposal', '1', 'encryption', e], true);
     await stageSetPath(['vpn', 'ipsec', 'ike-group', n, 'proposal', '1', 'hash', h], true);
+    await stageSetPath(['vpn', 'ipsec', 'ike-group', n, 'proposal', '1', 'dh-group', dh], true);
     toast(`Staged IKE group ${n}`);
     await renderTab();
   });
 }
 
 function openEspModal() {
-  const body = fld('ESP Group Name', 'm-esp-n', '', 'ESP-1') + selFld('PFS', 'm-esp-pfs', 'dh-group14', ['dh-group14','dh-group19','dh-group20','none'])
-    + selFld('Encryption', 'm-esp-e', 'aes256', ['aes256','aes128','chacha20poly1305']) + selFld('Hash', 'm-esp-h', 'sha256', ['sha256','sha384','sha512']);
+  const body = fld('ESP Group Name', 'm-esp-n', '', 'ESP-1') + selFld('PFS', 'm-esp-pfs', 'disable', ['disable'])
+    + selFld('Encryption', 'm-esp-e', 'aes256', ['aes256','aes128','aes256gcm16']) + selFld('Hash', 'm-esp-h', 'sha256', ['sha256','sha512','sha1']);
   openFormModal('Add IPsec ESP Group', body, async () => {
     const n = val('m-esp-n'), pfs = val('m-esp-pfs'), e = val('m-esp-e'), h = val('m-esp-h');
     if (!n) throw new Error('ESP group name required');

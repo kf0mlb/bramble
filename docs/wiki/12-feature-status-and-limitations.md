@@ -26,10 +26,11 @@ What actually works, what works partially, and what is configurable but inert. T
 | Source NAT / masquerade | Complete | |
 | Destination NAT + hairpin | Complete | |
 | EDL / GeoIP prefix sets | Partial | Counters are attributed to the jump rule, not the matching rule |
+| Firewall address / port groups | Complete | Expanded at plan time; see [§12.2](#122-firewall) |
 | DHCPv4 server & client | Complete | |
 | DNS forwarder + blocklists | Complete | |
 | WireGuard | Complete | |
-| IPsec IKEv1/IKEv2 site-to-site | Partial | |
+| IPsec site-to-site | Partial | IKEv2 only, group 19 only, no rekeying; see [§12.5](#125-ipsec) |
 | Static routes | Partial | `distance` is accepted and ignored; routes are not withdrawn on delete |
 | Policy-Based Routing | Partial | IPv4 only; see [§12.4](#124-routing) |
 | ECMP weighted multipath | Partial | Not withdrawn on delete |
@@ -42,7 +43,7 @@ What actually works, what works partially, and what is configurable but inert. T
 | DHCPv6 Prefix Delegation | **Stub** | Nothing is sent |
 | A/B image upgrades | Partial | Verified but **unsigned** |
 | QoS (CAKE / HTB / FQ-CoDel) | Complete | |
-| SNMPv2c / v3 | Partial | v1/v2c community strings are not redacted anywhere |
+| SNMPv2c / v3 | Partial | Read-only agent; v1/v2c community strings are not redacted anywhere |
 | Prometheus `/metrics` | Complete | |
 | REST + WebSocket API | Partial | **Plain HTTP only** |
 | mDNS / SSDP reflectors | Complete | |
@@ -132,7 +133,39 @@ IPv4 only — an IPv6 PBR rule is accepted and never programmed. PBR also manage
 
 ---
 
-## 12.5 Security
+## 12.5 IPsec
+
+The daemon implements one path through IKEv2 and nothing beside it. Everything in this list
+used to be accepted at `commit`, stored, and rendered back by `show configuration` while the
+code ignored it; each is now refused at `commit` instead, so the running configuration and the
+behaviour on the wire agree.
+
+| Setting | What happens now |
+| :--- | :--- |
+| `key-exchange ikev1` | Refused. The daemon speaks IKEv2 only. It previously stored `ikev1`, reported it in `show vpn ipsec`, and spoke IKEv2 to the peer regardless. |
+| `dh-group 14` | Refused. The key exchange computes ECP-256 (group 19) and always did, even when 14 was the configured value and the proposed transform. |
+| `pfs` other than `disable` | Refused. PFS needs a fresh Diffie-Hellman exchange at CHILD_SA rekey, and `CREATE_CHILD_SA` is never sent. |
+| A second `proposal` in a group | Refused. Only the lowest-numbered proposal is ever negotiated. |
+
+Two defaults changed with this: a new IKE proposal defaults to `dh-group 19` (was `14`) and a
+new ESP group to `pfs disable` (was `dh-group14`). **A saved configuration that set the old
+values will fail to commit after upgrading** — change the two lines and re-commit.
+
+### No SA lifetime enforcement
+
+`lifetime` on an IKE or ESP group is carried into the kernel SA, but Bramble never rekeys. When
+the lifetime expires the tunnel drops and is re-established from scratch by the `initiate` side;
+a `respond`-only peer waits for the far end. Set lifetimes with that in mind.
+
+### Peer authentication
+
+The peer's `AUTH` payload is verified against the configured pre-shared secret before any SA is
+installed, and `authentication remote-id`, when set, must match the identity the peer presents.
+This was not previously the case — see [§12.6](#126-security).
+
+---
+
+## 12.6 Security
 
 Covered in full in [Security & Hardening](13-security-and-hardening.md). The short list:
 
@@ -142,15 +175,21 @@ Covered in full in [Security & Hardening](13-security-and-hardening.md). The sho
 - **SNMP v1/v2c community strings are not redacted** anywhere, because they are configuration map keys.
 - **Config ingested as JSON** (`load`, `restore config`, a hand-edited `running.json`) goes through `Config::validate`, but anything the schema accepts is accepted — there is no second opinion.
 
+Two authentication bypasses were found and fixed while writing this page. Both are worth knowing
+about if you ran an earlier build:
+
+- **IPsec peers were never authenticated.** The IKE_AUTH handler read the peer's SA payload for an SPI and ignored the `AUTH` payload entirely. IKEv2 does not mix the pre-shared key into SKEYSEED (RFC 7296 §2.14) — it is derived from the nonces and the Diffie-Hellman secret alone — so decrypting the peer's `SK` payload proved only that they completed the key exchange, which anyone who can reach UDP/500 can do. **Any host that could reach the port could get an SA installed into kernel XFRM state without knowing the PSK.** The AUTH payload is now recomputed and compared in constant time, and `remote-id` is checked, before anything is installed.
+- **SNMPv3 security levels were taken from the request.** The agent acted on the message's auth and privacy flags rather than on the user's configured level, so a user configured for authPriv was also reachable at noAuthNoPriv by anyone who knew the user name: clearing both flags skipped the HMAC check and the decryption. The configured level is now the floor, per RFC 3414 §3.1.
+
 ---
 
-## 12.6 Testing Gaps
+## 12.7 Testing Gaps
 
 No unit test touches the kernel. Netlink programming, firewall emission, and service orchestration are covered only by the netns harness and manual testing. On Windows and macOS, `cargo test --workspace` skips every Linux-gated module entirely, so a green local run does not mean the dataplane compiles. See [Development & Testing](11-development-and-testing.md).
 
 ---
 
-## 12.7 Further Reading
+## 12.8 Further Reading
 
 - [Security & Hardening](13-security-and-hardening.md) — threat model and the bar for 1.0
 - [Architecture & Internals](07-architecture-and-internals.md)

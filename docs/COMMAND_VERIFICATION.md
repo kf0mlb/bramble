@@ -105,3 +105,18 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
   - [ ] Bundle without a manifest digest must be refused
   - [ ] RIP installation: `show routes` must list RIP-learned prefixes with proto `rip` after a neighbour advertises them
   - [ ] IPv6 stub honesty: configure `routing ipv6 ra`, confirm `show log` carries a `warning` naming the interface and no success banner
+
+## 13. Silent No-Op Sweep (configuration that was accepted and ignored)
+- **Unit Tests:** `[x]` `a_rule_without_group_references_is_passed_through_unchanged`, `an_address_group_becomes_one_rule_per_member`, `groups_on_both_endpoints_yield_the_cartesian_product`, `a_port_group_lengthens_the_port_list_instead_of_duplicating_the_rule`, `an_unknown_group_keeps_the_literal_so_the_backend_fails_loudly`, `firewall_groups_commit_and_render`, `commit_rejects_a_reference_to_an_undefined_firewall_group`, `commit_rejects_an_empty_or_nested_firewall_group`, `commit_rejects_ipsec_settings_that_are_not_implemented`, `ipsec_defaults_describe_the_implementation`, `peer_auth_accepts_a_correctly_signed_psk`, `peer_auth_rejects_a_peer_that_does_not_know_the_psk`, `peer_auth_rejects_an_identity_that_is_not_the_configured_remote_id`, `peer_auth_accepts_the_configured_remote_id`, `peer_auth_rejects_a_message_with_no_auth_payload`, `constant_time_eq_agrees_with_slice_equality`, `ike_sa_proposal_carries_the_group_the_key_exchange_performs`
+- **Hardware / Live Commands:**
+  - [ ] Address group: `set firewall group address-group servers address 10.10.1.20` (×2 members) + a rule with `destination address @servers` + `commit`, then `nft list ruleset` must show one rule per member under the same counter
+  - [ ] Port group: `set firewall group port-group web port 80` / `port 443` + a rule with `destination port @web`, verify two rules and that traffic to both ports matches
+  - [ ] Undefined group: a rule referencing `@nosuchgroup` must fail at `commit` naming the group, and the running ruleset must be untouched
+  - [ ] Nested group: `set firewall group address-group outer address @inner` + `commit` must fail
+  - [ ] NAT group reference: `set nat source rule 100 source address @servers` + `commit` must fail
+  - [ ] IPsec peer AUTH: point a peer at this box with the **wrong** PSK; `show vpn ipsec sa` must stay empty and `show log` must carry an auth-failure line. With the correct PSK the SA must appear
+  - [ ] IPsec `remote-id`: set `authentication remote-id` to an identity the peer does not present; the tunnel must not establish
+  - [ ] IPsec refusals: `dh-group 14`, `key-exchange ikev1`, `pfs dh-group14`, and a second `proposal` must each be refused, the first three at `set` and the last at `commit`
+  - [ ] Existing config upgrade: a saved configuration using `dh-group 14` / `pfs dh-group14` must fail to load with a message naming the setting
+  - [ ] eBGP multihop: `set routing bgp <asn> neighbor <ip> ebgp-multihop 4` to a neighbour two hops away; the session must establish, and `ss -tn` / a capture must show TTL 4 on the outgoing SYN
+  - [ ] SNMPv3 level enforcement: with a user configured `auth` + `privacy`, an `snmpget -l noAuthNoPriv -u <user>` must get no response and increment the auth-failure counter; `-l authPriv` with the right keys must succeed

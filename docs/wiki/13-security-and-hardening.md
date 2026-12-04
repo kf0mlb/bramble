@@ -25,6 +25,17 @@ Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
 - **Argon2id password hashing.**
 - **Secrets redacted on every read path.** The REST API, `show configuration commands`, and `compare` output replace stored credentials with `<redacted>`. A credential change still shows as a diff line; the value does not.
 - **Privilege levels** enforced server-side on the CLI, SSH, and every API route.
+- **IPsec peers are authenticated before an SA exists.** The peer's `AUTH` payload is recomputed from the configured pre-shared secret and compared in constant time, and `remote-id`, when set, must match the identity presented. Failure tears the half-open SA down rather than installing kernel state. See the note below.
+- **SNMPv3 enforces the configured security level.** The user's configured level is the floor; a request that clears the auth or privacy flags to skip those checks is dropped rather than served.
+- **Settings that are not implemented are refused at `commit`**, rather than stored and rendered back while the code ignores them — so `show configuration` describes what the box does. IPsec is where this bit hardest: see [Feature Status §12.5](12-feature-status-and-limitations.md#125-ipsec).
+
+> **Two authentication bypasses were fixed during the December 2026 review.** Before it, the
+> IKEv2 handler never read the peer's `AUTH` payload, so any host that could complete the
+> Diffie-Hellman exchange on UDP/500 could have an IPsec SA installed without knowing the
+> pre-shared secret; and the SNMPv3 agent trusted the security-level flags in the request, so a
+> user configured for authPriv was also readable at noAuthNoPriv by anyone who knew the user
+> name. If you are running a build from before that, treat any IPsec tunnel and any SNMPv3
+> credential on it as exposed.
 - **Transactional configuration** with `commit-confirm` and 50 rollback revisions, so a lockout costs a timeout rather than a site visit.
 - **Immutable runtime root.** The rootfs is an initramfs in tmpfs; nothing written at runtime survives a reboot except `/config`.
 
@@ -42,6 +53,8 @@ Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
 | Static routes not withdrawn on delete | Deleting a route does not stop traffic following it until reboot |
 | No rate limiting on authentication | SSH and the API accept unlimited password attempts |
 | No audit log of configuration changes | `show system commit` has the diffs, but not who made them or from where |
+| IPsec never rekeys | `CREATE_CHILD_SA` is not implemented, so there is no PFS and an expiring SA drops the tunnel |
+| IPsec PSKs are stored reversibly | `/config` holds the pre-shared secret in the clear; the key schedule needs it, so hashing is not an option |
 
 ---
 
@@ -184,6 +197,8 @@ Ordered by how much each one moves the needle.
 | 8 | **Real `action reject`** — emit the `nf_tables` reject verdict so the configuration matches the behaviour | Silent downgrade to `drop` |
 | 9 | **Secure Boot support** — signed GRUB and kernel, with a documented enrolment path | Physical and boot-chain attacks |
 | 10 | **`/config` encryption at rest**, keyed to the platform where one is available | Credentials readable from the disk |
+| 11 | **IKEv2 `CREATE_CHILD_SA`** — rekey before the lifetime expires, with PFS as a configurable option | Tunnels dropping at lifetime; no forward secrecy |
+| 12 | **A schema-coverage check in CI** — assert that every configuration leaf has a reader outside `bramble-config`, so a setting cannot be added, validated, and rendered while nothing acts on it | The whole class of silent no-ops this review found one at a time |
 
 ---
 
@@ -198,7 +213,7 @@ Bramble is 1.0 — "deploy this at an edge you care about" — when all of the f
 5. **Changes are attributable.** Every commit records who, from where, and when. *(Roadmap 5)*
 6. **The kernel path is tested in CI.** The netns harness runs on every push and covers firewall emission, route programming, and NAT. *(Roadmap 6)*
 7. **No feature is a stub in a release build.** Either implemented, or removed from the schema. Today that means IPv6 RA and DHCPv6-PD ship or go. *(see [Feature Status](12-feature-status-and-limitations.md))*
-8. **Configuration and behaviour agree.** `reject` rejects, deleting a route deletes it, `distance` is honoured. *(Roadmap 7, 8)*
+8. **Configuration and behaviour agree.** `reject` rejects, deleting a route deletes it, `distance` is honoured, and no leaf of the schema is read by nothing. *(Roadmap 7, 8, 12)*
 9. **A conformant OSPF neighbour interoperates.** Full RFC 2328 — LSDB, DR/BDR election, DD exchange, SPF — or OSPF is documented as Bramble-to-Bramble only.
 
 Secure Boot and encryption at rest (roadmap 9 and 10) are explicitly **not** on this list. They defend against physical access, which is a different threat model from the one a 1.0 edge router has to meet, and they can follow.

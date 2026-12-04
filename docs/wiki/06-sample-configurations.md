@@ -417,10 +417,10 @@ set vpn ipsec ike-group IKE-BRANCH key-exchange ikev2
 set vpn ipsec ike-group IKE-BRANCH lifetime 28800
 set vpn ipsec ike-group IKE-BRANCH proposal 1 encryption aes256
 set vpn ipsec ike-group IKE-BRANCH proposal 1 hash sha256
-set vpn ipsec ike-group IKE-BRANCH proposal 1 dh-group 14
+set vpn ipsec ike-group IKE-BRANCH proposal 1 dh-group 19
 
 set vpn ipsec esp-group ESP-BRANCH lifetime 3600
-set vpn ipsec esp-group ESP-BRANCH pfs dh-group14
+set vpn ipsec esp-group ESP-BRANCH pfs disable
 set vpn ipsec esp-group ESP-BRANCH proposal 1 encryption aes256
 set vpn ipsec esp-group ESP-BRANCH proposal 1 hash sha256
 
