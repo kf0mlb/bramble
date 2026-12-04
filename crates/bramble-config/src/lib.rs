@@ -938,6 +938,10 @@ mod tests {
     #[test]
     fn diff_reports_credential_changes_without_printing_them() {
         let mut store = ConfigStore::default();
+        // The default provider is `generic`, which requires a `url`; give the entry a provider
+        // whose required fields this test actually sets, so the commit reaches the diff.
+        store.set(&tok("service ddns cf provider cloudflare")).unwrap();
+        store.set(&tok("service ddns cf hostname gw.example.com")).unwrap();
         store.set(&tok("service ddns cf token first-token")).unwrap();
         store.commit().unwrap();
         store.set(&tok("service ddns cf token second-token")).unwrap();
@@ -1039,9 +1043,16 @@ mod tests {
         let cmds = render_commands(store.running());
         assert!(cmds.contains("set firewall group address-group servers address 10.10.1.10/32"));
         assert!(cmds.contains("set firewall group port-group web port 443"));
+        // `@` is outside the unquoted character set, so a group reference renders quoted.
         assert!(
-            cmds.contains("set firewall policy from lan to wan rule 10 destination address @servers")
+            cmds.contains(
+                "set firewall policy from lan to wan rule 10 destination address \"@servers\""
+            )
         );
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("address-group servers {"));
+        assert!(curly.contains("port-group web {"));
     }
 
     /// A rule pointing at a group that does not exist used to commit and then fail in the

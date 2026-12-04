@@ -386,6 +386,26 @@ pub fn render_curly(config: &Config) -> String {
             )
             .ok();
         }
+        if !config.firewall.group.address_group.is_empty()
+            || !config.firewall.group.port_group.is_empty()
+        {
+            writeln!(out, "    group {{").ok();
+            for (gname, members) in &config.firewall.group.address_group {
+                writeln!(out, "        address-group {gname} {{").ok();
+                for m in members {
+                    writeln!(out, "            address {}", quote(m)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            for (gname, members) in &config.firewall.group.port_group {
+                writeln!(out, "        port-group {gname} {{").ok();
+                for m in members {
+                    writeln!(out, "            port {}", quote(m)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
         for (zname, zone) in &config.firewall.zones {
             writeln!(out, "    zone {zname} {{").ok();
             if let Some(desc) = &zone.description {
@@ -1418,6 +1438,23 @@ pub fn render_commands(config: &Config) -> String {
         }
     }
 
+    // Groups come before the rules that reference them, so an exported script reads in the
+    // order a person would type it.
+    for (gname, members) in &config.firewall.group.address_group {
+        for m in members {
+            writeln!(
+                out,
+                "set firewall group address-group {gname} address {}",
+                quote(m)
+            )
+            .ok();
+        }
+    }
+    for (gname, members) in &config.firewall.group.port_group {
+        for m in members {
+            writeln!(out, "set firewall group port-group {gname} port {}", quote(m)).ok();
+        }
+    }
     for (zname, zone) in &config.firewall.zones {
         for iface in &zone.interfaces {
             writeln!(out, "set firewall zone {zname} interface {}", quote(iface)).ok();
