@@ -1317,7 +1317,9 @@ mod tests {
             peer_init_pkt: b"their-sa-init".to_vec(),
             ni,
             nr,
-            dh: Some(dh_r),
+            // `agree` consumes the keypair, so a responder that has completed the exchange has
+            // no keypair left to hold -- the same `None` the real responder path stores.
+            dh: None,
             is_initiator: false,
         }
     }
