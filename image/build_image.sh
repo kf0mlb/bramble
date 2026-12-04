@@ -279,7 +279,14 @@ EOF
 UPDATE_TAR="$OUT_DIR/bramble-update-x86_64.tar.gz"
 tar -C "$BUNDLE_DIR" -czf "$UPDATE_TAR" vmlinuz initramfs.cpio.gz manifest.json
 
+# Digest of the whole archive. manifest.json travels *inside* the bundle, so it proves only that
+# the bundle is internally consistent. This digest is what an operator pins out of band:
+#   update system image <url> sha256 <digest>
+BUNDLE_SHA="$(sha256sum "$UPDATE_TAR" | awk '{print $1}')"
+echo "$BUNDLE_SHA  $(basename "$UPDATE_TAR")" > "$UPDATE_TAR.sha256"
+
 echo "Done!"
 echo "  Full disk image (initial flash): $IMG_PATH"
 echo "  OS-only partition (preserves BRAMBLE_CFG): $OUT_DIR/bramble-efi.img"
 echo "  In-place A/B upgrade bundle: $UPDATE_TAR"
+echo "  Bundle sha256 (publish this out of band): $BUNDLE_SHA"

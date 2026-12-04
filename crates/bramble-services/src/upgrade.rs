@@ -56,7 +56,11 @@ impl Slot {
     }
 }
 
-/// Optional `manifest.json` inside an upgrade `.tar.gz` bundle.
+/// `manifest.json` inside an upgrade `.tar.gz` bundle.
+///
+/// The hash fields stay `Option` so that a manifest omitting them still *parses*; verification
+/// then rejects it explicitly (see [`extract_and_verify_bundle`]) rather than silently accepting
+/// an unverifiable bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeManifest {
     pub version: String,
@@ -66,6 +70,20 @@ pub struct UpgradeManifest {
     pub vmlinuz_sha256: Option<String>,
     #[serde(default)]
     pub initramfs_sha256: Option<String>,
+}
+
+/// Transport and pinning options for an upgrade.
+///
+/// Defaults are the safe choice: HTTPS only, and no out-of-band digest supplied.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpgradeOptions {
+    /// Permit a plaintext `http://` download. Off by default because an upgrade bundle fetched
+    /// over cleartext HTTP can be replaced wholesale in flight.
+    pub allow_insecure_transport: bool,
+    /// SHA-256 of the entire `.tar.gz`, obtained out of band (release notes, signed index, etc.).
+    /// When set it is checked before the archive is opened, and it is the only check in this
+    /// module that provides any tamper resistance.
+    pub expected_bundle_sha256: Option<String>,
 }
 
 /// Extracted and verified kernel + initramfs payloads from an upgrade bundle.
@@ -149,6 +167,22 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Unpack and verify a `.tar.gz` OS upgrade bundle containing `vmlinuz` and `initramfs.cpio.gz`.
+///
+/// # This is an integrity check, not an authenticity check
+///
+/// `manifest.json` travels **inside the same tarball** as the payloads it describes, so it is
+/// self-attesting: anyone who can replace the bundle can also replace the manifest and recompute
+/// both digests. What this function detects is accidental corruption — a truncated download, bad
+/// storage, a half-written mirror — not deliberate tampering.
+///
+/// Real tamper resistance requires a *detached* signature verified against a public key embedded
+/// in the running image at build time (ed25519/minisign), which Bramble does not yet implement.
+/// Until it does, the only meaningful anti-tampering control here is
+/// [`UpgradeOptions::expected_bundle_sha256`], a digest the operator obtains from a trusted
+/// channel and pins against the whole archive. Treat the upgrade path as trusted-network-only.
+///
+/// A bundle with no `manifest.json`, or whose manifest omits either digest, is **rejected** —
+/// an unverifiable bundle must never flash silently.
 pub fn extract_and_verify_bundle(tgz_bytes: &[u8]) -> Result<ExtractedBundle, ServiceError> {
     let gz = GzDecoder::new(tgz_bytes);
     let mut archive = Archive::new(gz);
@@ -194,42 +228,78 @@ pub fn extract_and_verify_bundle(tgz_bytes: &[u8]) -> Result<ExtractedBundle, Se
         ServiceError::Config("upgrade bundle is missing `initramfs.cpio.gz`".into())
     })?;
 
-    if let Some(m) = &manifest {
-        if let Some(arch) = &m.arch
-            && arch != std::env::consts::ARCH
-        {
-            return Err(ServiceError::Config(format!(
-                "upgrade bundle architecture `{arch}` does not match `{}`",
-                std::env::consts::ARCH
-            )));
-        }
-        if let Some(expected) = &m.vmlinuz_sha256 {
-            let actual = sha256_hex(&vmlinuz);
-            if !actual.eq_ignore_ascii_case(expected) {
-                return Err(ServiceError::Config(format!(
-                    "vmlinuz sha256 mismatch (expected {expected}, got {actual})"
-                )));
-            }
-        }
-        if let Some(expected) = &m.initramfs_sha256 {
-            let actual = sha256_hex(&initramfs);
-            if !actual.eq_ignore_ascii_case(expected) {
-                return Err(ServiceError::Config(format!(
-                    "initramfs sha256 mismatch (expected {expected}, got {actual})"
-                )));
-            }
-        }
+    let m = manifest.ok_or_else(|| {
+        ServiceError::Config(
+            "upgrade bundle is missing `manifest.json`; refusing to flash an unverifiable image"
+                .into(),
+        )
+    })?;
+
+    if let Some(arch) = &m.arch
+        && arch != std::env::consts::ARCH
+    {
+        return Err(ServiceError::Config(format!(
+            "upgrade bundle architecture `{arch}` does not match `{}`",
+            std::env::consts::ARCH
+        )));
+    }
+
+    let expected_vmlinuz = m.vmlinuz_sha256.as_deref().ok_or_else(|| {
+        ServiceError::Config(
+            "upgrade manifest omits `vmlinuz_sha256`; refusing to flash an unverifiable image"
+                .into(),
+        )
+    })?;
+    let actual_vmlinuz = sha256_hex(&vmlinuz);
+    if !actual_vmlinuz.eq_ignore_ascii_case(expected_vmlinuz) {
+        return Err(ServiceError::Config(format!(
+            "vmlinuz sha256 mismatch (expected {expected_vmlinuz}, got {actual_vmlinuz})"
+        )));
+    }
+
+    let expected_initramfs = m.initramfs_sha256.as_deref().ok_or_else(|| {
+        ServiceError::Config(
+            "upgrade manifest omits `initramfs_sha256`; refusing to flash an unverifiable image"
+                .into(),
+        )
+    })?;
+    let actual_initramfs = sha256_hex(&initramfs);
+    if !actual_initramfs.eq_ignore_ascii_case(expected_initramfs) {
+        return Err(ServiceError::Config(format!(
+            "initramfs sha256 mismatch (expected {expected_initramfs}, got {actual_initramfs})"
+        )));
     }
 
     Ok(ExtractedBundle {
         vmlinuz,
         initramfs,
-        manifest,
+        manifest: Some(m),
     })
 }
 
-/// Load a `.tar.gz` upgrade bundle from a local file path, `file://` URI, or `http(s)://` URL.
+/// Load a `.tar.gz` upgrade bundle from a local file path, `file://` URI, or `https://` URL.
+///
+/// Plaintext `http://` is refused — see [`fetch_bundle_bytes_opts`].
 pub fn fetch_bundle_bytes(source: &str) -> Result<Vec<u8>, ServiceError> {
+    fetch_bundle_bytes_opts(source, &UpgradeOptions::default())
+}
+
+/// Load a `.tar.gz` upgrade bundle, honouring [`UpgradeOptions`].
+///
+/// Plaintext `http://` is refused unless [`UpgradeOptions::allow_insecure_transport`] is set,
+/// because the bundle's own manifest cannot detect substitution in flight.
+pub fn fetch_bundle_bytes_opts(
+    source: &str,
+    opts: &UpgradeOptions,
+) -> Result<Vec<u8>, ServiceError> {
+    if source.starts_with("http://") && !opts.allow_insecure_transport {
+        return Err(ServiceError::Config(format!(
+            "refusing to download `{source}` over plaintext http:// — the bundle could be \
+             replaced in transit and its manifest recomputed to match. Use an https:// URL, \
+             download it and pass a local path, or re-run with the insecure transport override \
+             if you accept the risk on a trusted network."
+        )));
+    }
     if source.starts_with("http://") || source.starts_with("https://") {
         let resp = ureq::get(source)
             .call()
@@ -244,12 +314,44 @@ pub fn fetch_bundle_bytes(source: &str) -> Result<Vec<u8>, ServiceError> {
     Ok(fs::read(path)?)
 }
 
+/// Verify a whole-archive SHA-256 supplied out of band.
+///
+/// Unlike the in-bundle manifest this digest comes from a separate channel, so it is the one
+/// check here that an attacker who controls the download cannot also forge.
+pub fn verify_bundle_digest(tgz_bytes: &[u8], expected: &str) -> Result<(), ServiceError> {
+    let actual = sha256_hex(tgz_bytes);
+    if !actual.eq_ignore_ascii_case(expected.trim()) {
+        return Err(ServiceError::Config(format!(
+            "upgrade bundle sha256 mismatch (expected {}, got {actual})",
+            expected.trim()
+        )));
+    }
+    Ok(())
+}
+
 /// Flash an upgrade bundle to the inactive A/B slot on `BRAMBLE_EFI` and arm `upgrade_pending.json`.
+///
+/// Uses [`UpgradeOptions::default`]: HTTPS-only transport and no out-of-band digest pinning.
 pub fn apply_upgrade_from_source(
     source: &str,
     config_dir: &Path,
 ) -> Result<UpgradeOutcome, ServiceError> {
-    let raw = fetch_bundle_bytes(source)?;
+    apply_upgrade_from_source_opts(source, config_dir, &UpgradeOptions::default())
+}
+
+/// Flash an upgrade bundle to the inactive A/B slot, honouring [`UpgradeOptions`].
+///
+/// Verification order: transport policy, then the out-of-band whole-archive digest when supplied,
+/// then the in-bundle manifest (integrity only — see [`extract_and_verify_bundle`]).
+pub fn apply_upgrade_from_source_opts(
+    source: &str,
+    config_dir: &Path,
+    opts: &UpgradeOptions,
+) -> Result<UpgradeOutcome, ServiceError> {
+    let raw = fetch_bundle_bytes_opts(source, opts)?;
+    if let Some(expected) = &opts.expected_bundle_sha256 {
+        verify_bundle_digest(&raw, expected)?;
+    }
     let bundle = extract_and_verify_bundle(&raw)?;
     let active = current_slot();
     let target = active.other();
@@ -382,5 +484,140 @@ pub fn confirm_boot_ok(config_dir: &Path) -> Option<String> {
             cur.label(),
             cur.label()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    /// Build a `.tar.gz` bundle; `manifest` of `None` omits `manifest.json` entirely.
+    fn build_bundle(kernel: &[u8], initrd: &[u8], manifest: Option<&str>) -> Vec<u8> {
+        let mut tar_buf = Vec::new();
+        {
+            let enc = GzEncoder::new(&mut tar_buf, Compression::default());
+            let mut ar = tar::Builder::new(enc);
+            let mut entries: Vec<(&str, &[u8])> =
+                vec![("vmlinuz", kernel), ("initramfs.cpio.gz", initrd)];
+            if let Some(m) = manifest {
+                entries.push(("manifest.json", m.as_bytes()));
+            }
+            for (name, data) in entries {
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_size(data.len() as u64);
+                hdr.set_mode(0o644);
+                hdr.set_cksum();
+                ar.append_data(&mut hdr, name, data).unwrap();
+            }
+            ar.into_inner().unwrap().finish().unwrap();
+        }
+        tar_buf
+    }
+
+    fn manifest_json(vmlinuz_sha: Option<&str>, initramfs_sha: Option<&str>) -> String {
+        let mut fields = vec![
+            "\"version\":\"9.9.9\"".to_owned(),
+            format!("\"arch\":\"{}\"", std::env::consts::ARCH),
+        ];
+        if let Some(s) = vmlinuz_sha {
+            fields.push(format!("\"vmlinuz_sha256\":\"{s}\""));
+        }
+        if let Some(s) = initramfs_sha {
+            fields.push(format!("\"initramfs_sha256\":\"{s}\""));
+        }
+        format!("{{{}}}", fields.join(","))
+    }
+
+    #[test]
+    fn bundle_with_correct_hashes_passes() {
+        let kernel = b"kernel-payload";
+        let initrd = b"initramfs-payload";
+        let m = manifest_json(Some(&sha256_hex(kernel)), Some(&sha256_hex(initrd)));
+        let tgz = build_bundle(kernel, initrd, Some(&m));
+
+        let extracted = extract_and_verify_bundle(&tgz).expect("valid bundle must verify");
+        assert_eq!(extracted.vmlinuz, kernel);
+        assert_eq!(extracted.initramfs, initrd);
+        assert_eq!(extracted.manifest.unwrap().version, "9.9.9");
+    }
+
+    #[test]
+    fn bundle_without_manifest_is_rejected() {
+        let tgz = build_bundle(b"kernel-payload", b"initramfs-payload", None);
+        let err = extract_and_verify_bundle(&tgz)
+            .expect_err("a bundle with no manifest must not flash");
+        assert!(
+            err.to_string().contains("manifest.json"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn manifest_omitting_vmlinuz_hash_is_rejected() {
+        let kernel = b"kernel-payload";
+        let initrd = b"initramfs-payload";
+        let m = manifest_json(None, Some(&sha256_hex(initrd)));
+        let tgz = build_bundle(kernel, initrd, Some(&m));
+        let err = extract_and_verify_bundle(&tgz)
+            .expect_err("omitted vmlinuz_sha256 must not flash");
+        assert!(
+            err.to_string().contains("vmlinuz_sha256"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn manifest_omitting_initramfs_hash_is_rejected() {
+        let kernel = b"kernel-payload";
+        let initrd = b"initramfs-payload";
+        let m = manifest_json(Some(&sha256_hex(kernel)), None);
+        let tgz = build_bundle(kernel, initrd, Some(&m));
+        let err = extract_and_verify_bundle(&tgz)
+            .expect_err("omitted initramfs_sha256 must not flash");
+        assert!(
+            err.to_string().contains("initramfs_sha256"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn mismatched_hash_is_rejected() {
+        let kernel = b"kernel-payload";
+        let initrd = b"initramfs-payload";
+        let wrong = sha256_hex(b"something-else");
+        let m = manifest_json(Some(&wrong), Some(&sha256_hex(initrd)));
+        let tgz = build_bundle(kernel, initrd, Some(&m));
+        let err = extract_and_verify_bundle(&tgz).expect_err("hash mismatch must not flash");
+        assert!(
+            err.to_string().contains("vmlinuz sha256 mismatch"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn out_of_band_digest_is_enforced() {
+        let tgz = build_bundle(b"k", b"i", None);
+        verify_bundle_digest(&tgz, &sha256_hex(&tgz)).expect("matching digest must pass");
+        verify_bundle_digest(&tgz, &sha256_hex(b"other"))
+            .expect_err("non-matching digest must fail");
+    }
+
+    #[test]
+    fn plaintext_http_is_refused_unless_overridden() {
+        let err = fetch_bundle_bytes("http://example.invalid/bundle.tar.gz")
+            .expect_err("http:// must be refused by default");
+        assert!(err.to_string().contains("plaintext http://"));
+
+        // https:// is permitted by policy (the request itself fails without a network, which is
+        // a different error than the policy refusal above).
+        let opts = UpgradeOptions {
+            allow_insecure_transport: true,
+            ..UpgradeOptions::default()
+        };
+        let err = fetch_bundle_bytes_opts("http://127.0.0.1:1/bundle.tar.gz", &opts)
+            .expect_err("unreachable host still errors");
+        assert!(!err.to_string().contains("refusing to download"));
     }
 }
