@@ -119,6 +119,162 @@ impl Config {
         c
     }
 
+    /// Check that every `@group` reference resolves, and that groups themselves are well formed.
+    ///
+    /// A reference to a group that does not exist, or to one with no members, used to reach the
+    /// `nf_tables` backend as the literal string `@name` and fail there with a confusing
+    /// "invalid CIDR `@name`" — after the rest of the ruleset had already been accepted. Catching
+    /// it here means the commit is refused with the group name in the message and the running
+    /// ruleset is never disturbed.
+    fn validate_firewall_groups(&self) -> Result<(), ConfigError> {
+        for (name, members) in &self.firewall.group.address_group {
+            if members.is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "firewall group address-group `{name}` has no addresses"
+                )));
+            }
+            for m in members {
+                if m.starts_with('@') {
+                    return Err(ConfigError::Validation(format!(
+                        "firewall group address-group `{name}` member `{m}` is itself a group reference; groups cannot be nested"
+                    )));
+                }
+            }
+        }
+        for (name, members) in &self.firewall.group.port_group {
+            if members.is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "firewall group port-group `{name}` has no ports"
+                )));
+            }
+            for m in members {
+                if m.starts_with('@') {
+                    return Err(ConfigError::Validation(format!(
+                        "firewall group port-group `{name}` member `{m}` is itself a group reference; groups cannot be nested"
+                    )));
+                }
+            }
+        }
+
+        let check_addr = |value: &Option<String>, what: &str| -> Result<(), ConfigError> {
+            if let Some(v) = value
+                && let Some(group) = v.strip_prefix('@')
+                && !self.firewall.group.address_group.contains_key(group)
+            {
+                return Err(ConfigError::Validation(format!(
+                    "{what} references address-group `{group}`, which is not defined under `firewall group address-group`"
+                )));
+            }
+            Ok(())
+        };
+        let check_ports = |values: &[String], what: &str| -> Result<(), ConfigError> {
+            for v in values {
+                if let Some(group) = v.strip_prefix('@')
+                    && !self.firewall.group.port_group.contains_key(group)
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "{what} references port-group `{group}`, which is not defined under `firewall group port-group`"
+                    )));
+                }
+            }
+            Ok(())
+        };
+
+        for (from_zone, targets) in &self.firewall.policies {
+            for (to_zone, policy) in targets {
+                for (id, rule) in &policy.rules {
+                    let what = format!("firewall policy from {from_zone} to {to_zone} rule {id}");
+                    check_addr(&rule.source.address, &format!("{what} source address"))?;
+                    check_addr(&rule.destination.address, &format!("{what} destination address"))?;
+                    check_ports(&rule.source.port, &format!("{what} source port"))?;
+                    check_ports(&rule.destination.port, &format!("{what} destination port"))?;
+                }
+            }
+        }
+
+        // NAT does not expand groups, so a reference there would reach the backend as a literal.
+        for (id, r) in &self.nat.source {
+            if r.source_address.as_deref().is_some_and(|a| a.starts_with('@')) {
+                return Err(ConfigError::Validation(format!(
+                    "nat source rule {id} source-address cannot use a `@group` reference; NAT rules take a literal address or CIDR"
+                )));
+            }
+        }
+        for (id, r) in &self.nat.destination {
+            if r.destination_address.as_deref().is_some_and(|a| a.starts_with('@')) {
+                return Err(ConfigError::Validation(format!(
+                    "nat destination rule {id} destination-address cannot use a `@group` reference; NAT rules take a literal address or CIDR"
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Refuse settings the implementation does not actually honour.
+    ///
+    /// Each of these was previously accepted, rendered back, and then ignored by the code that
+    /// was supposed to act on it, so the running configuration described behaviour the box did
+    /// not have. Failing the commit is the honest outcome until the feature exists; the message
+    /// says which part is missing so it is clear this is a gap, not a typo.
+    fn validate_implemented_only(&self) -> Result<(), ConfigError> {
+        for (gname, grp) in &self.vpn.ipsec.ike_group {
+            if grp.key_exchange != IkeVersion::Ikev2 {
+                return Err(ConfigError::Validation(format!(
+                    "vpn ipsec ike-group `{gname}` sets key-exchange `{}`, but only IKEv2 is implemented",
+                    grp.key_exchange.as_str()
+                )));
+            }
+            if grp.proposal.len() > 1 {
+                return Err(ConfigError::Validation(format!(
+                    "vpn ipsec ike-group `{gname}` has {} proposals, but only the lowest-numbered one is negotiated; remove the others",
+                    grp.proposal.len()
+                )));
+            }
+            for (pid, prop) in &grp.proposal {
+                if prop.dh_group != 19 {
+                    return Err(ConfigError::Validation(format!(
+                        "vpn ipsec ike-group `{gname}` proposal {pid} sets dh-group {}, but only group 19 (ECP-256) is implemented",
+                        prop.dh_group
+                    )));
+                }
+            }
+        }
+        for (gname, grp) in &self.vpn.ipsec.esp_group {
+            if grp.proposal.len() > 1 {
+                return Err(ConfigError::Validation(format!(
+                    "vpn ipsec esp-group `{gname}` has {} proposals, but only the lowest-numbered one is negotiated; remove the others",
+                    grp.proposal.len()
+                )));
+            }
+            if grp.pfs != "disable" {
+                return Err(ConfigError::Validation(format!(
+                    "vpn ipsec esp-group `{gname}` sets pfs `{}`, but perfect forward secrecy needs CHILD_SA rekeying, which is not implemented; use `disable`",
+                    grp.pfs
+                )));
+            }
+        }
+
+        for (uname, user) in &self.service.snmp.v3.user {
+            if !matches!(user.priv_type.as_str(), "aes128" | "none") {
+                return Err(ConfigError::Validation(format!(
+                    "service snmp v3 user `{uname}` sets privacy type `{}`, but only `aes128` (AES-128-CFB) and `none` are implemented",
+                    user.priv_type
+                )));
+            }
+        }
+        for (cname, c) in &self.service.snmp.community {
+            if c.authorization != "ro" {
+                return Err(ConfigError::Validation(format!(
+                    "service snmp community `{cname}` sets authorization `{}`, but the agent is read-only and never processes SET requests",
+                    c.authorization
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
     /// Validate cross-section invariants before committing a configuration.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.system.host_name.trim().is_empty() {
@@ -151,6 +307,9 @@ impl Config {
                 "`local` is a built-in zone and cannot be explicitly defined".into(),
             ));
         }
+
+        self.validate_firewall_groups()?;
+        self.validate_implemented_only()?;
 
         let mut iface_to_zone: HashMap<&str, &str> = HashMap::new();
         for (zone_name, zone) in &self.firewall.zones {
@@ -2057,7 +2216,9 @@ impl Default for IkeProposalConfig {
         Self {
             encryption: "aes256".into(),
             hash: "sha256".into(),
-            dh_group: 14,
+            // 19 (ECP-256) is the only group the IKE implementation performs. The default used to
+            // be 14, which was proposed on the wire while the key exchange was always P-256.
+            dh_group: 19,
         }
     }
 }
@@ -2074,7 +2235,10 @@ impl Default for EspGroupConfig {
     fn default() -> Self {
         Self {
             lifetime: 3600,
-            pfs: "dh-group14".into(),
+            // PFS requires a fresh Diffie-Hellman exchange at CHILD_SA rekey, and Bramble does not
+            // implement CREATE_CHILD_SA at all, so `disable` is the only value that describes what
+            // happens. The default used to be `dh-group14`, which described nothing.
+            pfs: "disable".into(),
             proposal: BTreeMap::new(),
         }
     }

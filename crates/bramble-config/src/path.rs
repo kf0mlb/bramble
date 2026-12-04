@@ -3070,12 +3070,15 @@ fn set_vpn(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                     let v = need(path, 4, "key-exchange")?;
                     grp.key_exchange = match v {
                         "ikev2" => crate::schema::IkeVersion::Ikev2,
-                        "ikev1" => crate::schema::IkeVersion::Ikev1,
+                        // `ikev1` was accepted, stored, and reported back by `show vpn ipsec`,
+                        // while the daemon spoke IKEv2 to the peer regardless. The enum variant
+                        // stays so existing saved configurations still deserialize and fail
+                        // validation with a message, rather than failing to parse at all.
                         other => {
                             return Err(ConfigError::InvalidValue {
                                 field: "key-exchange".into(),
                                 value: other.into(),
-                                reason: "expected `ikev2` or `ikev1`".into(),
+                                reason: "only `ikev2` is implemented".into(),
                             });
                         }
                     };
@@ -3119,13 +3122,16 @@ fn set_vpn(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                             let dg = val.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
                                 field: "dh-group".into(),
                                 value: val.into(),
-                                reason: "expected 14 or 19".into(),
+                                reason: "expected 19".into(),
                             })?;
-                            if !matches!(dg, 14 | 19) {
+                            // Group 14 was accepted here and then ignored: the key exchange has
+                            // always been P-256. Refusing it is the honest answer until MODP
+                            // 2048 is actually implemented.
+                            if dg != 19 {
                                 return Err(ConfigError::InvalidValue {
                                     field: "dh-group".into(),
                                     value: val.into(),
-                                    reason: "supported DH groups: 14 (modp2048), 19 (ecp256)".into(),
+                                    reason: "only group 19 (ecp256) is implemented".into(),
                                 });
                             }
                             prop.dh_group = dg;
@@ -3155,11 +3161,15 @@ fn set_vpn(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                 }
                 "pfs" => {
                     let val = need(path, 4, "pfs")?;
-                    if !matches!(val, "enable" | "disable" | "dh-group14" | "dh-group19") {
+                    // PFS needs a fresh DH exchange at CHILD_SA rekey. Bramble never sends
+                    // CREATE_CHILD_SA, so every value but `disable` described a property the
+                    // tunnel did not have.
+                    if !matches!(val, "disable") {
                         return Err(ConfigError::InvalidValue {
                             field: "pfs".into(),
                             value: val.into(),
-                            reason: "expected enable, disable, dh-group14, or dh-group19".into(),
+                            reason: "only `disable` is implemented; CHILD_SA rekeying is not"
+                                .into(),
                         });
                     }
                     grp.pfs = val.to_owned();
@@ -3377,7 +3387,7 @@ fn delete_vpn(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                             }
                         }
                         "lifetime" => grp.lifetime = 3600,
-                        "pfs" => grp.pfs = "dh-group14".into(),
+                        "pfs" => grp.pfs = "disable".into(),
                         other => {
                             return Err(ConfigError::InvalidPath(format!("esp-group {other}")));
                         }
@@ -4416,7 +4426,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["vpn", "ipsec", "ike-group", _, "proposal", _] => vec![
             PathOption::new("encryption", "Cipher (aes256 | aes128 | aes256gcm16)"),
             PathOption::new("hash", "Integrity/PRF hash (sha256 | sha512 | sha1)"),
-            PathOption::new("dh-group", "Diffie-Hellman group (14 | 19)"),
+            PathOption::new("dh-group", "Diffie-Hellman group (19)"),
         ],
         ["vpn", "ipsec", "esp-group"] => config
             .vpn
@@ -4427,7 +4437,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             .collect(),
         ["vpn", "ipsec", "esp-group", _] => vec![
             PathOption::new("lifetime", "ESP SA lifetime in seconds (default 3600)"),
-            PathOption::new("pfs", "Perfect Forward Secrecy (dh-group14 | dh-group19 | disable)"),
+            PathOption::new("pfs", "Perfect Forward Secrecy (disable)"),
             PathOption::new("proposal", "ESP proposal number (1..65535)"),
         ],
         ["vpn", "ipsec", "esp-group", g, "proposal"] => config

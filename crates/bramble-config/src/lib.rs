@@ -1006,4 +1006,126 @@ mod tests {
         assert!(shown.contains("set interfaces ethernet eth0 pppoe 0 password \"<redacted>\""));
         assert!(shown.contains("set interfaces ethernet eth0 pppoe 0 user-id \"fiber@isp.net\""));
     }
+
+    /// Build the smallest configuration in which a firewall rule can reference a group.
+    fn store_with_zones() -> ConfigStore {
+        let mut store = ConfigStore::default();
+        store.set(&tok("firewall zone wan interface eth0")).unwrap();
+        store.set(&tok("firewall zone lan interface eth1")).unwrap();
+        store
+    }
+
+    #[test]
+    fn firewall_groups_commit_and_render() {
+        let mut store = store_with_zones();
+        store.set(&tok("firewall group address-group servers address 10.10.1.10/32")).unwrap();
+        store.set(&tok("firewall group address-group servers address 10.10.1.11/32")).unwrap();
+        store.set(&tok("firewall group port-group web port 80")).unwrap();
+        store.set(&tok("firewall group port-group web port 443")).unwrap();
+        store
+            .set(&tok("firewall policy from lan to wan rule 10 action accept"))
+            .unwrap();
+        store
+            .set(&tok("firewall policy from lan to wan rule 10 protocol tcp"))
+            .unwrap();
+        store
+            .set(&tok("firewall policy from lan to wan rule 10 destination address @servers"))
+            .unwrap();
+        store
+            .set(&tok("firewall policy from lan to wan rule 10 destination port @web"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set firewall group address-group servers address 10.10.1.10/32"));
+        assert!(cmds.contains("set firewall group port-group web port 443"));
+        assert!(
+            cmds.contains("set firewall policy from lan to wan rule 10 destination address @servers")
+        );
+    }
+
+    /// A rule pointing at a group that does not exist used to commit and then fail in the
+    /// dataplane with `invalid CIDR \`@servers\``, leaving the rule silently absent.
+    #[test]
+    fn commit_rejects_a_reference_to_an_undefined_firewall_group() {
+        let mut store = store_with_zones();
+        store
+            .set(&tok("firewall policy from lan to wan rule 10 action accept"))
+            .unwrap();
+        store
+            .set(&tok("firewall policy from lan to wan rule 10 destination address @servers"))
+            .unwrap();
+        let err = store.commit().expect_err("undefined group must be refused");
+        assert!(format!("{err}").contains("servers"));
+    }
+
+    #[test]
+    fn commit_rejects_an_empty_or_nested_firewall_group() {
+        let mut store = store_with_zones();
+        store
+            .set(&tok("firewall group address-group outer address @inner"))
+            .unwrap();
+        store
+            .set(&tok("firewall group address-group inner address 10.0.0.1/32"))
+            .unwrap();
+        assert!(
+            store.commit().is_err(),
+            "a group whose member is another group must be refused"
+        );
+    }
+
+    /// Each of these was accepted, stored, rendered back, and then ignored by the code meant to
+    /// act on it. Refusing the commit is what makes `show configuration` true again.
+    #[test]
+    fn commit_rejects_ipsec_settings_that_are_not_implemented() {
+        let base = |store: &mut ConfigStore| {
+            store.set(&tok("vpn ipsec ike-group IKE1 proposal 1 encryption aes256")).unwrap();
+            store.set(&tok("vpn ipsec esp-group ESP1 proposal 1 encryption aes256")).unwrap();
+        };
+
+        // Group 14 was proposed on the wire while the key exchange always computed P-256.
+        let mut store = ConfigStore::default();
+        base(&mut store);
+        assert!(
+            store.set(&tok("vpn ipsec ike-group IKE1 proposal 1 dh-group 14")).is_err(),
+            "dh-group 14 must be refused at set time"
+        );
+
+        // IKEv1 was stored and reported by `show vpn ipsec` while the daemon spoke IKEv2.
+        let mut store = ConfigStore::default();
+        base(&mut store);
+        assert!(
+            store.set(&tok("vpn ipsec ike-group IKE1 key-exchange ikev1")).is_err(),
+            "ikev1 must be refused at set time"
+        );
+
+        // PFS needs CHILD_SA rekeying, which is never sent.
+        let mut store = ConfigStore::default();
+        base(&mut store);
+        assert!(
+            store.set(&tok("vpn ipsec esp-group ESP1 pfs dh-group19")).is_err(),
+            "pfs must be refused at set time"
+        );
+
+        // Only the lowest-numbered proposal is ever negotiated.
+        let mut store = ConfigStore::default();
+        base(&mut store);
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 2 encryption aes128")).unwrap();
+        let err = store.commit().expect_err("a second proposal must be refused");
+        assert!(format!("{err}").contains("proposal"));
+    }
+
+    /// The defaults have to describe what the box does, or every config that leaves them alone
+    /// is a config that lies.
+    #[test]
+    fn ipsec_defaults_describe_the_implementation() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 1 encryption aes256")).unwrap();
+        store.set(&tok("vpn ipsec esp-group ESP1 proposal 1 encryption aes256")).unwrap();
+        store.commit().expect("stock defaults must commit");
+
+        let cfg = store.running();
+        assert_eq!(cfg.vpn.ipsec.ike_group["IKE1"].proposal[&1].dh_group, 19);
+        assert_eq!(cfg.vpn.ipsec.esp_group["ESP1"].pfs, "disable");
+    }
 }
