@@ -517,11 +517,24 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         let nets_c = networks.clone();
         let st = status.clone();
         let log = logger.clone();
+        // eBGP peers default to TTL 1, so a session to a neighbour that is not directly connected
+        // needs the hop count raised. Without this `ebgp-multihop` was accepted and ignored, and
+        // a multihop peer simply never came up.
+        let multihop_ttl = nbr.ebgp_multihop;
         tokio::spawn(async move {
             loop {
                 if let Ok(ip) = nip_c.parse::<IpAddr>()
                     && let Ok(stream) = TcpStream::connect(SocketAddr::new(ip, BGP_PORT)).await
                 {
+                    if let Some(ttl) = multihop_ttl
+                        && let Err(e) = stream.set_ttl(u32::from(ttl))
+                    {
+                        log.log(
+                            SyslogLevel::Warning,
+                            "bgp",
+                            format!("neighbor {nip_c}: could not set multihop TTL {ttl}: {e}"),
+                        );
+                    }
                     run_bgp_peer_session(
                         stream,
                         my_as,
