@@ -32,6 +32,21 @@ reports the active slot, the version recorded in each slot, and whether an upgra
 
 ## 9.2 Performing an Upgrade
 
+> **Check your configuration against the incoming release first.** Validation is tightened from
+> time to time, and a setting an older release accepted can be refused by a newer one. A
+> configuration the new image refuses does not stop the boot: `brambled` warns, starts with the
+> **default** configuration — no addresses, no accounts beyond the seeded one, no route back —
+> and then confirms the new slot anyway, because nothing distinguishes that from a clean boot.
+> Recovery is console-only. See the hazard note in [`docs/ROADMAP.md`](../ROADMAP.md).
+>
+> Upgrading to **0.10.0** from 0.9.x, the settings now refused are `vpn ipsec ike-group
+> key-exchange ikev1`, `dh-group` other than `19`, `esp-group pfs` other than `disable`, a second
+> `proposal` in any IKE or ESP group, a `firewall group` with no members, a policy rule naming a
+> group that is not defined, an `@group` reference in a NAT rule, `service snmp community
+> authorization rw`, and an SNMPv3 `privacy type` other than `aes128` or `none`. Check with
+> `show configuration commands | match "dh-group|pfs|ikev1|authorization|privacy type"`, and
+> correct anything it finds **before** rebooting into the new slot.
+
 ```
 bramble> update system image https://releases.example.net/bramble-update-x86_64.tar.gz
 ```

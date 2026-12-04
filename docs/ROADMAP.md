@@ -1,5 +1,12 @@
 # Bramble Roadmap
 
+> **Milestones are scope, not release numbers.** Milestones 5–9 happen to name the versions they
+> shipped as, because that is what happened; the remaining ones do not. A release number says
+> whether an upgrade is safe — a minor bump for a breaking change, a patch for a safe one — and
+> breaking changes do not wait for a milestone boundary. `0.10.0` is a case in point: it shipped
+> a security and correctness pass, not Milestone 10. Only 1.0.0 is a milestone, because it is a
+> quality bar rather than a position in a sequence; see [§13.6](wiki/13-security-and-hardening.md).
+
 ## Milestone 0 — Workspace & Tooling
 - [x] Initialize Cargo workspace (`bramble-config`, `bramble-cli`, `bramble-dataplane`, `bramble-services`, `brambled`)
 - [x] Gate Linux-only dataplane code so non-Linux dev machines compile and test cleanly
@@ -80,7 +87,7 @@
 ## Milestone 9 (0.9.0) — API & Management UI
 - [x] REST/WebSocket API for a future Web UI or WinBox-style desktop client
 
-## Milestone 10 (0.10.0) — New Hardware Platforms
+## Milestone 10 — New Hardware Platforms
 - [x] Add `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` cross-compilation CI/checks
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
 - [ ] RISC-V (`riscv64gc-unknown-linux-gnu` / `musl`) experimental/testing target (e.g., Orange Pi R2S with SpacemiT K1 + dual RTL8125BG 2.5GbE)
@@ -145,3 +152,16 @@ Work to do, roughly in order of value:
   the upgrade — naming the settings — rather than discovering the problem after the reboot.
 - Document the pre-flight check in [Upgrades & Recovery](wiki/09-upgrades-and-recovery.md) until
   the above lands.
+
+---
+
+## Releases
+
+| Version | Covers |
+| :--- | :--- |
+| 0.5.0 – 0.9.x | Milestones 5–9, one release per milestone |
+| **0.10.0** | Security and correctness pass: IPsec and SNMPv3 authentication, privilege levels, secret redaction, single-transaction firewall apply, firewall groups, OSPF/BGP route installation. **Breaks saved configurations** — see the release notes. |
+
+A minor bump means a saved configuration may not load, or behaviour an existing deployment
+relies on has changed. A patch bump means neither. `0.10.0` is minor because validation now
+refuses settings that earlier releases accepted and silently ignored.
