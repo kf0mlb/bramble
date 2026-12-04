@@ -110,3 +110,37 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [ ] Ship or remove IPv6 RA / DHCPv6-PD — no stubs in a 1.0 schema
 - [ ] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
 - [ ] CI check that every schema leaf has a reader outside `bramble-config`, so a setting cannot be accepted and then ignored
+- [ ] **`boot-ok` must mean the box is usable, not just that `brambled` started.** See the note below.
+
+### Known hazard: a failed config load still confirms an A/B upgrade
+
+`ConfigStore::load_json_file` runs `Config::validate` as part of the load
+(`crates/bramble-config/src/store.rs`). On any error — including a validation failure on a
+configuration that parses perfectly well — `brambled` prints a warning and continues with
+`ConfigStore::default()` (`crates/brambled/src/main.rs`, the `Err` arm of the load). It then
+calls `upgrade::confirm_boot_ok` unconditionally during startup, which deletes
+`/config/upgrade_pending.json` and marks the new slot good.
+
+So the sequence after an A/B upgrade whose image rejects the saved configuration is: boot the
+new slot → reject `/config/running.json` → come up with **no interface addresses, no users
+beyond the seeded account, and no route back** → confirm the upgrade as successful. There is no
+automatic rollback, because nothing distinguishes this from a clean boot. Recovery is console
+only.
+
+This is not hypothetical: tightening validation is a normal and desirable thing to do, and each
+time it happens it converts some previously-valid saved configuration into one that the next
+image refuses. The December 2026 pass did exactly that for `dh-group 14`, `pfs dh-group14`,
+`key-exchange ikev1`, multi-proposal IKE/ESP groups, empty firewall groups, and dangling
+`@group` references.
+
+Work to do, roughly in order of value:
+
+- Do not call `confirm_boot_ok` when the configuration failed to load. A boot that fell back to
+  defaults is not a clean boot, so the watchdog should let the slot revert.
+- Treat a validation failure differently from a parse failure. A file that deserializes is
+  recoverable: loading it with warnings and refusing `commit` until the offending settings are
+  corrected keeps the operator reachable, which falling back to defaults does not.
+- Validate the running configuration against the *incoming* image before flashing, and refuse
+  the upgrade — naming the settings — rather than discovering the problem after the reboot.
+- Document the pre-flight check in [Upgrades & Recovery](wiki/09-upgrades-and-recovery.md) until
+  the above lands.
