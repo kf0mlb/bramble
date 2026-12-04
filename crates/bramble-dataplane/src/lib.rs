@@ -186,6 +186,47 @@ pub async fn apply_dhcp_lease_async(
     }
 }
 
+/// Kernel route-protocol id for routes learned via BGP (`RTPROT_BGP`, matches `query_routes_async`).
+pub const RTPROT_BGP: u8 = 186;
+/// Kernel route-protocol id for routes learned via OSPF (`RTPROT_OSPF`, matches `query_routes_async`).
+pub const RTPROT_OSPF: u8 = 188;
+/// Kernel route-protocol id for routes learned via RIP (`RTPROT_RIP`, matches `query_routes_async`).
+pub const RTPROT_RIP: u8 = 189;
+
+/// Install (or replace) a route learned by a dynamic routing protocol (async).
+pub async fn install_dynamic_route_async(
+    prefix: &str,
+    gateway: std::net::IpAddr,
+    rt_proto: u8,
+) -> Result<(), DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::interfaces::install_dynamic_route_async(prefix, gateway, rt_proto).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (prefix, gateway, rt_proto);
+        Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
+/// Withdraw a previously installed dynamic route (async).
+pub async fn withdraw_dynamic_route_async(
+    prefix: &str,
+    gateway: std::net::IpAddr,
+    rt_proto: u8,
+) -> Result<(), DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::interfaces::withdraw_dynamic_route_async(prefix, gateway, rt_proto).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (prefix, gateway, rt_proto);
+        Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
 /// Apply a dynamically acquired DHCPv4 lease to `ifname` (blocking).
 pub fn apply_dhcp_lease(
     ifname: &str,

@@ -9,7 +9,7 @@ use futures::TryStreamExt;
 use ipnetwork::IpNetwork;
 use netlink_packet_route::address::AddressAttribute;
 use netlink_packet_route::link::{InfoKind, LinkAttribute, LinkFlag, LinkInfo, LinkMessage};
-use netlink_packet_route::route::{RouteAddress, RouteAttribute};
+use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteProtocol};
 use rtnetlink::{Handle, new_connection};
 
 use crate::{DataplaneError, InterfaceStatus, RouteStatus};
@@ -1097,6 +1097,119 @@ pub async fn apply_dhcp_lease_async(
             .execute()
             .await
             .map_err(|e| DataplaneError::Netlink(format!("default route via {gw}: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Install (or replace) a route learned by a dynamic routing protocol, tagged with its kernel
+/// protocol id (`RTPROT_BGP` = 186, `RTPROT_OSPF` = 188, `RTPROT_RIP` = 189) so `query_routes_async`
+/// reports its true source.
+pub async fn install_dynamic_route_async(
+    prefix_str: &str,
+    gateway: IpAddr,
+    rt_proto: u8,
+) -> Result<(), DataplaneError> {
+    let handle = connect().await?;
+    let prefix: IpNetwork = prefix_str
+        .parse()
+        .map_err(|e| DataplaneError::Netlink(format!("invalid prefix {prefix_str}: {e}")))?;
+
+    match (prefix, gateway) {
+        (IpNetwork::V4(net), IpAddr::V4(gw)) => {
+            let mut req = handle
+                .route()
+                .add()
+                .v4()
+                .destination_prefix(net.ip(), net.prefix())
+                .gateway(gw)
+                .replace();
+            req.message_mut().header.protocol = RouteProtocol::from(rt_proto);
+            req.execute().await.map_err(|e| {
+                DataplaneError::Netlink(format!("dynamic route {prefix_str} via {gw}: {e}"))
+            })?;
+        }
+        (IpNetwork::V6(net), IpAddr::V6(gw)) => {
+            let mut req = handle
+                .route()
+                .add()
+                .v6()
+                .destination_prefix(net.ip(), net.prefix())
+                .gateway(gw)
+                .replace();
+            req.message_mut().header.protocol = RouteProtocol::from(rt_proto);
+            req.execute().await.map_err(|e| {
+                DataplaneError::Netlink(format!("dynamic route {prefix_str} via {gw}: {e}"))
+            })?;
+        }
+        _ => {
+            return Err(DataplaneError::Netlink(format!(
+                "address family mismatch between `{prefix_str}` and gateway `{gateway}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Withdraw a previously installed dynamic route exactly matching `prefix`/`gateway`/`rt_proto`.
+pub async fn withdraw_dynamic_route_async(
+    prefix_str: &str,
+    gateway: IpAddr,
+    rt_proto: u8,
+) -> Result<(), DataplaneError> {
+    let handle = connect().await?;
+    let prefix: IpNetwork = prefix_str
+        .parse()
+        .map_err(|e| DataplaneError::Netlink(format!("invalid prefix {prefix_str}: {e}")))?;
+    let version = if prefix.is_ipv4() {
+        rtnetlink::IpVersion::V4
+    } else {
+        rtnetlink::IpVersion::V6
+    };
+
+    let msgs: Vec<_> = handle
+        .route()
+        .get(version.clone())
+        .execute()
+        .try_collect()
+        .await
+        .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+
+    for msg in msgs {
+        if u8::from(msg.header.protocol) != rt_proto {
+            continue;
+        }
+        let dst_len = msg.header.destination_prefix_length;
+        let mut dst: Option<IpAddr> = None;
+        let mut gw: Option<IpAddr> = None;
+        for attr in &msg.attributes {
+            match attr {
+                RouteAttribute::Destination(RouteAddress::Inet(ip)) => dst = Some(IpAddr::V4(*ip)),
+                RouteAttribute::Destination(RouteAddress::Inet6(ip)) => {
+                    dst = Some(IpAddr::V6(*ip))
+                }
+                RouteAttribute::Gateway(RouteAddress::Inet(ip)) => gw = Some(IpAddr::V4(*ip)),
+                RouteAttribute::Gateway(RouteAddress::Inet6(ip)) => gw = Some(IpAddr::V6(*ip)),
+                _ => {}
+            }
+        }
+        let msg_prefix_str = match dst {
+            Some(ip) => format!("{ip}/{dst_len}"),
+            None => match version {
+                rtnetlink::IpVersion::V4 => format!("{}/0", Ipv4Addr::UNSPECIFIED),
+                rtnetlink::IpVersion::V6 => format!("{}/0", Ipv6Addr::UNSPECIFIED),
+            },
+        };
+        let Ok(msg_prefix) = msg_prefix_str.parse::<IpNetwork>() else {
+            continue;
+        };
+        if msg_prefix == prefix && gw == Some(gateway) {
+            handle
+                .route()
+                .del(msg)
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("withdraw route {prefix_str}: {e}")))?;
+        }
     }
     Ok(())
 }
