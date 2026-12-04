@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../assets/mascot-config.png" alt="Otis Bramble" width="120" />
+</p>
+
 # 2. System & Interfaces
 
 This guide covers router identity, user authentication, time/logging (`system`), and physical/virtual network interfaces (`interfaces`).

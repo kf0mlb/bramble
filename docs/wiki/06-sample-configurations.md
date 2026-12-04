@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../assets/mascot-config.png" alt="Otis Bramble" width="120" />
+</p>
+
 # 6. Sample Full Configurations
 
 Each configuration below is a complete, valid Bramble setup using flat `set` commands. You can paste them into `configure` mode (or save them to a file and run `load <path>`), inspect with `compare`, apply with `commit-confirm`, and persist with `confirm` / `save`.

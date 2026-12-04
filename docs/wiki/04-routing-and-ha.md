@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../assets/mascot-config.png" alt="Otis Bramble" width="120" />
+</p>
+
 # 4. Routing & High Availability
 
 Bramble implements static routing, Policy-Based Routing (PBR), Dual-WAN failover, ECMP multipath, native BGP-4/OSPFv2/RIPv2, IPv6 RA/DHCPv6-PD, and VRRP active/passive HA directly in Rust using Linux `rtnetlink`.

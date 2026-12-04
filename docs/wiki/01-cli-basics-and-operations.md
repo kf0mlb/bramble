@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../assets/mascot-operational.png" alt="Otis Bramble" width="120" />
+</p>
+
 # 1. CLI Basics & Operations
 
 Bramble's CLI is available on the local console and over the embedded SSH server (`brambled`). It separates **viewing live state** (Operational Mode) from **editing and applying configuration** (Configuration Mode) using a transactional candidate-vs-running model.

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../assets/mascot-config.png" alt="Otis Bramble" width="120" />
+</p>
+
 # 5. Services & VPN
 
 Bramble embeds all core network services directly in `brambled`—eliminating external `kea`, `dnsmasq`, `strongswan`, `snmpd`, or `avahi-daemon` processes.
