@@ -1110,20 +1110,24 @@ mod tests {
             "ikev1 must be refused at set time"
         );
 
-        // PFS needs CHILD_SA rekeying, which is never sent.
+        // PFS dh-group19, dh-group20, dh-group31, and enable are accepted; dh-group14 is refused.
         let mut store = ConfigStore::default();
         base(&mut store);
+        store.set(&tok("vpn ipsec esp-group ESP1 pfs dh-group19")).unwrap();
+        store.set(&tok("vpn ipsec esp-group ESP1 pfs dh-group20")).unwrap();
+        store.set(&tok("vpn ipsec esp-group ESP1 pfs dh-group31")).unwrap();
         assert!(
-            store.set(&tok("vpn ipsec esp-group ESP1 pfs dh-group19")).is_err(),
-            "pfs must be refused at set time"
+            store.set(&tok("vpn ipsec esp-group ESP1 pfs dh-group14")).is_err(),
+            "dh-group14 PFS must still be refused"
         );
 
-        // Only the lowest-numbered proposal is ever negotiated.
+        // Multiple IKE proposals (with DH 19, 20, or 31) are accepted and negotiated in order.
         let mut store = ConfigStore::default();
         base(&mut store);
         store.set(&tok("vpn ipsec ike-group IKE1 proposal 2 encryption aes128")).unwrap();
-        let err = store.commit().expect_err("a second proposal must be refused");
-        assert!(format!("{err}").contains("proposal"));
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 2 dh-group 20")).unwrap();
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 3 dh-group 31")).unwrap();
+        assert!(store.commit().is_ok(), "multiple proposals with DH 19/20/31 must be accepted");
     }
 
     /// The defaults have to describe what the box does, or every config that leaves them alone

@@ -30,7 +30,7 @@ What actually works, what works partially, and what is configurable but inert. T
 | DHCPv4 server & client | Complete | |
 | DNS forwarder + blocklists | Complete | |
 | WireGuard | Complete | |
-| IPsec site-to-site | Partial | IKEv2 only, group 19 only, no rekeying; see [§12.5](#125-ipsec) |
+| IPsec site-to-site | Complete (IKEv2) | IKEv2 (RFC 7296) with `CREATE_CHILD_SA` rekeying, PFS, multi-proposal; DH groups 19, 20, 31 only; see [§12.5](#125-ipsec) |
 | Static routes | Partial | `distance` is accepted and ignored; routes are not withdrawn on delete |
 | Policy-Based Routing | Partial | IPv4 only; see [§12.4](#124-routing) |
 | ECMP weighted multipath | Partial | Not withdrawn on delete |
@@ -137,27 +137,26 @@ IPv4 only — an IPv6 PBR rule is accepted and never programmed. PBR also manage
 
 ## 12.5 IPsec
 
-The daemon implements one path through IKEv2 and nothing beside it. Everything in this list
-used to be accepted at `commit`, stored, and rendered back by `show configuration` while the
-code ignored it; each is now refused at `commit` instead, so the running configuration and the
-behaviour on the wire agree.
+Bramble implements RFC 7296 **IKEv2** with `IKE_SA_INIT`, `IKE_AUTH` PSK verification,
+multi-proposal negotiation, `CREATE_CHILD_SA` soft-rekeying (at 80% of `lifetime` for both
+IKE_SA and CHILD_SA), PFS (`enable`, `dh-group19`, `dh-group20`, `dh-group31`), and encrypted
+`INFORMATIONAL` DPD replies.
 
-| Setting | What happens now |
+Two legacy capabilities are intentionally omitted and refused at `commit`:
+
+| Setting | What happens & why |
 | :--- | :--- |
-| `key-exchange ikev1` | Refused. The daemon speaks IKEv2 only. It previously stored `ikev1`, reported it in `show vpn ipsec`, and spoke IKEv2 to the peer regardless. |
-| `dh-group 14` | Refused. The key exchange computes ECP-256 (group 19) and always did, even when 14 was the configured value and the proposed transform. |
-| `pfs` other than `disable` | Refused. PFS needs a fresh Diffie-Hellman exchange at CHILD_SA rekey, and `CREATE_CHILD_SA` is never sent. |
-| A second `proposal` in a group | Refused. Only the lowest-numbered proposal is ever negotiated. |
+| `key-exchange ikev1` | **Refused.** IKEv1 (RFC 2408 / RFC 2409) was formally deprecated by the IETF in RFC 9395 and carries legacy state-machine and PSK-exposure weaknesses. Bramble is IKEv2-only. |
+| `dh-group 14` / `pfs dh-group14` | **Refused.** Bramble's pure-Rust cryptographic primitives are built on `ring`, which provides constant-time `ECDH_P256` (group 19), `ECDH_P384` (group 20), and `X25519` (group 31). `ring` does not provide finite-field MODP Diffie-Hellman (DH14 / 2048-bit MODP), which also requires much larger keys for equivalent security. |
 
 Two defaults changed with this: a new IKE proposal defaults to `dh-group 19` (was `14`) and a
 new ESP group to `pfs disable` (was `dh-group14`). **A saved configuration that set the old
 values will fail to commit after upgrading** — change the two lines and re-commit.
 
-### No SA lifetime enforcement
+### Soft-rekeying & lifetimes
 
-`lifetime` on an IKE or ESP group is carried into the kernel SA, but Bramble never rekeys. When
-the lifetime expires the tunnel drops and is re-established from scratch by the `initiate` side;
-a `respond`-only peer waits for the far end. Set lifetimes with that in mind.
+`lifetime` on an IKE or ESP group triggers `CREATE_CHILD_SA` soft-rekeying at 80% of the
+configured lifetime and deletes superseded kernel XFRM SAs after replacement.
 
 ### Peer authentication
 

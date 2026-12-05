@@ -811,14 +811,60 @@ async function renderTab() {
       const bgps = Object.entries(rt.bgp || {});
       const ospf = rt.ospf || {};
       const rip = rt.rip || {};
+      window._bgps = Object.fromEntries(bgps);
+      window._ospf = ospf;
+      window._rip = rip;
+
+      const bgpNeighbors = [];
+      for (const [asn, b] of bgps) {
+        for (const [nip, n] of Object.entries(b.neighbor || {})) {
+          bgpNeighbors.push({ asn, nip, n });
+        }
+      }
+      window._bgpNeighbors = Object.fromEntries(bgpNeighbors.map(x => [`${x.asn}|${x.nip}`, x]));
+
+      const ospfNets = [];
+      for (const [aid, a] of Object.entries(ospf.area || {})) {
+        for (const net of (a.network || [])) ospfNets.push({ aid, net });
+      }
+
+      const ripRows = [
+        ...(rip.network || []).map(v => ({ kind: 'network', v })),
+        ...(rip.interface || []).map(v => ({ kind: 'interface', v })),
+        ...(rip.passive_interface || []).map(v => ({ kind: 'passive-interface', v })),
+        ...(rip.neighbor || []).map(v => ({ kind: 'neighbor', v })),
+      ];
+
       c.innerHTML = `<div class="card">
-          ${cardHdr('BGP / OSPF / RIPv2', `<button class="sm primary" onclick="openBgpModal()">+ BGP</button><button class="sm primary" onclick="openOspfModal()">+ OSPF</button><button class="sm primary" onclick="openRipModal()">+ RIP</button>`)}
-          <div style="color:var(--muted);margin-bottom:8px;line-height:1.6">
-            <b>BGP:</b> ${bgps.map(([asn, b])=>`AS${esc(asn)} (${Object.keys(b.neighbor||{}).length} peers)`).join(', ') || 'none'} |
-            <b>OSPF:</b> ${ospf.router_id ? `rid ${esc(ospf.router_id)} (${Object.keys(ospf.area||{}).length} areas)` : 'off'} |
-            <b>RIPv2:</b> ${(rip.network||[]).length ? `${rip.network.length} nets` : 'off'}
+          ${cardHdr('BGP-4 Instances', `<button class="sm primary" onclick="openBgpNeighborModal()">+ Neighbor</button><button class="icon-btn primary" title="Add / Edit BGP AS" onclick="openBgpModal()">+</button>`)}
+          <table><thead><tr><th>Local AS</th><th>Router ID</th><th>Announced Networks</th><th class="act-col"></th></tr></thead>
+          <tbody>${bgps.map(([asn, b]) => `<tr><td>${esc(asn)}</td><td>${esc(b.router_id||'-')}</td><td>${esc((b.network||[]).join(', ')||'-')}</td>${rowActs(`openBgpModal('${esc(asn)}')`, `confirmDelPath('Delete BGP AS${esc(asn)}?', ['routing','bgp','${esc(asn)}'])`)}</tr>`).join('') || '<tr><td colspan="4">No BGP instances configured</td></tr>'}</tbody></table>
+          <div style="margin-top:10px;font-weight:600;font-size:12px;color:var(--muted)">BGP Neighbors</div>
+          <table><thead><tr><th>Local AS</th><th>Neighbor IP</th><th>Remote AS</th><th>Multihop TTL</th><th>Description</th><th>Status</th><th class="act-col"></th></tr></thead>
+          <tbody>${bgpNeighbors.map(x => `<tr><td>${esc(x.asn)}</td><td>${esc(x.nip)}</td><td>${x.n.remote_as??'-'}</td><td>${x.n.ebgp_multihop??'-'}</td><td>${esc(x.n.description||'-')}</td><td>${x.n.disable?'disabled':'enabled'}</td>${rowActs(`openBgpNeighborModal('${esc(x.asn)}','${esc(x.nip)}')`, `confirmDelPath('Delete BGP neighbor ${esc(x.nip)}?', ['routing','bgp','${esc(x.asn)}','neighbor','${esc(x.nip)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No BGP neighbors configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.bgp)}</pre>
+        </div>
+        <div class="card">
+          ${cardHdr('OSPFv2 Areas &amp; Networks', `<button class="sm" onclick="openOspfModal()">Edit OSPF Settings</button><button class="icon-btn primary" title="Add OSPF Area Network" onclick="openOspfAreaModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            Router ID: <b>${esc(ospf.router_id||'-')}</b> |
+            Default Originate: <b>${ospf.default_information_originate ? 'on' : 'off'}</b> |
+            Passive Interfaces: <b>${esc((ospf.passive_interface||[]).join(', ')||'none')}</b>
           </div>
-          <pre>${esc(dyn.bgp)}\n${esc(dyn.ospf)}\n${esc(dyn.rip)}</pre>
+          <table><thead><tr><th>Area ID</th><th>Network CIDR</th><th class="act-col"></th></tr></thead>
+          <tbody>${ospfNets.map(x => `<tr><td>${esc(x.aid)}</td><td>${esc(x.net)}</td>${rowActs(`openOspfAreaModal('${esc(x.aid)}','${esc(x.net)}')`, `confirmDelPath('Delete OSPF network ${esc(x.net)} from area ${esc(x.aid)}?', ['routing','ospf','area','${esc(x.aid)}','network','${esc(x.net)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No OSPF area networks configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.ospf)}</pre>
+        </div>
+        <div class="card">
+          ${cardHdr('RIPv2', `<button class="icon-btn primary" title="Configure / Add RIPv2" onclick="openRipModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            Update Interval: <b>${rip.update_interval??30}s</b> |
+            Route Timeout: <b>${rip.route_timeout??180}s</b> |
+            Default Originate: <b>${rip.default_information_originate ? 'on' : 'off'}</b>
+          </div>
+          <table><thead><tr><th>Type</th><th>Value</th><th class="act-col"></th></tr></thead>
+          <tbody>${ripRows.map(x => `<tr><td>${esc(x.kind)}</td><td>${esc(x.v)}</td>${rowActs(null, `confirmDelPath('Delete RIP ${esc(x.kind)} ${esc(x.v)}?', ['routing','rip','${esc(x.kind)}','${esc(x.v)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No RIPv2 networks, interfaces, or neighbors configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.rip)}</pre>
         </div>`;
     } else if (activeTab === 'ipv6') {
       const ipv6 = (cfg && cfg.routing && cfg.routing.ipv6) || {};
@@ -1521,40 +1567,116 @@ function openEcmpModal() {
   });
 }
 
-function openBgpModal() {
-  const body = fld('Local AS', 'm-bgp-as', '', '65001') + fld('Router ID', 'm-bgp-rid', '', '10.0.0.1')
-    + fld('Neighbor IP', 'm-bgp-n', '', '10.0.0.2') + fld('Remote AS', 'm-bgp-ras', '', '65002')
-    + fld('Announce Network (opt)', 'm-bgp-net', '', '10.10.0.0/16', 'full');
-  openFormModal('Configure BGP', body, async () => {
-    const as = val('m-bgp-as'), rid = val('m-bgp-rid'), n = val('m-bgp-n'), ras = val('m-bgp-ras'), net = val('m-bgp-net');
+function openBgpModal(asn = '') {
+  const b = asn ? (window._bgps || {})[asn] : null;
+  const body = fld('Local AS', 'm-bgp-as', asn, '65001') + fld('Router ID', 'm-bgp-rid', b?.router_id || '', '10.0.0.1')
+    + fld('Announced Networks (comma-sep)', 'm-bgp-net', (b?.network || []).join(', '), '10.10.0.0/24', 'full')
+    + (b ? '' : fld('Neighbor IP (opt)', 'm-bgp-n', '', '10.0.0.2') + fld('Remote AS (opt)', 'm-bgp-ras', '', '65002'));
+  openFormModal(b ? `Edit BGP AS${asn}` : 'Add BGP AS', body, async () => {
+    const as = val('m-bgp-as'), rid = val('m-bgp-rid'), netStr = val('m-bgp-net');
     if (!as) throw new Error('Local AS required');
     const base = ['routing', 'bgp', as];
-    if (rid) await stageSetPath([...base, 'parameters', 'router-id', rid], true);
-    if (n && ras) await stageSetPath([...base, 'neighbor', n, 'remote-as', ras], true);
-    if (net) await stageSetPath([...base, 'network', net], true);
+    if (rid) await stageSetPath([...base, 'router-id', rid], true);
+    else if (b && b.router_id) await stageDelPath([...base, 'router-id'], true);
+    const oldNets = b?.network || [];
+    const newNets = netStr.split(',').map(s => s.trim()).filter(Boolean);
+    for (const on of oldNets) {
+      if (!newNets.includes(on)) await stageDelPath([...base, 'network', on], true);
+    }
+    for (const nn of newNets) {
+      await stageSetPath([...base, 'network', nn], true);
+    }
+    if (!b) {
+      const n = val('m-bgp-n'), ras = val('m-bgp-ras');
+      if (n && ras) await stageSetPath([...base, 'neighbor', n, 'remote-as', ras], true);
+    }
     toast(`Staged BGP AS${as}`);
     await renderTab();
   });
 }
 
+function openBgpNeighborModal(asn = '', nip = '') {
+  const x = (asn && nip) ? (window._bgpNeighbors || {})[`${asn}|${nip}`] : null;
+  const n = x?.n || {};
+  const firstAs = asn || Object.keys(window._bgps || {})[0] || '';
+  const body = fld('Local AS', 'm-bn-as', firstAs, '65001') + fld('Neighbor IP', 'm-bn-ip', nip, '10.0.0.2')
+    + fld('Remote AS', 'm-bn-ras', n.remote_as ?? '', '65002') + fld('eBGP Multihop TTL (opt)', 'm-bn-ttl', n.ebgp_multihop ?? '', '2')
+    + fld('Description', 'm-bn-desc', n.description || '', 'Peer router')
+    + selFld('Status', 'm-bn-dis', n.disable ? 'true' : 'false', [['false', 'Enabled'], ['true', 'Disabled']]);
+  openFormModal(nip ? `Edit BGP Neighbor ${nip}` : 'Add BGP Neighbor', body, async () => {
+    const as = val('m-bn-as'), ip = val('m-bn-ip'), ras = val('m-bn-ras'), ttl = val('m-bn-ttl'), desc = val('m-bn-desc'), dis = val('m-bn-dis');
+    if (!as || !ip || !ras) throw new Error('Local AS, Neighbor IP, and Remote AS required');
+    const base = ['routing', 'bgp', as, 'neighbor', ip];
+    await stageSetPath([...base, 'remote-as', ras], true);
+    if (ttl) await stageSetPath([...base, 'ebgp-multihop', ttl], true);
+    else if (n.ebgp_multihop != null) await stageDelPath([...base, 'ebgp-multihop'], true);
+    if (desc) await stageSetPath([...base, 'description', desc], true);
+    else if (n.description) await stageDelPath([...base, 'description'], true);
+    if (dis === 'true') await stageSetPath([...base, 'disable'], true);
+    else if (n.disable) await stageDelPath([...base, 'disable'], true);
+    toast(`Staged BGP neighbor ${ip}`);
+    await renderTab();
+  });
+}
+
 function openOspfModal() {
-  const body = fld('Router ID', 'm-os-rid', '', '10.0.0.1') + fld('Area ID', 'm-os-area', '0.0.0.0', '0.0.0.0')
-    + fld('Network CIDR', 'm-os-net', '', '10.10.0.0/16', 'full');
-  openFormModal('Configure OSPF', body, async () => {
-    const rid = val('m-os-rid'), area = val('m-os-area'), net = val('m-os-net');
-    if (rid) await stageSetPath(['routing', 'ospf', 'parameters', 'router-id', rid], true);
-    if (area && net) await stageSetPath(['routing', 'ospf', 'area', area, 'network', net], true);
-    toast('Staged OSPF config');
+  const o = window._ospf || {};
+  const body = fld('Router ID', 'm-os-rid', o.router_id || '', '10.0.0.1')
+    + selFld('Default Info Originate', 'm-os-def', o.default_information_originate ? 'true' : 'false', [['false', 'Off'], ['true', 'On']])
+    + fld('Passive Interfaces (comma-sep)', 'm-os-pass', (o.passive_interface || []).join(', '), 'eth1', 'full');
+  openFormModal('Edit OSPF Settings', body, async () => {
+    const rid = val('m-os-rid'), def = val('m-os-def'), passStr = val('m-os-pass');
+    if (rid) await stageSetPath(['routing', 'ospf', 'router-id', rid], true);
+    else if (o.router_id) await stageDelPath(['routing', 'ospf', 'router-id'], true);
+    if (def === 'true') await stageSetPath(['routing', 'ospf', 'default-information', 'originate'], true);
+    else if (o.default_information_originate) await stageDelPath(['routing', 'ospf', 'default-information'], true);
+    const oldP = o.passive_interface || [];
+    const newP = passStr.split(',').map(s => s.trim()).filter(Boolean);
+    for (const op of oldP) {
+      if (!newP.includes(op)) await stageDelPath(['routing', 'ospf', 'passive-interface', op], true);
+    }
+    for (const np of newP) {
+      await stageSetPath(['routing', 'ospf', 'passive-interface', np], true);
+    }
+    toast('Staged OSPF settings');
+    await renderTab();
+  });
+}
+
+function openOspfAreaModal(area = '0.0.0.0', net = '') {
+  const body = fld('Area ID', 'm-oa-area', area, '0.0.0.0') + fld('Network CIDR', 'm-oa-net', net, '10.10.0.0/24');
+  openFormModal(net ? `Edit OSPF Area ${area}` : 'Add OSPF Area Network', body, async () => {
+    const a = val('m-oa-area'), n = val('m-oa-net');
+    if (!a || !n) throw new Error('Area ID and Network CIDR required');
+    if (net && (a !== area || n !== net)) {
+      await stageDelPath(['routing', 'ospf', 'area', area, 'network', net], true);
+    }
+    await stageSetPath(['routing', 'ospf', 'area', a, 'network', n], true);
+    toast(`Staged OSPF ${n} in area ${a}`);
     await renderTab();
   });
 }
 
 function openRipModal() {
-  const body = fld('Network CIDR', 'm-rip-net', '', '10.10.0.0/24') + selFld('Interface (opt)', 'm-rip-if', '', window._allIfs, '', '(none)');
+  const r = window._rip || {};
+  const body = fld('Add Network CIDR (opt)', 'm-rip-net', '', '10.10.0.0/24')
+    + selFld('Add Interface (opt)', 'm-rip-if', '', window._allIfs, '', '(none)')
+    + selFld('Add Passive If (opt)', 'm-rip-pass', '', window._allIfs, '', '(none)')
+    + fld('Add Neighbor IP (opt)', 'm-rip-nbr', '', '10.0.0.2')
+    + fld('Update Interval (s)', 'm-rip-upd', r.update_interval ?? 30, '30')
+    + fld('Route Timeout (s)', 'm-rip-to', r.route_timeout ?? 180, '180')
+    + selFld('Default Info Originate', 'm-rip-def', r.default_information_originate ? 'true' : 'false', [['false', 'Off'], ['true', 'On']]);
   openFormModal('Configure RIPv2', body, async () => {
-    const net = val('m-rip-net'), iface = val('m-rip-if');
+    const net = val('m-rip-net'), iface = val('m-rip-if'), pass = val('m-rip-pass'), nbr = val('m-rip-nbr');
+    const upd = val('m-rip-upd'), to = val('m-rip-to'), def = val('m-rip-def');
     if (net) await stageSetPath(['routing', 'rip', 'network', net], true);
     if (iface) await stageSetPath(['routing', 'rip', 'interface', iface], true);
+    if (pass) await stageSetPath(['routing', 'rip', 'passive-interface', pass], true);
+    if (nbr) await stageSetPath(['routing', 'rip', 'neighbor', nbr], true);
+    if (upd) await stageSetPath(['routing', 'rip', 'timers', 'update', upd], true);
+    if (to) await stageSetPath(['routing', 'rip', 'timers', 'timeout', to], true);
+    if (def === 'true') await stageSetPath(['routing', 'rip', 'default-information', 'originate'], true);
+    else if (r.default_information_originate) await stageDelPath(['routing', 'rip', 'default-information'], true);
     toast('Staged RIPv2 config');
     await renderTab();
   });
@@ -1597,7 +1719,7 @@ function openWgPeerModal(key = '') {
 function openIkeModal() {
   const body = fld('IKE Group Name', 'm-ike-n', '', 'IKE-1') + selFld('Version', 'm-ike-v', 'ikev2', ['ikev2'])
     + selFld('Encryption', 'm-ike-e', 'aes256', ['aes256','aes128','aes256gcm16']) + selFld('Hash', 'm-ike-h', 'sha256', ['sha256','sha512','sha1'])
-    + selFld('DH Group', 'm-ike-dh', '19', ['19']);
+    + selFld('DH Group', 'm-ike-dh', '19', ['19', '20', '31']);
   openFormModal('Add IPsec IKE Group', body, async () => {
     const n = val('m-ike-n'), v = val('m-ike-v'), e = val('m-ike-e'), h = val('m-ike-h'), dh = val('m-ike-dh');
     if (!n) throw new Error('IKE group name required');
@@ -1611,7 +1733,7 @@ function openIkeModal() {
 }
 
 function openEspModal() {
-  const body = fld('ESP Group Name', 'm-esp-n', '', 'ESP-1') + selFld('PFS', 'm-esp-pfs', 'disable', ['disable'])
+  const body = fld('ESP Group Name', 'm-esp-n', '', 'ESP-1') + selFld('PFS', 'm-esp-pfs', 'disable', ['disable', 'dh-group19', 'dh-group20', 'dh-group31', 'enable'])
     + selFld('Encryption', 'm-esp-e', 'aes256', ['aes256','aes128','aes256gcm16']) + selFld('Hash', 'm-esp-h', 'sha256', ['sha256','sha512','sha1']);
   openFormModal('Add IPsec ESP Group', body, async () => {
     const n = val('m-esp-n'), pfs = val('m-esp-pfs'), e = val('m-esp-e'), h = val('m-esp-h');

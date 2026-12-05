@@ -14,8 +14,9 @@ use bramble_dataplane::xfrm::{
 };
 
 use crate::ipsec_crypto::{
-    DhP256Keypair, EncAlg, HashAlg, Ikev2Keys, compute_ikev2_psk_auth, decrypt_sk_payload,
-    derive_child_sa_keys, derive_ikev2_keys, encrypt_sk_payload, random_bytes,
+    DhKeypair, DhP256Keypair, EncAlg, HashAlg, Ikev2Keys, compute_ikev2_psk_auth,
+    decrypt_sk_payload, derive_child_sa_keys_pfs, derive_ikev2_keys, derive_rekeyed_ikev2_keys,
+    encrypt_sk_payload, random_bytes,
 };
 use crate::syslog::LogRingBuffer;
 
@@ -170,7 +171,10 @@ pub fn parse_payload_chain(mut first_type: u8, data: &[u8]) -> Vec<(u8, Vec<u8>)
 /// computed cannot disagree.
 pub const IMPLEMENTED_DH_GROUP: u16 = 19;
 
-/// Build an IKEv2 SA payload body for either IKE (proto=1) or ESP (proto=3).
+/// Notify message type: REKEY_SA (RFC 7296 §3.10.1).
+pub const NOTIFY_REKEY_SA: u16 = 16393;
+
+/// Build an IKEv2 SA payload body with a single proposal for either IKE (proto=1) or ESP (proto=3).
 pub fn build_ikev2_sa_body(
     proto_id: u8,
     spi: &[u8],
@@ -178,68 +182,233 @@ pub fn build_ikev2_sa_body(
     hash: HashAlg,
     dh_group: Option<u16>,
 ) -> Vec<u8> {
-    let mut transforms = Vec::new();
-    let enc_id: u16 = match enc {
-        EncAlg::Aes128Cbc | EncAlg::Aes256Cbc => 12, // ENCR_AES_CBC
-        EncAlg::Aes256Gcm16 => 20,                   // ENCR_AES_GCM_16
-    };
-    let key_bits: u16 = match enc {
-        EncAlg::Aes128Cbc => 128,
-        EncAlg::Aes256Cbc | EncAlg::Aes256Gcm16 => 256,
-    };
-    // Transform Type 1 (ENCR) with Key Length attribute (TV 0x800e)
-    transforms.push((1u8, enc_id, Some(key_bits)));
-    if !enc.is_aead() {
-        let integ_id: u16 = match hash {
-            HashAlg::Sha1 => 2,    // AUTH_HMAC_SHA1_96
-            HashAlg::Sha256 => 12, // AUTH_HMAC_SHA2_256_128
-            HashAlg::Sha512 => 14, // AUTH_HMAC_SHA2_512_256
-        };
-        transforms.push((3u8, integ_id, None));
-    }
-    if proto_id == 1 {
-        let prf_id: u16 = match hash {
-            HashAlg::Sha1 => 2,
-            HashAlg::Sha256 => 5,
-            HashAlg::Sha512 => 7,
-        };
-        transforms.push((2u8, prf_id, None));
-    }
-    if let Some(dg) = dh_group {
-        transforms.push((4u8, dg, None));
-    }
-    if proto_id == 3 {
-        transforms.push((5u8, 0, None)); // ESN = No ESN
-    }
+    build_ikev2_sa_body_multi(proto_id, spi, &[(enc, hash, dh_group)])
+}
 
-    let mut tbytes = Vec::new();
-    for (idx, (ttype, tid, attr_bits)) in transforms.iter().enumerate() {
-        let is_last = idx + 1 == transforms.len();
-        let len: u16 = if attr_bits.is_some() { 12 } else { 8 };
-        tbytes.push(if is_last { 0 } else { 3 });
-        tbytes.push(0);
-        tbytes.extend_from_slice(&len.to_be_bytes());
-        tbytes.push(*ttype);
-        tbytes.push(0);
-        tbytes.extend_from_slice(&tid.to_be_bytes());
-        if let Some(bits) = attr_bits {
-            tbytes.extend_from_slice(&0x800eu16.to_be_bytes());
-            tbytes.extend_from_slice(&bits.to_be_bytes());
+/// Build an IKEv2 SA payload body encoding one or more ordered proposals (RFC 7296 §3.3).
+pub fn build_ikev2_sa_body_multi(
+    proto_id: u8,
+    spi: &[u8],
+    proposals: &[(EncAlg, HashAlg, Option<u16>)],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (pidx, &(enc, hash, dh_group)) in proposals.iter().enumerate() {
+        let is_last_prop = pidx + 1 == proposals.len();
+        let mut transforms = Vec::new();
+        let enc_id: u16 = match enc {
+            EncAlg::Aes128Cbc | EncAlg::Aes256Cbc => 12,
+            EncAlg::Aes256Gcm16 => 20,
+        };
+        let key_bits: u16 = match enc {
+            EncAlg::Aes128Cbc => 128,
+            EncAlg::Aes256Cbc | EncAlg::Aes256Gcm16 => 256,
+        };
+        transforms.push((1u8, enc_id, Some(key_bits)));
+        if !enc.is_aead() {
+            let integ_id: u16 = match hash {
+                HashAlg::Sha1 => 2,
+                HashAlg::Sha256 => 12,
+                HashAlg::Sha512 => 14,
+            };
+            transforms.push((3u8, integ_id, None));
         }
-    }
+        if proto_id == 1 {
+            let prf_id: u16 = match hash {
+                HashAlg::Sha1 => 2,
+                HashAlg::Sha256 => 5,
+                HashAlg::Sha512 => 7,
+            };
+            transforms.push((2u8, prf_id, None));
+        }
+        if let Some(dg) = dh_group {
+            transforms.push((4u8, dg, None));
+        }
+        if proto_id == 3 {
+            transforms.push((5u8, 0, None));
+        }
 
-    let prop_len = (8 + spi.len() + tbytes.len()) as u16;
-    let mut prop = Vec::with_capacity(prop_len as usize);
-    prop.push(0); // last proposal
-    prop.push(0);
-    prop.extend_from_slice(&prop_len.to_be_bytes());
-    prop.push(1); // proposal #1
-    prop.push(proto_id);
-    prop.push(spi.len() as u8);
-    prop.push(transforms.len() as u8);
-    prop.extend_from_slice(spi);
-    prop.extend_from_slice(&tbytes);
-    prop
+        let mut tbytes = Vec::new();
+        for (idx, (ttype, tid, attr_bits)) in transforms.iter().enumerate() {
+            let is_last = idx + 1 == transforms.len();
+            let len: u16 = if attr_bits.is_some() { 12 } else { 8 };
+            tbytes.push(if is_last { 0 } else { 3 });
+            tbytes.push(0);
+            tbytes.extend_from_slice(&len.to_be_bytes());
+            tbytes.push(*ttype);
+            tbytes.push(0);
+            tbytes.extend_from_slice(&tid.to_be_bytes());
+            if let Some(bits) = attr_bits {
+                tbytes.extend_from_slice(&0x800eu16.to_be_bytes());
+                tbytes.extend_from_slice(&bits.to_be_bytes());
+            }
+        }
+
+        let prop_len = (8 + spi.len() + tbytes.len()) as u16;
+        out.push(if is_last_prop { 0 } else { 2 });
+        out.push(0);
+        out.extend_from_slice(&prop_len.to_be_bytes());
+        out.push((pidx + 1) as u8);
+        out.push(proto_id);
+        out.push(spi.len() as u8);
+        out.push(transforms.len() as u8);
+        out.extend_from_slice(spi);
+        out.extend_from_slice(&tbytes);
+    }
+    out
+}
+
+/// Matched proposal extracted from a peer's SA payload (RFC 7296 §3.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchedProposal {
+    pub proposal_num: u8,
+    pub proto_id: u8,
+    pub spi: Vec<u8>,
+    pub enc: EncAlg,
+    pub hash: HashAlg,
+    pub dh_group: Option<u16>,
+}
+
+/// Parse all proposals in an SA payload body and return the first proposal that matches one of
+/// `acceptable` `(EncAlg, HashAlg, Option<u16>)`.
+pub fn select_matching_proposal(
+    sa_body: &[u8],
+    acceptable: &[(EncAlg, HashAlg, Option<u16>)],
+) -> Option<MatchedProposal> {
+    let mut off = 0usize;
+    while off + 8 <= sa_body.len() {
+        let last_or_more = sa_body[off];
+        let prop_len = usize::from(u16::from_be_bytes([sa_body[off + 2], sa_body[off + 3]]));
+        if prop_len < 8 || off + prop_len > sa_body.len() {
+            break;
+        }
+        let prop_num = sa_body[off + 4];
+        let proto_id = sa_body[off + 5];
+        let spi_len = usize::from(sa_body[off + 6]);
+        let num_transforms = usize::from(sa_body[off + 7]);
+        let spi_off = off + 8;
+        if spi_off + spi_len > off + prop_len {
+            break;
+        }
+        let spi = sa_body[spi_off..spi_off + spi_len].to_vec();
+
+        let mut encs = Vec::new();
+        let mut hashes = Vec::new();
+        let mut dhs = Vec::new();
+        let mut toff = spi_off + spi_len;
+        for _ in 0..num_transforms {
+            if toff + 8 > off + prop_len {
+                break;
+            }
+            let tlen = usize::from(u16::from_be_bytes([sa_body[toff + 2], sa_body[toff + 3]]));
+            if tlen < 8 || toff + tlen > off + prop_len {
+                break;
+            }
+            let ttype = sa_body[toff + 4];
+            let tid = u16::from_be_bytes([sa_body[toff + 6], sa_body[toff + 7]]);
+            let key_bits = if tlen >= 12 && sa_body[toff + 8..toff + 10] == [0x80, 0x0e] {
+                Some(u16::from_be_bytes([sa_body[toff + 10], sa_body[toff + 11]]))
+            } else {
+                None
+            };
+            match ttype {
+                1 => match (tid, key_bits) {
+                    (12, Some(128)) => encs.push(EncAlg::Aes128Cbc),
+                    (12, Some(256)) | (12, None) => encs.push(EncAlg::Aes256Cbc),
+                    (20, _) => encs.push(EncAlg::Aes256Gcm16),
+                    _ => {}
+                },
+                2 | 3 => match tid {
+                    2 => hashes.push(HashAlg::Sha1),
+                    5 | 12 => hashes.push(HashAlg::Sha256),
+                    7 | 14 => hashes.push(HashAlg::Sha512),
+                    _ => {}
+                },
+                4 => dhs.push(tid),
+                _ => {}
+            }
+            toff += tlen;
+        }
+
+        for &(cand_enc, cand_hash, cand_dh) in acceptable {
+            let enc_ok = encs.contains(&cand_enc);
+            let hash_ok = cand_enc.is_aead() || hashes.contains(&cand_hash);
+            let dh_ok = match cand_dh {
+                Some(dg) => dhs.contains(&dg),
+                None => true,
+            };
+            if enc_ok && hash_ok && dh_ok {
+                return Some(MatchedProposal {
+                    proposal_num: prop_num,
+                    proto_id,
+                    spi,
+                    enc: cand_enc,
+                    hash: cand_hash,
+                    dh_group: cand_dh,
+                });
+            }
+        }
+
+        if last_or_more == 0 {
+            break;
+        }
+        off += prop_len;
+    }
+    None
+}
+
+/// Build an IKEv2 `REKEY_SA` Notify payload body (RFC 7296 §3.10.1).
+fn build_rekey_notify_body(proto_id: u8, spi: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + spi.len());
+    out.push(proto_id);
+    out.push(spi.len() as u8);
+    out.extend_from_slice(&NOTIFY_REKEY_SA.to_be_bytes());
+    out.extend_from_slice(spi);
+    out
+}
+
+/// Encrypt and frame an IKEv2 packet containing a `PL_SK` payload.
+#[allow(clippy::too_many_arguments)]
+fn build_sk_packet(
+    spi_i: [u8; 8],
+    spi_r: [u8; 8],
+    exchange_type: u8,
+    flags: u8,
+    message_id: u32,
+    enc: EncAlg,
+    hash: HashAlg,
+    sk_e: &[u8],
+    sk_a: &[u8],
+    payloads: &[(u8, Vec<u8>)],
+) -> Option<Vec<u8>> {
+    let (inner_first, inner_bytes) = encode_payload_chain(payloads);
+    let icv_len = if enc.is_aead() { 16 } else { hash.icv_len() };
+    let iv_len = if enc.is_aead() { 8 } else { 16 };
+    let pad = if enc.is_aead() {
+        3 - (inner_bytes.len() % 4)
+    } else {
+        15 - (inner_bytes.len() % 16)
+    };
+    let sk_len = 4 + iv_len + inner_bytes.len() + pad + 1 + icv_len;
+    let hdr = IkeHeader {
+        spi_i,
+        spi_r,
+        next_payload: PL_SK,
+        version: 0x20,
+        exchange_type,
+        flags,
+        message_id,
+        length: (28 + sk_len) as u32,
+    };
+    let mut aad = Vec::with_capacity(32);
+    aad.extend_from_slice(&hdr.encode());
+    aad.push(inner_first);
+    aad.push(0);
+    aad.extend_from_slice(&(sk_len as u16).to_be_bytes());
+    let sk_body = encrypt_sk_payload(enc, hash, sk_e, sk_a, &aad, &inner_bytes).ok()?;
+    let mut pkt = Vec::with_capacity(aad.len() + sk_body.len());
+    pkt.extend_from_slice(&aad);
+    pkt.extend_from_slice(&sk_body);
+    Some(pkt)
 }
 
 /// Build IKEv2 Traffic Selector payload body (`TSi` or `TSr`) for a single CIDR.
@@ -321,16 +490,14 @@ struct ResolvedPeer {
     ike_version: IkeVersion,
     enc: EncAlg,
     hash: HashAlg,
-    /// Diffie-Hellman group proposed for the IKE SA.
-    ///
-    /// The key exchange itself only performs group 19 (ECP-256), and `Config::validate` refuses
-    /// any other value, so this is carried through rather than hardcoded only so that the
-    /// transform we put on the wire and the key exchange we actually run cannot drift apart
-    /// again — proposing 14 while computing P-256 is what the old hardcoded `Some(19)` hid.
     dh_group: u16,
+    ike_lifetime: u64,
+    ike_proposals: Vec<(EncAlg, HashAlg, Option<u16>)>,
     esp_enc: EncAlg,
     esp_hash: HashAlg,
     esp_lifetime: u64,
+    esp_pfs_group: Option<u16>,
+    esp_proposals: Vec<(EncAlg, HashAlg, Option<u16>)>,
     psk: Vec<u8>,
     local_id: String,
     /// Configured `authentication remote-id`, if any. When set, the peer's ID payload must match
@@ -346,20 +513,33 @@ struct ActiveSa {
     keys: Ikev2Keys,
     msg_id_out: u32,
     established_at: Instant,
+    child_established_at: Instant,
     spi_in: u32,
     spi_out: u32,
     local_prefix: String,
     remote_prefix: String,
-    /// Our own IKE_SA_INIT message, verbatim. RFC 7296 calls this RealMessage1 for the initiator
-    /// and RealMessage2 for the responder; it is the first half of what our AUTH payload signs.
+    /// Our own IKE_SA_INIT message, verbatim.
     init_pkt: Vec<u8>,
-    /// The peer's IKE_SA_INIT message, verbatim — the first half of what *their* AUTH payload
-    /// signs, and so required to verify it.
+    /// The peer's IKE_SA_INIT message, verbatim.
     peer_init_pkt: Vec<u8>,
     ni: Vec<u8>,
     nr: Vec<u8>,
-    dh: Option<DhP256Keypair>,
+    dh: Option<DhKeypair>,
     is_initiator: bool,
+    negotiated_enc: EncAlg,
+    negotiated_hash: HashAlg,
+    negotiated_esp_enc: EncAlg,
+    negotiated_esp_hash: HashAlg,
+    // In-flight CREATE_CHILD_SA (ESP rekey) state
+    child_rekey_dh: Option<DhKeypair>,
+    child_rekey_ni: Vec<u8>,
+    child_rekey_spi_in: u32,
+    child_rekey_msg_id: Option<u32>,
+    // In-flight CREATE_CHILD_SA (IKE SA rekey) state
+    ike_rekey_dh: Option<DhKeypair>,
+    ike_rekey_ni: Vec<u8>,
+    ike_rekey_spi_i: [u8; 8],
+    ike_rekey_msg_id: Option<u32>,
 }
 
 /// Verify the peer's IKE_AUTH payload and identity.
@@ -464,30 +644,59 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
             .as_deref()
             .and_then(|g| config.vpn.ipsec.ike_group.get(g));
         let ike_version = ike_grp.map(|g| g.key_exchange).unwrap_or(IkeVersion::Ikev2);
-        let ike_prop = ike_grp.and_then(|g| g.proposal.values().next());
-        let enc = ike_prop
-            .map(|p| EncAlg::from_name(&p.encryption))
-            .unwrap_or(EncAlg::Aes256Cbc);
-        let hash = ike_prop
-            .map(|p| HashAlg::from_name(&p.hash))
-            .unwrap_or(HashAlg::Sha256);
-        // The key exchange computes ECP-256 and nothing else, so the configured group is clamped
-        // rather than proposed verbatim: advertising 14 while the wire carries a P-256 key is
-        // exactly the mismatch the old hardcoded `Some(19)` hid. `Config::validate` refuses any
-        // group but 19, so a value needing the clamp can only come from a hand-edited file.
-        let dh_group = IMPLEMENTED_DH_GROUP;
+        let ike_lifetime = ike_grp.map(|g| u64::from(g.lifetime)).unwrap_or(28800);
+        let mut ike_proposals: Vec<(EncAlg, HashAlg, Option<u16>)> = ike_grp
+            .map(|g| {
+                g.proposal
+                    .values()
+                    .map(|p| {
+                        let dg = match p.dh_group {
+                            19 | 20 | 31 => p.dh_group,
+                            _ => IMPLEMENTED_DH_GROUP,
+                        };
+                        (
+                            EncAlg::from_name(&p.encryption),
+                            HashAlg::from_name(&p.hash),
+                            Some(dg),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if ike_proposals.is_empty() {
+            ike_proposals.push((EncAlg::Aes256Cbc, HashAlg::Sha256, Some(IMPLEMENTED_DH_GROUP)));
+        }
+        let (enc, hash, dh_opt) = ike_proposals[0];
+        let dh_group = dh_opt.unwrap_or(IMPLEMENTED_DH_GROUP);
 
         let esp_grp = pcfg
             .default_esp_group
             .as_deref()
             .and_then(|g| config.vpn.ipsec.esp_group.get(g));
-        let esp_prop = esp_grp.and_then(|g| g.proposal.values().next());
-        let esp_enc = esp_prop
-            .map(|p| EncAlg::from_name(&p.encryption))
-            .unwrap_or(EncAlg::Aes256Cbc);
-        let esp_hash = esp_prop
-            .map(|p| HashAlg::from_name(&p.hash))
-            .unwrap_or(HashAlg::Sha256);
+        let esp_pfs_group = esp_grp.and_then(|g| match g.pfs.as_str() {
+            "dh-group19" | "enable" => Some(19),
+            "dh-group20" => Some(20),
+            "dh-group31" => Some(31),
+            _ => None,
+        });
+        let mut esp_proposals: Vec<(EncAlg, HashAlg, Option<u16>)> = esp_grp
+            .map(|g| {
+                g.proposal
+                    .values()
+                    .map(|p| {
+                        (
+                            EncAlg::from_name(&p.encryption),
+                            HashAlg::from_name(&p.hash),
+                            esp_pfs_group,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if esp_proposals.is_empty() {
+            esp_proposals.push((EncAlg::Aes256Cbc, HashAlg::Sha256, esp_pfs_group));
+        }
+        let (esp_enc, esp_hash, _) = esp_proposals[0];
         let esp_lifetime = esp_grp.map(|g| u64::from(g.lifetime)).unwrap_or(3600);
 
         let psk = pcfg
@@ -520,9 +729,13 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
             enc,
             hash,
             dh_group,
+            ike_lifetime,
+            ike_proposals,
             esp_enc,
             esp_hash,
             esp_lifetime,
+            esp_pfs_group,
+            esp_proposals,
             psk,
             local_id,
             remote_id,
@@ -551,13 +764,18 @@ impl PeerAddrExt for IpsecPeerConfig {
     }
 }
 
-fn install_tunnel_xfrm(
+#[allow(clippy::too_many_arguments)]
+fn install_tunnel_xfrm_with_pfs(
     peer: &ResolvedPeer,
+    esp_enc: EncAlg,
+    esp_hash: HashAlg,
+    ike_hash: HashAlg,
     local_pfx: &str,
     remote_pfx: &str,
     spi_in: u32,
     spi_out: u32,
     keys: &Ikev2Keys,
+    g_ir_pfs: Option<&[u8]>,
     ni: &[u8],
     nr: &[u8],
     is_initiator: bool,
@@ -570,23 +788,24 @@ fn install_tunnel_xfrm(
     let Some((rnet, rplen)) = parse_cidr(remote_pfx) else {
         return;
     };
-    let (ei, ai, er, ar) = derive_child_sa_keys(peer.hash, peer.esp_enc, &keys.sk_d, ni, nr);
+    let (ei, ai, er, ar) =
+        derive_child_sa_keys_pfs(ike_hash, esp_enc, &keys.sk_d, g_ir_pfs, ni, nr);
     let (out_ek, out_ak, in_ek, in_ak) = if is_initiator {
         (ei, ai, er, ar)
     } else {
         (er, ar, ei, ai)
     };
-    let auth_name = match peer.esp_hash {
+    let auth_name = match esp_hash {
         HashAlg::Sha1 => ("hmac(sha1)", 96),
         HashAlg::Sha256 => ("hmac(sha256)", 128),
         HashAlg::Sha512 => ("hmac(sha512)", 256),
     };
-    let make_cipher = |k: Vec<u8>| match peer.esp_enc {
+    let make_cipher = |k: Vec<u8>| match esp_enc {
         EncAlg::Aes256Gcm16 => XfrmCipher::AesGcm16 { key_with_salt: k },
         _ => XfrmCipher::AesCbc { key: k },
     };
     let make_auth = |k: Vec<u8>| {
-        if peer.esp_enc.is_aead() {
+        if esp_enc.is_aead() {
             None
         } else {
             Some(XfrmAuth {
@@ -699,7 +918,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                 if !p.initiate || active.contains_key(&p.name) {
                     continue;
                 }
-                let Ok(dh) = DhP256Keypair::generate() else {
+                let Ok(dh) = DhKeypair::generate(p.dh_group) else {
                     continue;
                 };
                 let mut spi_i = [0u8; 8];
@@ -707,9 +926,9 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                 if random_bytes(&mut spi_i).is_err() || random_bytes(&mut ni).is_err() {
                     continue;
                 }
-                let sa_body = build_ikev2_sa_body(1, &[], p.enc, p.hash, Some(p.dh_group));
+                let sa_body = build_ikev2_sa_body_multi(1, &[], &p.ike_proposals);
                 let mut ke_body = Vec::with_capacity(4 + dh.pub_bytes.len());
-                ke_body.extend_from_slice(&19u16.to_be_bytes());
+                ke_body.extend_from_slice(&p.dh_group.to_be_bytes());
                 ke_body.extend_from_slice(&0u16.to_be_bytes());
                 ke_body.extend_from_slice(&dh.pub_bytes);
 
@@ -751,19 +970,149 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         },
                         msg_id_out: 1,
                         established_at: Instant::now(),
+                        child_established_at: Instant::now(),
                         spi_in: 0,
                         spi_out: 0,
                         local_prefix: lp,
                         remote_prefix: rp,
                         init_pkt: pkt,
-                        // Filled in when the peer's IKE_SA_INIT response arrives.
                         peer_init_pkt: Vec::new(),
                         ni,
                         nr: Vec::new(),
                         dh: Some(dh),
                         is_initiator: true,
+                        negotiated_enc: p.enc,
+                        negotiated_hash: p.hash,
+                        negotiated_esp_enc: p.esp_enc,
+                        negotiated_esp_hash: p.esp_hash,
+                        child_rekey_dh: None,
+                        child_rekey_ni: Vec::new(),
+                        child_rekey_spi_in: 0,
+                        child_rekey_msg_id: None,
+                        ike_rekey_dh: None,
+                        ike_rekey_ni: Vec::new(),
+                        ike_rekey_spi_i: [0u8; 8],
+                        ike_rekey_msg_id: None,
                     },
                 );
+            }
+
+            // RFC 7296 §1.3.2 / §1.3.3: soft-rekey CHILD_SA and IKE_SA at 80% of lifetime.
+            for p in &peers {
+                let Some(sa) = active.get_mut(&p.name) else {
+                    continue;
+                };
+                if sa.spi_in == 0 || sa.spi_out == 0 {
+                    continue;
+                }
+                let child_soft = Duration::from_secs((p.esp_lifetime * 4 / 5).max(30));
+                if sa.child_rekey_msg_id.is_none() && sa.child_established_at.elapsed() >= child_soft {
+                    let mut new_spi_b = [0u8; 4];
+                    let mut ni_new = vec![0u8; 32];
+                    if random_bytes(&mut new_spi_b).is_ok() && random_bytes(&mut ni_new).is_ok() {
+                        let new_spi = u32::from_be_bytes(new_spi_b);
+                        let esp_sa = build_ikev2_sa_body_multi(3, &new_spi_b, &p.esp_proposals);
+                        let notify = build_rekey_notify_body(3, &sa.spi_in.to_be_bytes());
+                        let tsi = build_ts_body(&sa.local_prefix).unwrap_or_default();
+                        let tsr = build_ts_body(&sa.remote_prefix).unwrap_or_default();
+                        let mut pls = vec![
+                            (PL_NOTIFY, notify),
+                            (PL_SA, esp_sa),
+                            (PL_NONCE, ni_new.clone()),
+                        ];
+                        let dh_pfs = p.esp_pfs_group.and_then(|dg| DhKeypair::generate(dg).ok());
+                        if let Some(ref dh) = dh_pfs {
+                            let mut ke_body = Vec::with_capacity(4 + dh.pub_bytes.len());
+                            ke_body.extend_from_slice(&dh.group.to_be_bytes());
+                            ke_body.extend_from_slice(&0u16.to_be_bytes());
+                            ke_body.extend_from_slice(&dh.pub_bytes);
+                            pls.push((PL_KE, ke_body));
+                        }
+                        pls.push((PL_TSI, tsi));
+                        pls.push((PL_TSR, tsr));
+
+                        let flags = if sa.is_initiator { FLAG_INITIATOR } else { 0 };
+                        let (sk_e, sk_a) = if sa.is_initiator {
+                            (&sa.keys.sk_ei, &sa.keys.sk_ai)
+                        } else {
+                            (&sa.keys.sk_er, &sa.keys.sk_ar)
+                        };
+                        if let Some(pkt) = build_sk_packet(
+                            sa.spi_i,
+                            sa.spi_r,
+                            EXCH_CREATE_CHILD_SA,
+                            flags,
+                            sa.msg_id_out,
+                            sa.negotiated_enc,
+                            sa.negotiated_hash,
+                            sk_e,
+                            sk_a,
+                            &pls,
+                        ) {
+                            let _ = sock500.send_to(&pkt, SocketAddr::new(p.remote_ip, 500));
+                            sa.child_rekey_msg_id = Some(sa.msg_id_out);
+                            sa.child_rekey_spi_in = new_spi;
+                            sa.child_rekey_ni = ni_new;
+                            sa.child_rekey_dh = dh_pfs;
+                            sa.msg_id_out += 1;
+                            logger.log(
+                                SyslogLevel::Info,
+                                "ipsec",
+                                format!(
+                                    "initiating CREATE_CHILD_SA ESP rekey for {} (pfs={:?})",
+                                    p.name, p.esp_pfs_group
+                                ),
+                            );
+                        }
+                    }
+                }
+
+                let ike_soft = Duration::from_secs((p.ike_lifetime * 4 / 5).max(60));
+                if sa.ike_rekey_msg_id.is_none() && sa.established_at.elapsed() >= ike_soft {
+                    let mut new_spi_i = [0u8; 8];
+                    let mut ni_new = vec![0u8; 32];
+                    if let Ok(dh) = DhKeypair::generate(p.dh_group)
+                        && random_bytes(&mut new_spi_i).is_ok()
+                        && random_bytes(&mut ni_new).is_ok()
+                    {
+                        let ike_sa = build_ikev2_sa_body_multi(1, &new_spi_i, &p.ike_proposals);
+                        let mut ke_body = Vec::with_capacity(4 + dh.pub_bytes.len());
+                        ke_body.extend_from_slice(&dh.group.to_be_bytes());
+                        ke_body.extend_from_slice(&0u16.to_be_bytes());
+                        ke_body.extend_from_slice(&dh.pub_bytes);
+                        let pls = vec![(PL_SA, ike_sa), (PL_NONCE, ni_new.clone()), (PL_KE, ke_body)];
+                        let flags = if sa.is_initiator { FLAG_INITIATOR } else { 0 };
+                        let (sk_e, sk_a) = if sa.is_initiator {
+                            (&sa.keys.sk_ei, &sa.keys.sk_ai)
+                        } else {
+                            (&sa.keys.sk_er, &sa.keys.sk_ar)
+                        };
+                        if let Some(pkt) = build_sk_packet(
+                            sa.spi_i,
+                            sa.spi_r,
+                            EXCH_CREATE_CHILD_SA,
+                            flags,
+                            sa.msg_id_out,
+                            sa.negotiated_enc,
+                            sa.negotiated_hash,
+                            sk_e,
+                            sk_a,
+                            &pls,
+                        ) {
+                            let _ = sock500.send_to(&pkt, SocketAddr::new(p.remote_ip, 500));
+                            sa.ike_rekey_msg_id = Some(sa.msg_id_out);
+                            sa.ike_rekey_spi_i = new_spi_i;
+                            sa.ike_rekey_ni = ni_new;
+                            sa.ike_rekey_dh = Some(dh);
+                            sa.msg_id_out += 1;
+                            logger.log(
+                                SyslogLevel::Info,
+                                "ipsec",
+                                format!("initiating CREATE_CHILD_SA IKE_SA rekey for {}", p.name),
+                            );
+                        }
+                    }
+                }
             }
         }
 
@@ -793,6 +1142,18 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                 if hdr.exchange_type == EXCH_IKE_SA_INIT && (hdr.flags & FLAG_RESPONSE) == 0 {
                     // Responder: handle IKE_SA_INIT request
                     let pls = parse_payload_chain(hdr.next_payload, body);
+                    let peer_sa = pls
+                        .iter()
+                        .find(|(t, _)| *t == PL_SA)
+                        .and_then(|(_, b)| select_matching_proposal(b, &peer.ike_proposals));
+                    let Some(matched_ike) = peer_sa else {
+                        logger.log(
+                            SyslogLevel::Warning,
+                            "ipsec",
+                            format!("no matching IKE_SA_INIT proposal from {}", peer.name),
+                        );
+                        continue;
+                    };
                     let peer_ke = pls
                         .iter()
                         .find(|(t, _)| *t == PL_KE)
@@ -805,7 +1166,8 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                     let (Some(peer_ke), Some(ni)) = (peer_ke, peer_ni) else {
                         continue;
                     };
-                    let Ok(dh) = DhP256Keypair::generate() else {
+                    let resp_dh = matched_ike.dh_group.unwrap_or(peer.dh_group);
+                    let Ok(dh) = DhKeypair::generate(resp_dh) else {
                         continue;
                     };
                     let pub_bytes = dh.pub_bytes.clone();
@@ -818,18 +1180,23 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         continue;
                     }
                     let keys = derive_ikev2_keys(
-                        peer.hash,
-                        peer.enc,
+                        matched_ike.hash,
+                        matched_ike.enc,
                         &ni,
                         &nr,
                         &g_ir,
                         hdr.spi_i,
                         spi_r,
                     );
-                    let sa_body =
-                        build_ikev2_sa_body(1, &[], peer.enc, peer.hash, Some(peer.dh_group));
+                    let sa_body = build_ikev2_sa_body(
+                        1,
+                        &[],
+                        matched_ike.enc,
+                        matched_ike.hash,
+                        matched_ike.dh_group,
+                    );
                     let mut ke_body = Vec::with_capacity(4 + pub_bytes.len());
-                    ke_body.extend_from_slice(&19u16.to_be_bytes());
+                    ke_body.extend_from_slice(&resp_dh.to_be_bytes());
                     ke_body.extend_from_slice(&0u16.to_be_bytes());
                     ke_body.extend_from_slice(&pub_bytes);
 
@@ -866,17 +1233,29 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             keys,
                             msg_id_out: 1,
                             established_at: Instant::now(),
+                            child_established_at: Instant::now(),
                             spi_in: 0,
                             spi_out: 0,
                             local_prefix: lp,
                             remote_prefix: rp,
                             init_pkt: resp,
-                            // RealMessage1: the initiator's request, which their AUTH signs.
                             peer_init_pkt: raw.to_vec(),
                             ni,
                             nr,
                             dh: None,
                             is_initiator: false,
+                            negotiated_enc: matched_ike.enc,
+                            negotiated_hash: matched_ike.hash,
+                            negotiated_esp_enc: peer.esp_enc,
+                            negotiated_esp_hash: peer.esp_hash,
+                            child_rekey_dh: None,
+                            child_rekey_ni: Vec::new(),
+                            child_rekey_spi_in: 0,
+                            child_rekey_msg_id: None,
+                            ike_rekey_dh: None,
+                            ike_rekey_ni: Vec::new(),
+                            ike_rekey_spi_i: [0u8; 8],
+                            ike_rekey_msg_id: None,
                         },
                     );
                 } else if hdr.exchange_type == EXCH_IKE_SA_INIT && (hdr.flags & FLAG_RESPONSE) != 0 {
@@ -885,6 +1264,12 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         continue;
                     };
                     let pls = parse_payload_chain(hdr.next_payload, body);
+                    if let Some((_, b)) = pls.iter().find(|(t, _)| *t == PL_SA)
+                        && let Some(m) = select_matching_proposal(b, &peer.ike_proposals)
+                    {
+                        sa.negotiated_enc = m.enc;
+                        sa.negotiated_hash = m.hash;
+                    }
                     let peer_ke = pls
                         .iter()
                         .find(|(t, _)| *t == PL_KE)
@@ -902,11 +1287,10 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                     };
                     sa.spi_r = hdr.spi_r;
                     sa.nr = nr.clone();
-                    // RealMessage2: the responder's SA_INIT, which their AUTH signs.
                     sa.peer_init_pkt = raw.to_vec();
                     sa.keys = derive_ikev2_keys(
-                        peer.hash,
-                        peer.enc,
+                        sa.negotiated_hash,
+                        sa.negotiated_enc,
                         &sa.ni,
                         &nr,
                         &g_ir,
@@ -921,7 +1305,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
 
                     let id_body = build_id_body(&peer.local_id);
                     let auth_sig = compute_ikev2_psk_auth(
-                        peer.hash,
+                        sa.negotiated_hash,
                         &peer.psk,
                         &sa.init_pkt,
                         &nr,
@@ -929,65 +1313,31 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         &sa.keys.sk_pi,
                     );
                     let mut auth_body = Vec::with_capacity(4 + auth_sig.len());
-                    auth_body.push(2); // Shared Key Message Integrity Code
+                    auth_body.push(2);
                     auth_body.extend_from_slice(&[0u8; 3]);
                     auth_body.extend_from_slice(&auth_sig);
 
-                    let esp_sa = build_ikev2_sa_body(
-                        3,
-                        &spi_in_b,
-                        peer.esp_enc,
-                        peer.esp_hash,
-                        None,
-                    );
+                    let esp_sa = build_ikev2_sa_body_multi(3, &spi_in_b, &peer.esp_proposals);
                     let tsi = build_ts_body(&sa.local_prefix).unwrap_or_default();
                     let tsr = build_ts_body(&sa.remote_prefix).unwrap_or_default();
-                    let (inner_first, inner_bytes) = encode_payload_chain(&[
-                        (PL_IDI, id_body),
-                        (PL_AUTH, auth_body),
-                        (PL_SA, esp_sa),
-                        (PL_TSI, tsi),
-                        (PL_TSR, tsr),
-                    ]);
-
-                    let icv_len = if peer.enc.is_aead() {
-                        16
-                    } else {
-                        peer.hash.icv_len()
-                    };
-                    let iv_len = if peer.enc.is_aead() { 8 } else { 16 };
-                    let pad = if peer.enc.is_aead() {
-                        3 - (inner_bytes.len() % 4)
-                    } else {
-                        15 - (inner_bytes.len() % 16)
-                    };
-                    let sk_len = 4 + iv_len + inner_bytes.len() + pad + 1 + icv_len;
-                    let auth_hdr = IkeHeader {
-                        spi_i: sa.spi_i,
-                        spi_r: sa.spi_r,
-                        next_payload: PL_SK,
-                        version: 0x20,
-                        exchange_type: EXCH_IKE_AUTH,
-                        flags: FLAG_INITIATOR,
-                        message_id: sa.msg_id_out,
-                        length: (28 + sk_len) as u32,
-                    };
-                    let mut aad = Vec::with_capacity(32);
-                    aad.extend_from_slice(&auth_hdr.encode());
-                    aad.push(inner_first);
-                    aad.push(0);
-                    aad.extend_from_slice(&(sk_len as u16).to_be_bytes());
-                    if let Ok(sk_body) = encrypt_sk_payload(
-                        peer.enc,
-                        peer.hash,
+                    if let Some(pkt) = build_sk_packet(
+                        sa.spi_i,
+                        sa.spi_r,
+                        EXCH_IKE_AUTH,
+                        FLAG_INITIATOR,
+                        sa.msg_id_out,
+                        sa.negotiated_enc,
+                        sa.negotiated_hash,
                         &sa.keys.sk_ei,
                         &sa.keys.sk_ai,
-                        &aad,
-                        &inner_bytes,
+                        &[
+                            (PL_IDI, id_body),
+                            (PL_AUTH, auth_body),
+                            (PL_SA, esp_sa),
+                            (PL_TSI, tsi),
+                            (PL_TSR, tsr),
+                        ],
                     ) {
-                        let mut pkt = Vec::with_capacity(aad.len() + sk_body.len());
-                        pkt.extend_from_slice(&aad);
-                        pkt.extend_from_slice(&sk_body);
                         let _ = sock.send_to(&pkt, src);
                         sa.msg_id_out += 1;
                     }
@@ -1009,16 +1359,20 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                     } else {
                         (&sa.keys.sk_ei, &sa.keys.sk_ai)
                     };
-                    let Ok(pt) =
-                        decrypt_sk_payload(peer.enc, peer.hash, sk_e, sk_a, &aad, sk_body)
-                    else {
+                    let Ok(pt) = decrypt_sk_payload(
+                        sa.negotiated_enc,
+                        sa.negotiated_hash,
+                        sk_e,
+                        sk_a,
+                        &aad,
+                        sk_body,
+                    ) else {
                         continue;
                     };
                     let inner_pls = parse_payload_chain(inner_first, &pt);
 
                     // Authenticate the peer before anything derived from this exchange reaches
-                    // the kernel. Decryption succeeding proves only that they completed the DH
-                    // exchange; the AUTH payload is the only thing that proves the PSK.
+                    // the kernel.
                     let auth_result = verify_peer_auth(peer, sa, &inner_pls);
                     if let Err(why) = auth_result {
                         logger.log(
@@ -1034,30 +1388,46 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         continue;
                     };
 
-                    // Extract peer ESP SPI from SA payload
-                    let peer_spi = inner_pls
+                    let matched_esp = inner_pls
                         .iter()
                         .find(|(t, _)| *t == PL_SA)
-                        .and_then(|(_, b)| b.get(8..12))
+                        .and_then(|(_, b)| select_matching_proposal(b, &peer.esp_proposals));
+                    let Some(matched_esp) = matched_esp else {
+                        logger.log(
+                            SyslogLevel::Warning,
+                            "ipsec",
+                            format!("no matching ESP proposal in IKE_AUTH from {}", peer.name),
+                        );
+                        continue;
+                    };
+                    let peer_spi = matched_esp
+                        .spi
+                        .get(..4)
                         .and_then(|s| s.try_into().ok())
                         .map(u32::from_be_bytes)
                         .unwrap_or(0);
                     if peer_spi == 0 {
                         continue;
                     }
+                    sa.negotiated_esp_enc = matched_esp.enc;
+                    sa.negotiated_esp_hash = matched_esp.hash;
                     sa.spi_out = peer_spi;
                     if sa.spi_in == 0 {
                         let mut b = [0u8; 4];
                         let _ = random_bytes(&mut b);
                         sa.spi_in = u32::from_be_bytes(b);
                     }
-                    install_tunnel_xfrm(
+                    install_tunnel_xfrm_with_pfs(
                         peer,
+                        sa.negotiated_esp_enc,
+                        sa.negotiated_esp_hash,
+                        sa.negotiated_hash,
                         &sa.local_prefix,
                         &sa.remote_prefix,
                         sa.spi_in,
                         sa.spi_out,
                         &sa.keys,
+                        None,
                         &sa.ni,
                         &sa.nr,
                         sa.is_initiator,
@@ -1065,6 +1435,55 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         &logger,
                     );
                     sa.established_at = Instant::now();
+                    sa.child_established_at = Instant::now();
+
+                    // If we are the responder, send our IKE_AUTH response so the initiator
+                    // receives our IDr, AUTH, selected ESP SA, and Traffic Selectors.
+                    if (hdr.flags & FLAG_RESPONSE) == 0 {
+                        let id_body = build_id_body(&peer.local_id);
+                        let auth_sig = compute_ikev2_psk_auth(
+                            sa.negotiated_hash,
+                            &peer.psk,
+                            &sa.init_pkt,
+                            &sa.ni,
+                            &id_body,
+                            &sa.keys.sk_pr,
+                        );
+                        let mut auth_body = Vec::with_capacity(4 + auth_sig.len());
+                        auth_body.push(2);
+                        auth_body.extend_from_slice(&[0u8; 3]);
+                        auth_body.extend_from_slice(&auth_sig);
+                        let esp_sa = build_ikev2_sa_body(
+                            3,
+                            &sa.spi_in.to_be_bytes(),
+                            sa.negotiated_esp_enc,
+                            sa.negotiated_esp_hash,
+                            None,
+                        );
+                        let tsi = build_ts_body(&sa.local_prefix).unwrap_or_default();
+                        let tsr = build_ts_body(&sa.remote_prefix).unwrap_or_default();
+                        if let Some(pkt) = build_sk_packet(
+                            sa.spi_i,
+                            sa.spi_r,
+                            EXCH_IKE_AUTH,
+                            FLAG_RESPONSE,
+                            hdr.message_id,
+                            sa.negotiated_enc,
+                            sa.negotiated_hash,
+                            &sa.keys.sk_er,
+                            &sa.keys.sk_ar,
+                            &[
+                                (PL_IDR, id_body),
+                                (PL_AUTH, auth_body),
+                                (PL_SA, esp_sa),
+                                (PL_TSI, tsi),
+                                (PL_TSR, tsr),
+                            ],
+                        ) {
+                            let _ = sock.send_to(&pkt, src);
+                        }
+                    }
+
                     logger.log(
                         SyslogLevel::Notice,
                         "ipsec",
@@ -1073,19 +1492,383 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             peer.name, sa.local_prefix, sa.remote_prefix
                         ),
                     );
-                } else if hdr.exchange_type == EXCH_INFORMATIONAL && (hdr.flags & FLAG_RESPONSE) == 0 {
-                    // Reply to DPD / INFORMATIONAL liveness checks
-                    let resp_hdr = IkeHeader {
-                        spi_i: hdr.spi_i,
-                        spi_r: hdr.spi_r,
-                        next_payload: PL_NONE,
-                        version: 0x20,
-                        exchange_type: EXCH_INFORMATIONAL,
-                        flags: FLAG_RESPONSE,
-                        message_id: hdr.message_id,
-                        length: 28,
+                } else if hdr.exchange_type == EXCH_CREATE_CHILD_SA {
+                    let Some(sa) = active.get_mut(&peer.name) else {
+                        continue;
                     };
-                    let _ = sock.send_to(&resp_hdr.encode(), src);
+                    if body.len() < 4 || hdr.next_payload != PL_SK {
+                        continue;
+                    }
+                    let inner_first = body[0];
+                    let sk_body = &body[4..];
+                    let mut aad = Vec::with_capacity(32);
+                    aad.extend_from_slice(&raw[..32]);
+                    let (sk_e, sk_a) = if (hdr.flags & FLAG_INITIATOR) != 0 {
+                        (&sa.keys.sk_ei, &sa.keys.sk_ai)
+                    } else {
+                        (&sa.keys.sk_er, &sa.keys.sk_ar)
+                    };
+                    let Ok(pt) = decrypt_sk_payload(
+                        sa.negotiated_enc,
+                        sa.negotiated_hash,
+                        sk_e,
+                        sk_a,
+                        &aad,
+                        sk_body,
+                    ) else {
+                        continue;
+                    };
+                    let inner_pls = parse_payload_chain(inner_first, &pt);
+                    let peer_nonce = inner_pls
+                        .iter()
+                        .find(|(t, _)| *t == PL_NONCE)
+                        .map(|(_, b)| b.clone());
+                    let peer_ke = inner_pls
+                        .iter()
+                        .find(|(t, _)| *t == PL_KE)
+                        .and_then(|(_, b)| b.get(4..))
+                        .map(|s| s.to_vec());
+                    let Some(sa_bytes) = inner_pls.iter().find(|(t, _)| *t == PL_SA).map(|(_, b)| b) else {
+                        continue;
+                    };
+
+                    if (hdr.flags & FLAG_RESPONSE) == 0 {
+                        // Responder: handle incoming CREATE_CHILD_SA request (ESP rekey or IKE_SA rekey).
+                        let Some(ni_new) = peer_nonce else {
+                            continue;
+                        };
+                        let mut nr_new = vec![0u8; 32];
+                        if random_bytes(&mut nr_new).is_err() {
+                            continue;
+                        }
+                        if let Some(matched_esp) =
+                            select_matching_proposal(sa_bytes, &peer.esp_proposals)
+                            && matched_esp.proto_id == 3
+                        {
+                            let old_in = sa.spi_in;
+                            let old_out = sa.spi_out;
+                            let peer_spi = matched_esp
+                                .spi
+                                .get(..4)
+                                .and_then(|s| s.try_into().ok())
+                                .map(u32::from_be_bytes)
+                                .unwrap_or(0);
+                            if peer_spi == 0 {
+                                continue;
+                            }
+                            let mut new_spi_b = [0u8; 4];
+                            if random_bytes(&mut new_spi_b).is_err() {
+                                continue;
+                            }
+                            let new_spi_in = u32::from_be_bytes(new_spi_b);
+                            let (g_ir_pfs, ke_resp) = if let Some(ref pke) = peer_ke {
+                                let pfs_dg = matched_esp
+                                    .dh_group
+                                    .or(peer.esp_pfs_group)
+                                    .unwrap_or(IMPLEMENTED_DH_GROUP);
+                                let Ok(dh) = DhKeypair::generate(pfs_dg) else {
+                                    continue;
+                                };
+                                let pub_bytes = dh.pub_bytes.clone();
+                                let Ok(shared) = dh.agree(pke) else {
+                                    continue;
+                                };
+                                let mut ke_body = Vec::with_capacity(4 + pub_bytes.len());
+                                ke_body.extend_from_slice(&pfs_dg.to_be_bytes());
+                                ke_body.extend_from_slice(&0u16.to_be_bytes());
+                                ke_body.extend_from_slice(&pub_bytes);
+                                (Some(shared), Some((pfs_dg, ke_body)))
+                            } else {
+                                (None, None)
+                            };
+
+                            sa.negotiated_esp_enc = matched_esp.enc;
+                            sa.negotiated_esp_hash = matched_esp.hash;
+                            sa.spi_in = new_spi_in;
+                            sa.spi_out = peer_spi;
+                            sa.child_established_at = Instant::now();
+                            install_tunnel_xfrm_with_pfs(
+                                peer,
+                                sa.negotiated_esp_enc,
+                                sa.negotiated_esp_hash,
+                                sa.negotiated_hash,
+                                &sa.local_prefix,
+                                &sa.remote_prefix,
+                                sa.spi_in,
+                                sa.spi_out,
+                                &sa.keys,
+                                g_ir_pfs.as_deref(),
+                                &ni_new,
+                                &nr_new,
+                                false,
+                                encap,
+                                &logger,
+                            );
+                            if old_in != 0 {
+                                let _ = xfrm::delete_sa(peer.local_ip, old_in);
+                            }
+                            if old_out != 0 {
+                                let _ = xfrm::delete_sa(peer.remote_ip, old_out);
+                            }
+
+                            let esp_sa = build_ikev2_sa_body(
+                                3,
+                                &new_spi_b,
+                                matched_esp.enc,
+                                matched_esp.hash,
+                                ke_resp.as_ref().map(|(dg, _)| *dg),
+                            );
+                            let tsi = build_ts_body(&sa.local_prefix).unwrap_or_default();
+                            let tsr = build_ts_body(&sa.remote_prefix).unwrap_or_default();
+                            let mut resp_pls = vec![(PL_SA, esp_sa), (PL_NONCE, nr_new)];
+                            if let Some((_, ke)) = ke_resp {
+                                resp_pls.push((PL_KE, ke));
+                            }
+                            resp_pls.push((PL_TSI, tsi));
+                            resp_pls.push((PL_TSR, tsr));
+
+                            let resp_flags = if (hdr.flags & FLAG_INITIATOR) != 0 {
+                                FLAG_RESPONSE
+                            } else {
+                                FLAG_INITIATOR | FLAG_RESPONSE
+                            };
+                            let (r_ske, r_ska) = if (hdr.flags & FLAG_INITIATOR) != 0 {
+                                (&sa.keys.sk_er, &sa.keys.sk_ar)
+                            } else {
+                                (&sa.keys.sk_ei, &sa.keys.sk_ai)
+                            };
+                            if let Some(pkt) = build_sk_packet(
+                                sa.spi_i,
+                                sa.spi_r,
+                                EXCH_CREATE_CHILD_SA,
+                                resp_flags,
+                                hdr.message_id,
+                                sa.negotiated_enc,
+                                sa.negotiated_hash,
+                                r_ske,
+                                r_ska,
+                                &resp_pls,
+                            ) {
+                                let _ = sock.send_to(&pkt, src);
+                            }
+                            logger.log(
+                                SyslogLevel::Notice,
+                                "ipsec",
+                                format!("rekeyed CHILD_SA (responder) for {} (pfs={})", peer.name, g_ir_pfs.is_some()),
+                            );
+                        } else if let Some(matched_ike) =
+                            select_matching_proposal(sa_bytes, &peer.ike_proposals)
+                            && matched_ike.proto_id == 1
+                        {
+                            let Ok(peer_spi_i): Result<[u8; 8], _> = matched_ike.spi.as_slice().try_into() else {
+                                continue;
+                            };
+                            let Some(ref pke) = peer_ke else {
+                                continue;
+                            };
+                            let ike_dg = matched_ike.dh_group.unwrap_or(peer.dh_group);
+                            let Ok(dh) = DhKeypair::generate(ike_dg) else {
+                                continue;
+                            };
+                            let pub_bytes = dh.pub_bytes.clone();
+                            let Ok(g_ir_new) = dh.agree(pke) else {
+                                continue;
+                            };
+                            let mut new_spi_r = [0u8; 8];
+                            if random_bytes(&mut new_spi_r).is_err() {
+                                continue;
+                            }
+                            let ike_sa = build_ikev2_sa_body(
+                                1,
+                                &new_spi_r,
+                                matched_ike.enc,
+                                matched_ike.hash,
+                                matched_ike.dh_group,
+                            );
+                            let mut ke_body = Vec::with_capacity(4 + pub_bytes.len());
+                            ke_body.extend_from_slice(&ike_dg.to_be_bytes());
+                            ke_body.extend_from_slice(&0u16.to_be_bytes());
+                            ke_body.extend_from_slice(&pub_bytes);
+
+                            let resp_flags = if (hdr.flags & FLAG_INITIATOR) != 0 {
+                                FLAG_RESPONSE
+                            } else {
+                                FLAG_INITIATOR | FLAG_RESPONSE
+                            };
+                            let (r_ske, r_ska) = if (hdr.flags & FLAG_INITIATOR) != 0 {
+                                (&sa.keys.sk_er, &sa.keys.sk_ar)
+                            } else {
+                                (&sa.keys.sk_ei, &sa.keys.sk_ai)
+                            };
+                            if let Some(pkt) = build_sk_packet(
+                                sa.spi_i,
+                                sa.spi_r,
+                                EXCH_CREATE_CHILD_SA,
+                                resp_flags,
+                                hdr.message_id,
+                                sa.negotiated_enc,
+                                sa.negotiated_hash,
+                                r_ske,
+                                r_ska,
+                                &[(PL_SA, ike_sa), (PL_NONCE, nr_new.clone()), (PL_KE, ke_body)],
+                            ) {
+                                let _ = sock.send_to(&pkt, src);
+                            }
+                            let new_keys = derive_rekeyed_ikev2_keys(
+                                matched_ike.hash,
+                                matched_ike.enc,
+                                &sa.keys.sk_d,
+                                &g_ir_new,
+                                &ni_new,
+                                &nr_new,
+                                peer_spi_i,
+                                new_spi_r,
+                            );
+                            sa.spi_i = peer_spi_i;
+                            sa.spi_r = new_spi_r;
+                            sa.keys = new_keys;
+                            sa.negotiated_enc = matched_ike.enc;
+                            sa.negotiated_hash = matched_ike.hash;
+                            sa.is_initiator = false;
+                            sa.msg_id_out = 0;
+                            sa.established_at = Instant::now();
+                            logger.log(
+                                SyslogLevel::Notice,
+                                "ipsec",
+                                format!("rekeyed IKE_SA (responder) for {}", peer.name),
+                            );
+                        }
+                    } else if let Some(nr_new) = peer_nonce {
+                        // Initiator: handle CREATE_CHILD_SA response.
+                        if sa.child_rekey_msg_id == Some(hdr.message_id)
+                            && let Some(matched_esp) =
+                                select_matching_proposal(sa_bytes, &peer.esp_proposals)
+                            && matched_esp.proto_id == 3
+                        {
+                            let peer_spi_out = matched_esp
+                                .spi
+                                .get(..4)
+                                .and_then(|s| s.try_into().ok())
+                                .map(u32::from_be_bytes)
+                                .unwrap_or(0);
+                            if peer_spi_out != 0 {
+                                let g_ir_pfs = match (sa.child_rekey_dh.take(), peer_ke.as_deref()) {
+                                    (Some(dh), Some(pke)) => dh.agree(pke).ok(),
+                                    _ => None,
+                                };
+                                let old_in = sa.spi_in;
+                                let old_out = sa.spi_out;
+                                sa.negotiated_esp_enc = matched_esp.enc;
+                                sa.negotiated_esp_hash = matched_esp.hash;
+                                sa.spi_in = sa.child_rekey_spi_in;
+                                sa.spi_out = peer_spi_out;
+                                sa.child_established_at = Instant::now();
+                                sa.child_rekey_msg_id = None;
+                                install_tunnel_xfrm_with_pfs(
+                                    peer,
+                                    sa.negotiated_esp_enc,
+                                    sa.negotiated_esp_hash,
+                                    sa.negotiated_hash,
+                                    &sa.local_prefix,
+                                    &sa.remote_prefix,
+                                    sa.spi_in,
+                                    sa.spi_out,
+                                    &sa.keys,
+                                    g_ir_pfs.as_deref(),
+                                    &sa.child_rekey_ni,
+                                    &nr_new,
+                                    true,
+                                    encap,
+                                    &logger,
+                                );
+                                if old_in != 0 {
+                                    let _ = xfrm::delete_sa(peer.local_ip, old_in);
+                                }
+                                if old_out != 0 {
+                                    let _ = xfrm::delete_sa(peer.remote_ip, old_out);
+                                }
+                                logger.log(
+                                    SyslogLevel::Notice,
+                                    "ipsec",
+                                    format!("rekeyed CHILD_SA (initiator) for {} (pfs={})", peer.name, g_ir_pfs.is_some()),
+                                );
+                            }
+                        } else if sa.ike_rekey_msg_id == Some(hdr.message_id)
+                            && let Some(matched_ike) =
+                                select_matching_proposal(sa_bytes, &peer.ike_proposals)
+                            && matched_ike.proto_id == 1
+                            && let (Some(dh), Some(pke)) = (sa.ike_rekey_dh.take(), peer_ke.as_deref())
+                            && let Ok(g_ir_new) = dh.agree(pke)
+                            && let Ok(new_spi_r) = matched_ike.spi.as_slice().try_into()
+                        {
+                            let new_keys = derive_rekeyed_ikev2_keys(
+                                matched_ike.hash,
+                                matched_ike.enc,
+                                &sa.keys.sk_d,
+                                &g_ir_new,
+                                &sa.ike_rekey_ni,
+                                &nr_new,
+                                sa.ike_rekey_spi_i,
+                                new_spi_r,
+                            );
+                            sa.spi_i = sa.ike_rekey_spi_i;
+                            sa.spi_r = new_spi_r;
+                            sa.keys = new_keys;
+                            sa.negotiated_enc = matched_ike.enc;
+                            sa.negotiated_hash = matched_ike.hash;
+                            sa.is_initiator = true;
+                            sa.msg_id_out = 0;
+                            sa.ike_rekey_msg_id = None;
+                            sa.established_at = Instant::now();
+                            logger.log(
+                                SyslogLevel::Notice,
+                                "ipsec",
+                                format!("rekeyed IKE_SA (initiator) for {}", peer.name),
+                            );
+                        }
+                    }
+                } else if hdr.exchange_type == EXCH_INFORMATIONAL && (hdr.flags & FLAG_RESPONSE) == 0 {
+                    // Reply to DPD / INFORMATIONAL liveness checks (encrypted SK when SA exists).
+                    if hdr.next_payload == PL_SK
+                        && let Some(sa) = active.get(&peer.name)
+                    {
+                        let resp_flags = if (hdr.flags & FLAG_INITIATOR) != 0 {
+                            FLAG_RESPONSE
+                        } else {
+                            FLAG_INITIATOR | FLAG_RESPONSE
+                        };
+                        let (r_ske, r_ska) = if (hdr.flags & FLAG_INITIATOR) != 0 {
+                            (&sa.keys.sk_er, &sa.keys.sk_ar)
+                        } else {
+                            (&sa.keys.sk_ei, &sa.keys.sk_ai)
+                        };
+                        if let Some(pkt) = build_sk_packet(
+                            sa.spi_i,
+                            sa.spi_r,
+                            EXCH_INFORMATIONAL,
+                            resp_flags,
+                            hdr.message_id,
+                            sa.negotiated_enc,
+                            sa.negotiated_hash,
+                            r_ske,
+                            r_ska,
+                            &[],
+                        ) {
+                            let _ = sock.send_to(&pkt, src);
+                        }
+                    } else {
+                        let resp_hdr = IkeHeader {
+                            spi_i: hdr.spi_i,
+                            spi_r: hdr.spi_r,
+                            next_payload: PL_NONE,
+                            version: 0x20,
+                            exchange_type: EXCH_INFORMATIONAL,
+                            flags: FLAG_RESPONSE,
+                            message_id: hdr.message_id,
+                            length: 28,
+                        };
+                        let _ = sock.send_to(&resp_hdr.encode(), src);
+                    }
                 }
             }
         }
@@ -1274,9 +2057,13 @@ mod tests {
             enc: EncAlg::Aes256Cbc,
             hash: HashAlg::Sha256,
             dh_group: IMPLEMENTED_DH_GROUP,
+            ike_lifetime: 28800,
+            ike_proposals: vec![(EncAlg::Aes256Cbc, HashAlg::Sha256, Some(IMPLEMENTED_DH_GROUP))],
             esp_enc: EncAlg::Aes256Cbc,
             esp_hash: HashAlg::Sha256,
             esp_lifetime: 3600,
+            esp_pfs_group: None,
+            esp_proposals: vec![(EncAlg::Aes256Cbc, HashAlg::Sha256, None)],
             psk: psk.to_vec(),
             local_id: "198.51.100.1".into(),
             remote_id: remote_id.map(str::to_owned),
@@ -1309,6 +2096,7 @@ mod tests {
             keys,
             msg_id_out: 0,
             established_at: Instant::now(),
+            child_established_at: Instant::now(),
             spi_in: 0x1000,
             spi_out: 0x2000,
             local_prefix: "10.0.0.0/24".into(),
@@ -1321,6 +2109,18 @@ mod tests {
             // no keypair left to hold -- the same `None` the real responder path stores.
             dh: None,
             is_initiator: false,
+            negotiated_enc: EncAlg::Aes256Cbc,
+            negotiated_hash: HashAlg::Sha256,
+            negotiated_esp_enc: EncAlg::Aes256Cbc,
+            negotiated_esp_hash: HashAlg::Sha256,
+            child_rekey_dh: None,
+            child_rekey_ni: Vec::new(),
+            child_rekey_spi_in: 0,
+            child_rekey_msg_id: None,
+            ike_rekey_dh: None,
+            ike_rekey_ni: Vec::new(),
+            ike_rekey_spi_i: [0u8; 8],
+            ike_rekey_msg_id: None,
         }
     }
 
@@ -1415,5 +2215,79 @@ mod tests {
             body.windows(needle.len()).any(|w| w == needle),
             "SA body does not propose group {IMPLEMENTED_DH_GROUP}"
         );
+    }
+
+    #[test]
+    fn multi_proposal_negotiation_picks_first_matching_proposal() {
+        let spi = [0x11, 0x22, 0x33, 0x44];
+        let sa_body = build_ikev2_sa_body_multi(
+            3,
+            &spi,
+            &[
+                (EncAlg::Aes128Cbc, HashAlg::Sha1, Some(19)),
+                (EncAlg::Aes256Gcm16, HashAlg::Sha256, Some(19)),
+            ],
+        );
+        let matched = select_matching_proposal(
+            &sa_body,
+            &[(EncAlg::Aes256Gcm16, HashAlg::Sha256, Some(19))],
+        )
+        .expect("second proposal should match");
+        assert_eq!(matched.proposal_num, 2);
+        assert_eq!(matched.enc, EncAlg::Aes256Gcm16);
+        assert_eq!(matched.dh_group, Some(19));
+        assert_eq!(matched.spi, spi);
+    }
+
+    #[test]
+    fn create_child_sa_pfs_and_ike_rekey_keymat_differ_from_non_pfs() {
+        let dh_a = DhP256Keypair::generate().unwrap();
+        let dh_b = DhP256Keypair::generate().unwrap();
+        let g_ir = dh_a.agree(&dh_b.pub_bytes).unwrap();
+        let sk_d = vec![0x42u8; 32];
+        let ni = b"new-nonce-i-1234";
+        let nr = b"new-nonce-r-5678";
+
+        let no_pfs =
+            derive_child_sa_keys_pfs(HashAlg::Sha256, EncAlg::Aes256Cbc, &sk_d, None, ni, nr);
+        let with_pfs = derive_child_sa_keys_pfs(
+            HashAlg::Sha256,
+            EncAlg::Aes256Cbc,
+            &sk_d,
+            Some(&g_ir),
+            ni,
+            nr,
+        );
+        assert_ne!(no_pfs, with_pfs);
+
+        let rekeyed = derive_rekeyed_ikev2_keys(
+            HashAlg::Sha256,
+            EncAlg::Aes256Cbc,
+            &sk_d,
+            &g_ir,
+            ni,
+            nr,
+            [9u8; 8],
+            [8u8; 8],
+        );
+        assert_eq!(rekeyed.sk_d.len(), 32);
+        assert_ne!(rekeyed.sk_d, sk_d);
+    }
+
+    #[test]
+    fn dh20_ecp384_and_dh31_x25519_key_agreement_succeed() {
+        for (group, expected_pub_len, expected_secret_len) in [(19u16, 64usize, 32usize), (20, 96, 48), (31, 32, 32)] {
+            let a = DhKeypair::generate(group).unwrap();
+            let b = DhKeypair::generate(group).unwrap();
+            assert_eq!(a.pub_bytes.len(), expected_pub_len);
+            assert_eq!(b.pub_bytes.len(), expected_pub_len);
+            let a_pub = a.pub_bytes.clone();
+            let b_pub = b.pub_bytes.clone();
+            let sa = a.agree(&b_pub).unwrap();
+            let sb = b.agree(&a_pub).unwrap();
+            assert_eq!(sa, sb);
+            assert_eq!(sa.len(), expected_secret_len);
+        }
+        assert!(DhKeypair::generate(14).is_err());
     }
 }

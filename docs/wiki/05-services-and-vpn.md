@@ -203,15 +203,20 @@ Verify with `show mdns` and `show ssdp`.
 
 Uses Linux kernel `NETLINK_XFRM` with Bramble's pure-Rust IKEv2 daemon.
 
-> **Scope.** The daemon speaks IKEv2 only, performs Diffie-Hellman group 19 (ECP-256) only,
-> negotiates the lowest-numbered proposal in a group and ignores the rest, and never sends
-> `CREATE_CHILD_SA`, so there is no rekeying and no PFS. Settings describing anything else —
-> `key-exchange ikev1`, `dh-group 14`, `pfs dh-group14`, a second `proposal` — are refused at
-> `commit` rather than accepted and ignored. See
-> [Feature Status & Limitations](12-feature-status-and-limitations.md).
+> **Scope & Design Rationale.** The daemon implements **IKEv2 only** (RFC 7296), including
+> `IKE_SA_INIT`, `IKE_AUTH` PSK verification, `CREATE_CHILD_SA` rekeying (IKE_SA & CHILD_SA),
+> Perfect Forward Secrecy (PFS), and multi-proposal negotiation.
+> - **Why IKEv1 is not implemented:** IKEv1 (RFC 2408 / RFC 2409) was formally deprecated by the
+>   IETF in RFC 9395 due to legacy cryptographic weaknesses, Aggressive Mode PSK exposure, and
+>   state-machine complexity. `key-exchange ikev1` is refused at `commit`.
+> - **Why Diffie-Hellman groups are limited to 19, 20, and 31:** Bramble's pure-Rust crypto
+>   engine relies on `ring`, which provides constant-time `ECDH_P256` (group 19), `ECDH_P384`
+>   (group 20), and `X25519` / Curve25519 (group 31). Legacy finite-field MODP groups such as
+>   `dh-group 14` (MODP-2048) are not provided by `ring` and are slower/larger for equivalent
+>   security, so `dh-group 14` and `pfs dh-group14` are refused at `commit`.
 
-1. Define an **IKE Group** (Phase 1): `lifetime` (default `28800`), `key-exchange` (`ikev2`), and `proposal 1` (`encryption`: `aes256`/`aes128`/`aes256gcm16`, `hash`: `sha256`/`sha512`/`sha1`, `dh-group`: `19`).
-2. Define an **ESP Group** (Phase 2): `lifetime` (default `3600`), `pfs` (`disable`), and `proposal 1`.
+1. Define an **IKE Group** (Phase 1): `lifetime` (default `28800`), `key-exchange` (`ikev2`), and ordered `proposal <n>` entries (`encryption`: `aes256`/`aes128`/`aes256gcm16`, `hash`: `sha256`/`sha512`/`sha1`, `dh-group`: `19`/`20`/`31`).
+2. Define an **ESP Group** (Phase 2): `lifetime` (default `3600`), `pfs` (`disable`, `enable`, `dh-group19`, `dh-group20`, or `dh-group31`), and ordered `proposal <n>` entries.
 3. Define a **Site-to-Site Peer** (`vpn ipsec site-to-site peer <remote_ip>`) referencing `ike-group`, `default-esp-group`, `local-address`, `connection-type` (`initiate`/`respond`), `authentication pre-shared-secret`, and `tunnel <n>` (`local prefix`, `remote prefix`).
 
 **Example:**

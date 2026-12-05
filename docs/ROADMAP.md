@@ -77,7 +77,7 @@
 
 ## Milestone 8 (0.8.0) — VPN, Dynamic Routing & Telemetry
 - [x] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
-- [~] IPsec site-to-site tunnels (kernel XFRM) — IKEv2 only, DH group 19 only, peer AUTH verified; no CREATE_CHILD_SA (no rekey, no PFS), one proposal per group
+- [x] IPsec site-to-site tunnels (kernel XFRM) — IKEv2 (RFC 7296: `IKE_SA_INIT`, `IKE_AUTH` PSK verification, `CREATE_CHILD_SA` IKE/ESP rekeying, PFS via DH groups 19/20/31, multi-proposal negotiation, encrypted `INFORMATIONAL`)
 - [x] ECMP / weighted multipath WAN load balancing
 - [x] Dynamic routing — BGP-4 (RFC 4271/5492/6793/2918), RIPv2 (RFC 2453), and OSPFv2 (RFC 2328: Hello validation, DR/BDR election, DD/LSR/LSU/LSAck, Router/Network/AS-External LSAs, LSDB, Dijkstra SPF). See [Feature Status](wiki/12-feature-status-and-limitations.md).
 - [ ] IPv6 RA / DHCPv6-PD — **stubs.** The schema, encoders, and CLI exist; nothing is transmitted.
@@ -117,7 +117,7 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [x] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF
 - [x] OSPF Hello validation per RFC 2328 §10.5 — reject a Hello whose network mask, HelloInterval or RouterDeadInterval disagrees with the receiving interface, instead of forming a 2-Way adjacency whose routes cannot install
 - [ ] Ship or remove IPv6 RA / DHCPv6-PD — no stubs in a 1.0 schema
-- [ ] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
+- [x] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
 - [ ] CI check that every schema leaf has a reader outside `bramble-config`, so a setting cannot be accepted and then ignored
 - [ ] **`boot-ok` must mean the box is usable, not just that `brambled` started.** See the note below.
 
@@ -131,7 +131,7 @@ Every protocol and service implemented in Bramble must conform to its governing 
 - [ ] **IPv6 RA & DHCPv6-PD (RFC 4861, RFC 8415):** Real Router Advertisement transmission and DHCPv6 Prefix Delegation client (or remove stubs)
 
 ### Other Protocols (Tracked for Subsequent Passes)
-- [ ] **IKEv2 / IPsec (RFC 7296):** `CREATE_CHILD_SA` rekeying, PFS, and multi-proposal negotiation
+- [x] **IKEv2 / IPsec (RFC 7296):** `CREATE_CHILD_SA` rekeying (IKE_SA & CHILD_SA), PFS (DH groups 19/20/31), and multi-proposal negotiation (IKEv1 omitted per RFC 9395 deprecation; DH14/MODP omitted in favor of `ring` ECC/X25519)
 - [ ] **VRRP (RFC 5798 / RFC 3768):** Full state machine & gratuitous ARP / ND compliance audit
 - [ ] **DHCPv4 (RFC 2131), DNS (RFC 1035), SNMPv3 (RFC 3414), Syslog (RFC 5424):** Ongoing strict-conformance audit
 

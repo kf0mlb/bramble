@@ -4,7 +4,9 @@ use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit as GcmKeyInit, Nonce};
 use hmac::{Hmac, Mac};
-use ring::agreement::{EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral, ECDH_P256};
+use ring::agreement::{
+    ECDH_P256, ECDH_P384, EphemeralPrivateKey, UnparsedPublicKey, X25519, agree_ephemeral,
+};
 use ring::rand::{SecureRandom, SystemRandom};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
@@ -147,8 +149,43 @@ pub fn derive_ikev2_keys(
     nonces.extend_from_slice(nr);
     let skeyseed = prf(alg, &nonces, g_ir);
 
+    derive_ikev2_keys_from_skeyseed(alg, enc, &skeyseed, &nonces, spi_i, spi_r)
+}
+
+/// RFC 7296 Section 2.18: derive new IKE SA keys when rekeying an existing IKE SA.
+/// `SKEYSEED = prf(SK_d (old), g^ir (new) | Ni | Nr)`
+pub fn derive_rekeyed_ikev2_keys(
+    alg: HashAlg,
+    enc: EncAlg,
+    sk_d_old: &[u8],
+    g_ir_new: &[u8],
+    ni: &[u8],
+    nr: &[u8],
+    spi_i: [u8; 8],
+    spi_r: [u8; 8],
+) -> Ikev2Keys {
+    let mut prf_in = Vec::with_capacity(g_ir_new.len() + ni.len() + nr.len());
+    prf_in.extend_from_slice(g_ir_new);
+    prf_in.extend_from_slice(ni);
+    prf_in.extend_from_slice(nr);
+    let skeyseed = prf(alg, sk_d_old, &prf_in);
+
+    let mut nonces = Vec::with_capacity(ni.len() + nr.len());
+    nonces.extend_from_slice(ni);
+    nonces.extend_from_slice(nr);
+    derive_ikev2_keys_from_skeyseed(alg, enc, &skeyseed, &nonces, spi_i, spi_r)
+}
+
+fn derive_ikev2_keys_from_skeyseed(
+    alg: HashAlg,
+    enc: EncAlg,
+    skeyseed: &[u8],
+    nonces: &[u8],
+    spi_i: [u8; 8],
+    spi_r: [u8; 8],
+) -> Ikev2Keys {
     let mut seed = Vec::with_capacity(nonces.len() + 16);
-    seed.extend_from_slice(&nonces);
+    seed.extend_from_slice(nonces);
     seed.extend_from_slice(&spi_i);
     seed.extend_from_slice(&spi_r);
 
@@ -156,7 +193,7 @@ pub fn derive_ikev2_keys(
     let k_auth = if enc.is_aead() { 0 } else { alg.key_len() };
     let k_enc = enc.key_len();
     let total = k_prf + 2 * k_auth + 2 * k_enc + 2 * k_prf;
-    let mat = prf_plus(alg, &skeyseed, &seed, total);
+    let mat = prf_plus(alg, skeyseed, &seed, total);
 
     let mut off = 0;
     let take = |off: &mut usize, n: usize| -> Vec<u8> {
@@ -202,7 +239,23 @@ pub fn derive_child_sa_keys(
     ni: &[u8],
     nr: &[u8],
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
-    let mut seed = Vec::with_capacity(ni.len() + nr.len());
+    derive_child_sa_keys_pfs(alg, enc, sk_d, None, ni, nr)
+}
+
+/// RFC 7296 Section 2.17: derive Child SA (ESP) key material with optional PFS DH shared secret.
+/// `KEYMAT = prf+(SK_d, [g^ir (new) |] Ni | Nr)`
+pub fn derive_child_sa_keys_pfs(
+    alg: HashAlg,
+    enc: EncAlg,
+    sk_d: &[u8],
+    g_ir_new: Option<&[u8]>,
+    ni: &[u8],
+    nr: &[u8],
+) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut seed = Vec::with_capacity(g_ir_new.map_or(0, <[u8]>::len) + ni.len() + nr.len());
+    if let Some(g) = g_ir_new {
+        seed.extend_from_slice(g);
+    }
     seed.extend_from_slice(ni);
     seed.extend_from_slice(nr);
     let k_enc = enc.key_len();
@@ -382,43 +435,83 @@ pub fn decrypt_sk_payload(
     }
 }
 
-/// Ephemeral ECDH P-256 (IKE DH group 19) keypair.
-pub struct DhP256Keypair {
+/// Ephemeral IKEv2 Diffie-Hellman keypair supporting DH group 19 (ECP-256),
+/// group 20 (ECP-384), and group 31 (Curve25519 / X25519).
+pub struct DhKeypair {
+    pub group: u16,
     priv_key: EphemeralPrivateKey,
     pub pub_bytes: Vec<u8>,
 }
 
-impl DhP256Keypair {
-    pub fn generate() -> Result<Self, ServiceError> {
+impl DhKeypair {
+    pub fn generate(group: u16) -> Result<Self, ServiceError> {
+        let alg = match group {
+            19 => &ECDH_P256,
+            20 => &ECDH_P384,
+            31 => &X25519,
+            _ => {
+                return Err(ServiceError::Config(format!(
+                    "unsupported IKEv2 DH group {group} (supported: 19, 20, 31)"
+                )));
+            }
+        };
         let rng = SystemRandom::new();
-        let priv_key = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
-            .map_err(|_| ServiceError::Config("ECDH P-256 keygen failed".into()))?;
+        let priv_key = EphemeralPrivateKey::generate(alg, &rng)
+            .map_err(|_| ServiceError::Config(format!("DH group {group} keygen failed")))?;
         let pub_key = priv_key
             .compute_public_key()
-            .map_err(|_| ServiceError::Config("ECDH P-256 pubkey failed".into()))?;
-        // IKEv2 KE payload for ECP-256 omits the 0x04 uncompressed point prefix (64 bytes x||y).
+            .map_err(|_| ServiceError::Config(format!("DH group {group} pubkey failed")))?;
         let raw = pub_key.as_ref();
-        let pub_bytes = if raw.len() == 65 && raw[0] == 0x04 {
-            raw[1..].to_vec()
-        } else {
-            raw.to_vec()
+        // RFC 5903 §7: IKEv2 KE payload for ECP-256 / ECP-384 omits the leading 0x04 byte.
+        // RFC 8031: X25519 KE payload is the raw 32-byte key.
+        let pub_bytes = match group {
+            19 if raw.len() == 65 && raw[0] == 0x04 => raw[1..].to_vec(),
+            20 if raw.len() == 97 && raw[0] == 0x04 => raw[1..].to_vec(),
+            _ => raw.to_vec(),
         };
         Ok(Self {
+            group,
             priv_key,
             pub_bytes,
         })
     }
 
     pub fn agree(self, peer_raw: &[u8]) -> Result<Vec<u8>, ServiceError> {
-        let mut uncompressed = Vec::with_capacity(65);
-        if peer_raw.len() == 64 {
-            uncompressed.push(0x04);
-            uncompressed.extend_from_slice(peer_raw);
-        } else {
-            uncompressed.extend_from_slice(peer_raw);
-        }
-        let peer_pub = UnparsedPublicKey::new(&ECDH_P256, uncompressed);
+        let (alg, key_bytes) = match self.group {
+            19 => {
+                let mut buf = Vec::with_capacity(65);
+                if peer_raw.len() == 64 {
+                    buf.push(0x04);
+                }
+                buf.extend_from_slice(peer_raw);
+                (&ECDH_P256, buf)
+            }
+            20 => {
+                let mut buf = Vec::with_capacity(97);
+                if peer_raw.len() == 96 {
+                    buf.push(0x04);
+                }
+                buf.extend_from_slice(peer_raw);
+                (&ECDH_P384, buf)
+            }
+            31 => (&X25519, peer_raw.to_vec()),
+            other => {
+                return Err(ServiceError::Config(format!(
+                    "unsupported IKEv2 DH group {other}"
+                )));
+            }
+        };
+        let peer_pub = UnparsedPublicKey::new(alg, key_bytes);
         agree_ephemeral(self.priv_key, &peer_pub, |shared| Ok(shared.to_vec()))
-            .map_err(|_| ServiceError::Config("ECDH P-256 key agreement failed".into()))?
+            .map_err(|_| ServiceError::Config(format!("DH group {} agreement failed", self.group)))?
+    }
+}
+
+/// Ephemeral ECDH P-256 (IKE DH group 19) keypair.
+pub struct DhP256Keypair;
+
+impl DhP256Keypair {
+    pub fn generate() -> Result<DhKeypair, ServiceError> {
+        DhKeypair::generate(19)
     }
 }

@@ -225,31 +225,22 @@ impl Config {
                     grp.key_exchange.as_str()
                 )));
             }
-            if grp.proposal.len() > 1 {
-                return Err(ConfigError::Validation(format!(
-                    "vpn ipsec ike-group `{gname}` has {} proposals, but only the lowest-numbered one is negotiated; remove the others",
-                    grp.proposal.len()
-                )));
-            }
             for (pid, prop) in &grp.proposal {
-                if prop.dh_group != 19 {
+                if !matches!(prop.dh_group, 19 | 20 | 31) {
                     return Err(ConfigError::Validation(format!(
-                        "vpn ipsec ike-group `{gname}` proposal {pid} sets dh-group {}, but only group 19 (ECP-256) is implemented",
+                        "vpn ipsec ike-group `{gname}` proposal {pid} sets dh-group {}, but only groups 19 (ECP-256), 20 (ECP-384), and 31 (Curve25519) are implemented",
                         prop.dh_group
                     )));
                 }
             }
         }
         for (gname, grp) in &self.vpn.ipsec.esp_group {
-            if grp.proposal.len() > 1 {
+            if !matches!(
+                grp.pfs.as_str(),
+                "disable" | "enable" | "dh-group19" | "dh-group20" | "dh-group31"
+            ) {
                 return Err(ConfigError::Validation(format!(
-                    "vpn ipsec esp-group `{gname}` has {} proposals, but only the lowest-numbered one is negotiated; remove the others",
-                    grp.proposal.len()
-                )));
-            }
-            if grp.pfs != "disable" {
-                return Err(ConfigError::Validation(format!(
-                    "vpn ipsec esp-group `{gname}` sets pfs `{}`, but perfect forward secrecy needs CHILD_SA rekeying, which is not implemented; use `disable`",
+                    "vpn ipsec esp-group `{gname}` sets pfs `{}`, but only `disable`, `enable`, `dh-group19`, `dh-group20`, or `dh-group31` are implemented",
                     grp.pfs
                 )));
             }
