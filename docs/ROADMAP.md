@@ -134,7 +134,8 @@ Every protocol and service implemented in Bramble must conform to its governing 
 - [x] **IKEv2 / IPsec (RFC 7296):** `CREATE_CHILD_SA` rekeying (IKE_SA & CHILD_SA), PFS (DH groups 19/20/31), and multi-proposal negotiation (IKEv1 omitted per RFC 9395 deprecation; DH14/MODP omitted in favor of `ring` ECC/X25519)
 - [x] **VRRP (RFC 3768 / RFC 5798):** IP TTL=255 & interval/VIP validation (§7.1), `IP_MULTICAST_IF` binding, Gratuitous ARP on Master transition (§6.4.3), Address-Owner priority 255, `preempt=false` timer refresh, `priority=0` shutdown & `Skew_Time` failover, and VRRPv3 pseudo-header codec
 - [x] **DHCPv4 (RFC 2131 / RFC 2132):** Server `DHCPNAK`, `DHCPDECLINE`, `DHCPINFORM`, `server-id`/`giaddr`/multi-pool selection, T1/T2 options (58/59), Client ID (61), and client `BOUND → RENEWING → REBINDING → INIT` state machine
-- [ ] **DNS (RFC 1035), SNMPv3 (RFC 3414), Syslog (RFC 5424):** Ongoing strict-conformance audit
+- [x] **SNMPv2c / SNMPv3 (RFC 3414 / RFC 3416 / RFC 3826):** USM 150s timeliness window & `Report` PDUs (`notInTimeWindows`, `unknownEngineIDs`, `unknownUserNames`, `wrongDigests`), fresh per-reply AES-CFB salt, constant-time HMAC verification, `GetBulk` termination, and `SetRequest` `notWritable`
+- [ ] **DNS (RFC 1035), Syslog (RFC 5424):** Ongoing strict-conformance audit
 
 ### Known hazard: a failed config load still confirms an A/B upgrade
 

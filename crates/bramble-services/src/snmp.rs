@@ -437,8 +437,15 @@ pub fn eval_pdu(pdu: &BerValue, mib: &[(Vec<u32>, BerValue)]) -> Option<BerValue
             }
             let repeaters = &req_oids[nr..];
             let mut cursors: Vec<Vec<u32>> = repeaters.to_vec();
+            let mut exhausted = vec![false; cursors.len()];
             for _ in 0..max_repetitions {
-                for cur in &mut cursors {
+                if exhausted.iter().all(|&e| e) {
+                    break;
+                }
+                for (idx, cur) in cursors.iter_mut().enumerate() {
+                    if exhausted[idx] {
+                        continue;
+                    }
                     if let Some((k, v)) = mib.iter().find(|(k, _)| k.as_slice() > cur.as_slice()) {
                         resp_vbs.push(BerValue::Sequence(vec![
                             BerValue::Oid(k.clone()),
@@ -450,9 +457,22 @@ pub fn eval_pdu(pdu: &BerValue, mib: &[(Vec<u32>, BerValue)]) -> Option<BerValue
                             BerValue::Oid(cur.clone()),
                             BerValue::EndOfMibView,
                         ]));
+                        exhausted[idx] = true;
                     }
                 }
             }
+        }
+        0xA3 => {
+            // SetRequest on a read-only agent: RFC 3416 §4.2.5 -> notWritable (17).
+            return Some(BerValue::Context {
+                tag: 0xA2,
+                items: vec![
+                    BerValue::Integer(req_id),
+                    BerValue::Integer(17),
+                    BerValue::Integer(if varbinds.is_empty() { 0 } else { 1 }),
+                    BerValue::Sequence(varbinds.clone()),
+                ],
+            });
         }
         _ => return None,
     }
@@ -542,6 +562,86 @@ fn community_allowed(snmp: &SnmpConfig, comm: &str, src_ip: IpAddr) -> bool {
     }
 }
 
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_usm_report(
+    msg_id: i64,
+    engine_id: &[u8],
+    engine_boots: u32,
+    engine_time: u32,
+    uname: &[u8],
+    stat_subid: u32,
+    auth: Option<(&str, &[u8])>,
+) -> Option<Vec<u8>> {
+    let report_pdu = BerValue::Context {
+        tag: 0xA8,
+        items: vec![
+            BerValue::Integer(msg_id),
+            BerValue::Integer(0),
+            BerValue::Integer(0),
+            BerValue::Sequence(vec![BerValue::Sequence(vec![
+                BerValue::Oid(vec![1, 3, 6, 1, 6, 3, 15, 1, 1, stat_subid, 0]),
+                BerValue::Counter32(1),
+            ])]),
+        ],
+    };
+    let (flags, mac_len) = match auth {
+        Some((alg, _)) => (0x01u8, if alg == "sha1" { 12usize } else { 16usize }),
+        None => (0x00u8, 0usize),
+    };
+    let placeholder = vec![0u8; mac_len];
+    let usm_resp = BerValue::Sequence(vec![
+        BerValue::OctetString(engine_id.to_vec()),
+        BerValue::Integer(i64::from(engine_boots)),
+        BerValue::Integer(i64::from(engine_time)),
+        BerValue::OctetString(uname.to_vec()),
+        BerValue::OctetString(placeholder.clone()),
+        BerValue::OctetString(Vec::new()),
+    ])
+    .encode();
+    let mut pkt = BerValue::Sequence(vec![
+        BerValue::Integer(3),
+        BerValue::Sequence(vec![
+            BerValue::Integer(msg_id),
+            BerValue::Integer(65507),
+            BerValue::OctetString(vec![flags]),
+            BerValue::Integer(3),
+        ]),
+        BerValue::OctetString(usm_resp),
+        BerValue::Sequence(vec![
+            BerValue::OctetString(engine_id.to_vec()),
+            BerValue::OctetString(Vec::new()),
+            report_pdu,
+        ]),
+    ])
+    .encode();
+    if let Some((alg, key)) = auth {
+        let mac = if alg == "sha1" {
+            let mut m = <HmacSha1 as Mac>::new_from_slice(key).ok()?;
+            m.update(&pkt);
+            m.finalize().into_bytes()[..12].to_vec()
+        } else {
+            let mut m = <HmacSha256 as Mac>::new_from_slice(key).ok()?;
+            m.update(&pkt);
+            m.finalize().into_bytes()[..16].to_vec()
+        };
+        if let Some(pos) = pkt.windows(mac_len).position(|w| w == placeholder.as_slice()) {
+            pkt[pos..pos + mac_len].copy_from_slice(&mac);
+        }
+    }
+    Some(pkt)
+}
+
 fn handle_snmp_packet(
     raw: &[u8],
     src_ip: IpAddr,
@@ -608,6 +708,14 @@ fn handle_snmp_packet(
         let BerValue::OctetString(req_engine) = &usm[0] else {
             return None;
         };
+        let req_boots = match &usm[1] {
+            BerValue::Integer(v) if *v >= 0 => *v as u32,
+            _ => return None,
+        };
+        let req_time = match &usm[2] {
+            BerValue::Integer(v) if *v >= 0 => *v as u32,
+            _ => return None,
+        };
         let BerValue::OctetString(uname_b) = &usm[3] else {
             return None;
         };
@@ -618,63 +726,20 @@ fn handle_snmp_packet(
             return None;
         };
 
-        // Discovery probe (empty engineID / empty username) -> Report usmStatsUnknownEngineIDs
-        if req_engine.is_empty() || uname_b.is_empty() {
-            let report_pdu = BerValue::Context {
-                tag: 0xA8,
-                items: vec![
-                    BerValue::Integer(msg_id),
-                    BerValue::Integer(0),
-                    BerValue::Integer(0),
-                    BerValue::Sequence(vec![BerValue::Sequence(vec![
-                        BerValue::Oid(vec![1, 3, 6, 1, 6, 3, 15, 1, 1, 4, 0]),
-                        BerValue::Counter32(1),
-                    ])]),
-                ],
-            };
-            let usm_resp = BerValue::Sequence(vec![
-                BerValue::OctetString(engine_id.to_vec()),
-                BerValue::Integer(i64::from(engine_boots)),
-                BerValue::Integer(i64::from(engine_time)),
-                BerValue::OctetString(Vec::new()),
-                BerValue::OctetString(Vec::new()),
-                BerValue::OctetString(Vec::new()),
-            ])
-            .encode();
-            return Some(
-                BerValue::Sequence(vec![
-                    BerValue::Integer(3),
-                    BerValue::Sequence(vec![
-                        BerValue::Integer(msg_id),
-                        BerValue::Integer(65507),
-                        BerValue::OctetString(vec![0x00]),
-                        BerValue::Integer(3),
-                    ]),
-                    BerValue::OctetString(usm_resp),
-                    BerValue::Sequence(vec![
-                        BerValue::OctetString(engine_id.to_vec()),
-                        BerValue::OctetString(Vec::new()),
-                        report_pdu,
-                    ]),
-                ])
-                .encode(),
-            );
+        // Discovery probe or mismatched engineID -> Report usmStatsUnknownEngineIDs (stat 4)
+        if req_engine.is_empty() || uname_b.is_empty() || req_engine.as_slice() != engine_id {
+            return build_usm_report(msg_id, engine_id, engine_boots, engine_time, &[], 4, None);
         }
 
         let uname = String::from_utf8_lossy(uname_b);
         let Some(ucfg) = config.service.snmp.v3.user.get(uname.as_ref()) else {
             status.auth_failures.fetch_add(1, Ordering::Relaxed);
-            return None;
+            return build_usm_report(msg_id, engine_id, engine_boots, engine_time, uname_b, 3, None);
         };
         let auth_flag = (msg_flags & 0x01) != 0;
         let priv_flag = (msg_flags & 0x02) != 0;
 
-        // The message flags are the client's claim about the security level it used, not this
-        // agent's policy about the level it requires. Acting on them alone means a user
-        // configured for authPriv is also reachable at noAuthNoPriv by anyone who knows the
-        // user name: clear both flags and the HMAC check and the decryption below are simply
-        // skipped. RFC 3414 §3.1 requires rejecting a message whose security level is lower
-        // than the one the user is configured for, so enforce the configured level here.
+        // Enforce configured security level (RFC 3414 §3.1).
         let auth_required = ucfg.auth_password.is_some();
         let priv_required = ucfg.priv_password.is_some() && ucfg.priv_type != "none";
         if (auth_required && !auth_flag) || (priv_required && !priv_flag) {
@@ -690,9 +755,9 @@ fn handle_snmp_packet(
         if auth_flag {
             if auth_key.is_empty() || auth_param.len() < 12 {
                 status.auth_failures.fetch_add(1, Ordering::Relaxed);
-                return None;
+                return build_usm_report(msg_id, engine_id, engine_boots, engine_time, uname_b, 5, None);
             }
-            // Zero out auth_param bytes in raw packet to verify HMAC
+            // Zero out auth_param bytes in raw packet to verify HMAC in constant time.
             let mut zeroed = raw.to_vec();
             if let Some(pos) = raw.windows(auth_param.len()).position(|w| w == auth_param.as_slice()) {
                 zeroed[pos..pos + auth_param.len()].fill(0);
@@ -700,15 +765,28 @@ fn handle_snmp_packet(
             let valid = if ucfg.auth_type == "sha1" {
                 let mut m = <HmacSha1 as Mac>::new_from_slice(&auth_key).ok()?;
                 m.update(&zeroed);
-                &m.finalize().into_bytes()[..12] == auth_param.as_slice()
+                ct_eq(&m.finalize().into_bytes()[..12], auth_param.as_slice())
             } else {
                 let mut m = <HmacSha256 as Mac>::new_from_slice(&auth_key).ok()?;
                 m.update(&zeroed);
-                &m.finalize().into_bytes()[..16] == auth_param.as_slice()
+                ct_eq(&m.finalize().into_bytes()[..16], auth_param.as_slice())
             };
             if !valid {
                 status.auth_failures.fetch_add(1, Ordering::Relaxed);
-                return None;
+                return build_usm_report(msg_id, engine_id, engine_boots, engine_time, uname_b, 5, None);
+            }
+            // RFC 3414 §3.2.7a: 150-second timeliness window check.
+            if req_boots != engine_boots || req_time.abs_diff(engine_time) > 150 {
+                status.auth_failures.fetch_add(1, Ordering::Relaxed);
+                return build_usm_report(
+                    msg_id,
+                    engine_id,
+                    engine_boots,
+                    engine_time,
+                    uname_b,
+                    2,
+                    Some((&ucfg.auth_type, &auth_key)),
+                );
             }
         }
 
@@ -726,9 +804,10 @@ fn handle_snmp_packet(
             let BerValue::OctetString(enc_scoped) = &top[3] else {
                 return None;
             };
+            // RFC 3826 §3.1.2.1: decrypt using the sender's engineBoots and engineTime.
             let mut iv = [0u8; 16];
-            iv[..4].copy_from_slice(&engine_boots.to_be_bytes());
-            iv[4..8].copy_from_slice(&engine_time.to_be_bytes());
+            iv[..4].copy_from_slice(&req_boots.to_be_bytes());
+            iv[4..8].copy_from_slice(&req_time.to_be_bytes());
             iv[8..16].copy_from_slice(priv_param);
             let dec = aes128_cfb_crypt(&priv_key[..16], &iv, enc_scoped, false);
             let (val, _) = BerValue::decode(&dec)?;
@@ -752,7 +831,14 @@ fn handle_snmp_packet(
         .encode();
 
         let resp_flags = msg_flags & 0x03;
-        let out_priv_param = if priv_flag { priv_param.clone() } else { Vec::new() };
+        let out_priv_param = if priv_flag {
+            let mut salt = [0u8; 8];
+            let rng = ring::rand::SystemRandom::new();
+            let _ = ring::rand::SecureRandom::fill(&rng, &mut salt);
+            salt.to_vec()
+        } else {
+            Vec::new()
+        };
         let resp_data = if priv_flag {
             let mut iv = [0u8; 16];
             iv[..4].copy_from_slice(&engine_boots.to_be_bytes());
@@ -937,5 +1023,119 @@ mod tests {
         assert_ne!(&ct, pt);
         let dec = aes128_cfb_crypt(&key[..16], &iv, &ct, false);
         assert_eq!(&dec, pt);
+    }
+
+    #[test]
+    fn snmp_set_returns_not_writable_and_v3_enforces_time_window_and_reports() {
+        let mut cfg = Config::default();
+        cfg.service.snmp.community.insert("public".into(), Default::default());
+        let mut ucfg = bramble_config::schema::SnmpV3UserConfig::default();
+        ucfg.auth_type = "sha256".into();
+        ucfg.auth_password = Some("authpass123".into());
+        cfg.service.snmp.v3.user.insert("admin".into(), ucfg);
+        let mib = build_mib(&cfg, Instant::now());
+        let status = SnmpStatus::new();
+        let engine = b"\x80\x00\x01\x02";
+
+        // 1. SetRequest on read-only agent -> GetResponse with error-status = 17 (notWritable)
+        let set_pdu = BerValue::Context {
+            tag: 0xA3,
+            items: vec![
+                BerValue::Integer(7),
+                BerValue::Integer(0),
+                BerValue::Integer(0),
+                BerValue::Sequence(vec![BerValue::Sequence(vec![
+                    BerValue::Oid(vec![1, 3, 6, 1, 2, 1, 1, 5, 0]),
+                    BerValue::OctetString(b"new".to_vec()),
+                ])]),
+            ],
+        };
+        let resp_pdu = eval_pdu(&set_pdu, &mib).unwrap();
+        let BerValue::Context { tag: 0xA2, items } = resp_pdu else {
+            panic!("expected GetResponse");
+        };
+        assert_eq!(items[1], BerValue::Integer(17));
+        assert_eq!(items[2], BerValue::Integer(1));
+
+        // 2. SNMPv3 request with stale engineTime (>150s) -> Report usmStatsNotInTimeWindows (.2.0)
+        let auth_key = snmpv3_localize_key("sha256", "authpass123", engine);
+        let placeholder = vec![0u8; 16];
+        let usm = BerValue::Sequence(vec![
+            BerValue::OctetString(engine.to_vec()),
+            BerValue::Integer(1),
+            BerValue::Integer(1000), // local engine_time is 10 -> diff 990 > 150
+            BerValue::OctetString(b"admin".to_vec()),
+            BerValue::OctetString(placeholder.clone()),
+            BerValue::OctetString(Vec::new()),
+        ])
+        .encode();
+        let get_pdu = BerValue::Context {
+            tag: 0xA0,
+            items: vec![
+                BerValue::Integer(99),
+                BerValue::Integer(0),
+                BerValue::Integer(0),
+                BerValue::Sequence(vec![BerValue::Sequence(vec![
+                    BerValue::Oid(vec![1, 3, 6, 1, 2, 1, 1, 5, 0]),
+                    BerValue::Null,
+                ])]),
+            ],
+        };
+        let scoped = BerValue::Sequence(vec![
+            BerValue::OctetString(engine.to_vec()),
+            BerValue::OctetString(Vec::new()),
+            get_pdu,
+        ]);
+        let mut req_bytes = BerValue::Sequence(vec![
+            BerValue::Integer(3),
+            BerValue::Sequence(vec![
+                BerValue::Integer(99),
+                BerValue::Integer(65507),
+                BerValue::OctetString(vec![0x01]),
+                BerValue::Integer(3),
+            ]),
+            BerValue::OctetString(usm),
+            scoped,
+        ])
+        .encode();
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&auth_key).unwrap();
+        mac.update(&req_bytes);
+        let sig = mac.finalize().into_bytes();
+        let pos = req_bytes
+            .windows(16)
+            .position(|w| w == placeholder.as_slice())
+            .unwrap();
+        req_bytes[pos..pos + 16].copy_from_slice(&sig[..16]);
+
+        let rep = handle_snmp_packet(
+            &req_bytes,
+            "10.10.1.5".parse().unwrap(),
+            &cfg,
+            &mib,
+            engine,
+            1,
+            10,
+            &status,
+        )
+        .expect("expected notInTimeWindows Report");
+        let (BerValue::Sequence(top), _) = BerValue::decode(&rep).unwrap() else {
+            panic!("expected sequence");
+        };
+        let BerValue::Sequence(sc) = &top[3] else {
+            panic!("expected scoped pdu");
+        };
+        let BerValue::Context { tag: 0xA8, items: ritems } = &sc[2] else {
+            panic!("expected Report PDU");
+        };
+        let BerValue::Sequence(rvbs) = &ritems[3] else {
+            panic!("expected varbinds");
+        };
+        let BerValue::Sequence(pair) = &rvbs[0] else {
+            panic!("expected pair");
+        };
+        assert_eq!(
+            pair[0],
+            BerValue::Oid(vec![1, 3, 6, 1, 6, 3, 15, 1, 1, 2, 0])
+        );
     }
 }
