@@ -183,6 +183,7 @@ Work to do, roughly in order of value:
 | :--- | :--- |
 | 0.5.0 – 0.9.x | Milestones 5–9, one release per milestone |
 | **0.10.0** | Security and correctness pass: IPsec and SNMPv3 authentication, privilege levels, secret redaction, single-transaction firewall apply, firewall groups, OSPF/BGP route installation. **Breaks saved configurations** — see the release notes. |
+| **0.10.1** | System-wide RFC compliance pass (IKEv2 DH20/31, VRRP/VRRPv3, DHCPv4, SNMPv2c/v3, Syslog, DNS, IPv6 RA & DHCPv6-PD, SNTPv4, mDNS/SSDP, PPPoE/IPv6CP, NetFlow/IPFIX) and Web UI dynamic routing editing. |
 
 A minor bump means a saved configuration may not load, or behaviour an existing deployment
 relies on has changed. A patch bump means neither. `0.10.0` is minor because validation now
