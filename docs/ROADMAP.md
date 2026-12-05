@@ -136,7 +136,7 @@ Every protocol and service implemented in Bramble must conform to its governing 
 - [x] **DHCPv4 (RFC 2131 / RFC 2132):** Server `DHCPNAK`, `DHCPDECLINE`, `DHCPINFORM`, `server-id`/`giaddr`/multi-pool selection, T1/T2 options (58/59), Client ID (61), and client `BOUND → RENEWING → REBINDING → INIT` state machine
 - [x] **SNMPv2c / SNMPv3 (RFC 3414 / RFC 3416 / RFC 3826):** USM 150s timeliness window & `Report` PDUs (`notInTimeWindows`, `unknownEngineIDs`, `unknownUserNames`, `wrongDigests`), fresh per-reply AES-CFB salt, constant-time HMAC verification, `GetBulk` termination, and `SetRequest` `notWritable`
 - [x] **Syslog (RFC 5424 / RFC 5426):** PRI clamping (0..=191), PRINTUSASCII `HOSTNAME` (255) & `APP-NAME` (48) sanitization, CRLF log-injection protection, 2048-byte UTF-8-safe UDP truncation, and dual-stack IPv4/IPv6 forwarding
-- [ ] **DNS (RFC 1035):** Ongoing strict-conformance audit
+- [x] **DNS (RFC 1035 / RFC 5625 / RFC 6891 / RFC 7766):** `QR=0`/opcode/QCLASS/label (`<=63`)/QNAME (`<=255`) validation with `FORMERR`/`NOTIMP` responses, `ARCOUNT`/`NSCOUNT` header sanitization on EDNS0 queries, local-lease `NODATA` (RFC 4074) & case-insensitive suffix matching, 4096-byte EDNS0 UDP buffers, and TCP/53 listener + `TC=1` TCP failover
 
 ### Known hazard: a failed config load still confirms an A/B upgrade
 

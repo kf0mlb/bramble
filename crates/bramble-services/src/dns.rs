@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bramble_config::Config;
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 
 use crate::ServiceError;
@@ -143,7 +144,9 @@ pub fn build_sinkhole_response(query: &[u8], qtype: u16, q_end: usize) -> Vec<u8
             resp.extend_from_slice(&query[..q_end]);
             resp[2] = (query[2] & 0x01) | 0x84;
             resp[3] = 0x80;
+            resp[4..6].copy_from_slice(&1u16.to_be_bytes());
             resp[6..8].copy_from_slice(&1u16.to_be_bytes());
+            resp[8..12].fill(0);
             resp.extend_from_slice(&[0xC0, 0x0C]);
             resp.extend_from_slice(&28u16.to_be_bytes());
             resp.extend_from_slice(&1u16.to_be_bytes());
@@ -156,6 +159,8 @@ pub fn build_sinkhole_response(query: &[u8], qtype: u16, q_end: usize) -> Vec<u8
             let mut resp = query[..q_end].to_vec();
             resp[2] = (query[2] & 0x01) | 0x84;
             resp[3] = 0x83; // NXDOMAIN
+            resp[4..6].copy_from_slice(&1u16.to_be_bytes());
+            resp[6..12].fill(0);
             resp
         }
     }
@@ -229,8 +234,17 @@ fn fetch_all_blocklists(urls: &[String]) -> Result<HashSet<String>, String> {
 }
 
 /// Extract the queried QNAME (e.g. `nas.home.arpa`) and QTYPE from a raw DNS packet.
+///
+/// Enforces RFC 1035 §2.3.4 / §4.1.1 bounds: `QR=0`, `OPCODE=0`, `QDCOUNT >= 1`,
+/// label length `<= 63` (rejecting compression pointers in questions), total wire
+/// QNAME length `<= 255`, and `QCLASS` IN (1) or ANY (255).
 pub fn parse_dns_question(pkt: &[u8]) -> Option<(String, u16, usize)> {
     if pkt.len() < 12 {
+        return None;
+    }
+    let qr = (pkt[2] & 0x80) != 0;
+    let opcode = (pkt[2] >> 3) & 0x0F;
+    if qr || opcode != 0 {
         return None;
     }
     let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]);
@@ -239,13 +253,18 @@ pub fn parse_dns_question(pkt: &[u8]) -> Option<(String, u16, usize)> {
     }
     let mut labels = Vec::new();
     let mut i = 12;
+    let mut wire_len = 0usize;
     while i < pkt.len() {
         let len = pkt[i] as usize;
         i += 1;
         if len == 0 {
             break;
         }
-        if i + len > pkt.len() {
+        if len > 63 {
+            return None;
+        }
+        wire_len += 1 + len;
+        if wire_len + 1 > 255 || i + len > pkt.len() {
             return None;
         }
         labels.push(String::from_utf8_lossy(&pkt[i..i + len]).into_owned());
@@ -255,8 +274,37 @@ pub fn parse_dns_question(pkt: &[u8]) -> Option<(String, u16, usize)> {
         return None;
     }
     let qtype = u16::from_be_bytes([pkt[i], pkt[i + 1]]);
+    let qclass = u16::from_be_bytes([pkt[i + 2], pkt[i + 3]]);
+    if qclass != 1 && qclass != 255 {
+        return None;
+    }
     let q_end = i + 4;
     Some((labels.join("."), qtype, q_end))
+}
+
+/// Build an RFC 1035 error response (e.g. `FORMERR=1`, `NOTIMP=4`) with zero RR counts.
+pub fn build_error_response(query: &[u8], rcode: u8) -> Vec<u8> {
+    if query.len() < 12 {
+        return Vec::new();
+    }
+    let mut resp = query[..12].to_vec();
+    // Set QR=1, preserve OPCODE and RD, clear AA and TC
+    resp[2] = (query[2] & 0x79) | 0x80;
+    // Set RA=1 and RCODE
+    resp[3] = 0x80 | (rcode & 0x0F);
+    // Clear QDCOUNT, ANCOUNT, NSCOUNT, ARCOUNT
+    resp[4..12].fill(0);
+    resp
+}
+
+/// Build an authoritative `NOERROR` / `NODATA` (`ANCOUNT=0`) response for a known local name.
+pub fn build_nodata_response(query: &[u8], q_end: usize) -> Vec<u8> {
+    let mut resp = query[..q_end].to_vec();
+    resp[2] = (query[2] & 0x01) | 0x84;
+    resp[3] = 0x80;
+    resp[4..6].copy_from_slice(&1u16.to_be_bytes());
+    resp[6..12].fill(0);
+    resp
 }
 
 /// Build an A-record DNS response for `query` pointing to `ip`.
@@ -266,8 +314,10 @@ pub fn build_a_response(query: &[u8], q_end: usize, ip: Ipv4Addr) -> Vec<u8> {
     // Set QR=1 (response), AA=1 (authoritative), keep RD, set RA=1
     resp[2] = (query[2] & 0x01) | 0x84;
     resp[3] = 0x80;
-    // ANCOUNT = 1
+    // QDCOUNT = 1, ANCOUNT = 1, NSCOUNT = 0, ARCOUNT = 0 (strip EDNS0 OPT count)
+    resp[4..6].copy_from_slice(&1u16.to_be_bytes());
     resp[6..8].copy_from_slice(&1u16.to_be_bytes());
+    resp[8..12].fill(0);
     // Answer: pointer to QNAME at offset 12 (0xC00C), TYPE A (1), CLASS IN (1), TTL 60s, RDLENGTH 4
     resp.extend_from_slice(&[0xC0, 0x0C]);
     resp.extend_from_slice(&1u16.to_be_bytes());
@@ -279,24 +329,34 @@ pub fn build_a_response(query: &[u8], q_end: usize, ip: Ipv4Addr) -> Vec<u8> {
 }
 
 /// Try to resolve a DNS query locally from active DHCP leases.
+///
+/// Returns an `A` record for `QTYPE=A`, or an authoritative `NODATA` response
+/// when the hostname matches a local lease for other query types (preventing
+/// local names from leaking upstream per RFC 4074).
 pub fn resolve_local(
     query: &[u8],
     domain: Option<&str>,
     leases: &LeaseTable,
 ) -> Option<Vec<u8>> {
     let (qname, qtype, q_end) = parse_dns_question(query)?;
-    // Only answer A (1) queries locally.
-    if qtype != 1 {
-        return None;
-    }
     let short_name = match domain {
-        Some(d) => qname
-            .strip_suffix(&format!(".{d}"))
-            .unwrap_or(qname.as_str()),
+        Some(d) => {
+            let q_lower = qname.to_ascii_lowercase();
+            let suffix = format!(".{}", d.to_ascii_lowercase());
+            if q_lower.ends_with(&suffix) {
+                &qname[..qname.len() - suffix.len()]
+            } else {
+                qname.as_str()
+            }
+        }
         None => qname.as_str(),
     };
     let ip = leases.find_by_hostname(short_name)?;
-    Some(build_a_response(query, q_end, ip))
+    if qtype == 1 {
+        Some(build_a_response(query, q_end, ip))
+    } else {
+        Some(build_nodata_response(query, q_end))
+    }
 }
 
 /// Forward a raw DNS query through `upstreams` in priority order, failing over
@@ -323,28 +383,98 @@ pub async fn forward_query_ordered(
         if up.send_to(query, upstream_addr).await.is_err() {
             continue;
         }
-        let mut resp = [0u8; 1500];
+        let mut resp = [0u8; 4096];
         let Ok(Ok((rlen, _))) = timeout(per_server_timeout, up.recv_from(&mut resp)).await else {
             continue;
         };
-        if rlen < 12 || resp[0..2] != query[0..2] {
+        if rlen < 12 || resp[0..2] != query[0..2] || (resp[2] & 0x80) == 0 {
             continue;
         }
-        let rcode = resp[3] & 0x0F;
+        // RFC 5625 / RFC 7766: if TC (Truncated) is set, retry over TCP/53 to this upstream.
+        let pkt = if (resp[2] & 0x02) != 0 {
+            forward_query_tcp(query, upstream_addr, per_server_timeout)
+                .await
+                .unwrap_or_else(|| resp[..rlen].to_vec())
+        } else {
+            resp[..rlen].to_vec()
+        };
+        let rcode = pkt[3] & 0x0F;
         if rcode == 2 || rcode == 5 {
             // SERVFAIL or REFUSED: try next upstream, keep as fallback if all fail.
             if fallback_error_resp.is_none() {
-                fallback_error_resp = Some(resp[..rlen].to_vec());
+                fallback_error_resp = Some(pkt);
             }
             continue;
         }
-        return Some(resp[..rlen].to_vec());
+        return Some(pkt);
     }
 
     fallback_error_resp
 }
 
-/// Run the DNS forwarder on the configured listen addresses.
+/// Forward a DNS query over TCP/53 (2-byte big-endian length prefix per RFC 1035 §4.2.2).
+async fn forward_query_tcp(
+    query: &[u8],
+    upstream_addr: SocketAddr,
+    per_server_timeout: Duration,
+) -> Option<Vec<u8>> {
+    let len_u16 = u16::try_from(query.len()).ok()?;
+    let fut = async {
+        let mut stream = TcpStream::connect(upstream_addr).await.ok()?;
+        stream.write_all(&len_u16.to_be_bytes()).await.ok()?;
+        stream.write_all(query).await.ok()?;
+        let mut len_buf = [0u8; 2];
+        stream.read_exact(&mut len_buf).await.ok()?;
+        let resp_len = u16::from_be_bytes(len_buf) as usize;
+        if resp_len < 12 {
+            return None;
+        }
+        let mut resp = vec![0u8; resp_len];
+        stream.read_exact(&mut resp).await.ok()?;
+        if resp[0..2] != query[0..2] || (resp[2] & 0x80) == 0 {
+            return None;
+        }
+        Some(resp)
+    };
+    timeout(per_server_timeout, fut).await.ok().flatten()
+}
+
+/// Process a single DNS query packet (shared by UDP/53 and TCP/53 listeners).
+async fn handle_dns_query(
+    query: &[u8],
+    register_leases: bool,
+    domain: Option<&str>,
+    leases: &LeaseTable,
+    blocklist: &DnsBlocklist,
+    upstreams: &[SocketAddr],
+) -> Option<Vec<u8>> {
+    if query.len() < 12 {
+        return None;
+    }
+    // RFC 1035 §4.1.1: ignore packets with QR=1 (responses).
+    if (query[2] & 0x80) != 0 {
+        return None;
+    }
+    let opcode = (query[2] >> 3) & 0x0F;
+    if opcode != 0 {
+        return Some(build_error_response(query, 4)); // NOTIMP
+    }
+    let Some((qname, qtype, q_end)) = parse_dns_question(query) else {
+        return Some(build_error_response(query, 1)); // FORMERR
+    };
+    if blocklist.is_blocked(&qname) {
+        blocklist.inc_blocked();
+        return Some(build_sinkhole_response(query, qtype, q_end));
+    }
+    if register_leases
+        && let Some(local_resp) = resolve_local(query, domain, leases)
+    {
+        return Some(local_resp);
+    }
+    forward_query_ordered(query, upstreams, Duration::from_secs(2)).await
+}
+
+/// Run the DNS forwarder on the configured listen addresses (UDP/53 and TCP/53 per RFC 5625/7766).
 pub async fn run_dns_forwarder(
     config: &Config,
     leases: LeaseTable,
@@ -375,44 +505,42 @@ pub async fn run_dns_forwarder(
     let domain = config.system.domain_name.clone();
     let register_leases = dns.register_dhcp_leases;
 
-    let mut sockets = Vec::with_capacity(listen_ips.len());
+    let mut udp_sockets = Vec::with_capacity(listen_ips.len());
+    let mut tcp_listeners = Vec::with_capacity(listen_ips.len());
     for listen_ip in listen_ips {
-        sockets.push(Arc::new(UdpSocket::bind(SocketAddr::new(listen_ip, 53)).await?));
+        let addr = SocketAddr::new(listen_ip, 53);
+        udp_sockets.push(Arc::new(UdpSocket::bind(addr).await?));
+        tcp_listeners.push(TcpListener::bind(addr).await?);
     }
 
     let mut listeners = tokio::task::JoinSet::new();
-    for sock in sockets {
+    for sock in udp_sockets {
         let upstreams = Arc::clone(&upstreams);
         let leases = leases.clone();
         let domain = domain.clone();
         let blocklist = blocklist.clone();
         listeners.spawn(async move {
-            let mut buf = [0u8; 1500];
+            let mut buf = [0u8; 4096];
             loop {
                 let Ok((len, client)) = sock.recv_from(&mut buf).await else {
                     break;
                 };
                 let query = buf[..len].to_vec();
-                if let Some((qname, qtype, q_end)) = parse_dns_question(&query)
-                    && blocklist.is_blocked(&qname)
-                {
-                    blocklist.inc_blocked();
-                    let resp = build_sinkhole_response(&query, qtype, q_end);
-                    let _ = sock.send_to(&resp, client).await;
-                    continue;
-                }
-                if register_leases
-                    && let Some(local_resp) = resolve_local(&query, domain.as_deref(), &leases)
-                {
-                    let _ = sock.send_to(&local_resp, client).await;
-                    continue;
-                }
-
                 let sock_reply = Arc::clone(&sock);
                 let upstreams_ref = Arc::clone(&upstreams);
+                let leases_ref = leases.clone();
+                let domain_ref = domain.clone();
+                let blocklist_ref = blocklist.clone();
                 tokio::spawn(async move {
-                    if let Some(resp) =
-                        forward_query_ordered(&query, &upstreams_ref, Duration::from_secs(2)).await
+                    if let Some(resp) = handle_dns_query(
+                        &query,
+                        register_leases,
+                        domain_ref.as_deref(),
+                        &leases_ref,
+                        &blocklist_ref,
+                        &upstreams_ref,
+                    )
+                    .await
                     {
                         let _ = sock_reply.send_to(&resp, client).await;
                     }
@@ -421,6 +549,155 @@ pub async fn run_dns_forwarder(
         });
     }
 
+    for tcp in tcp_listeners {
+        let upstreams = Arc::clone(&upstreams);
+        let leases = leases.clone();
+        let domain = domain.clone();
+        let blocklist = blocklist.clone();
+        listeners.spawn(async move {
+            loop {
+                let Ok((mut stream, _client)) = tcp.accept().await else {
+                    break;
+                };
+                let upstreams_ref = Arc::clone(&upstreams);
+                let leases_ref = leases.clone();
+                let domain_ref = domain.clone();
+                let blocklist_ref = blocklist.clone();
+                tokio::spawn(async move {
+                    let mut len_buf = [0u8; 2];
+                    loop {
+                        let Ok(Ok(_)) =
+                            timeout(Duration::from_secs(10), stream.read_exact(&mut len_buf)).await
+                        else {
+                            break;
+                        };
+                        let qlen = u16::from_be_bytes(len_buf) as usize;
+                        if qlen == 0 {
+                            break;
+                        }
+                        let mut query = vec![0u8; qlen];
+                        if timeout(Duration::from_secs(5), stream.read_exact(&mut query))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if let Some(resp) = handle_dns_query(
+                            &query,
+                            register_leases,
+                            domain_ref.as_deref(),
+                            &leases_ref,
+                            &blocklist_ref,
+                            &upstreams_ref,
+                        )
+                        .await
+                            && let Ok(rlen) = u16::try_from(resp.len())
+                        {
+                            if stream.write_all(&rlen.to_be_bytes()).await.is_err()
+                                || stream.write_all(&resp).await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     while listeners.join_next().await.is_some() {}
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_query(id: u16, labels: &[&str], qtype: u16, add_edns0_opt: bool) -> Vec<u8> {
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&id.to_be_bytes());
+        pkt.extend_from_slice(&[0x01, 0x00]); // RD=1
+        pkt.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+        pkt.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT=0
+        pkt.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+        pkt.extend_from_slice(&(if add_edns0_opt { 1u16 } else { 0u16 }).to_be_bytes()); // ARCOUNT
+        for label in labels {
+            pkt.push(label.len() as u8);
+            pkt.extend_from_slice(label.as_bytes());
+        }
+        pkt.push(0);
+        pkt.extend_from_slice(&qtype.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes()); // QCLASS=IN
+        if add_edns0_opt {
+            // Minimal EDNS0 OPT RR: root(0), TYPE=41, UDP size=4096, ext-rcode=0, RDLEN=0
+            pkt.push(0);
+            pkt.extend_from_slice(&41u16.to_be_bytes());
+            pkt.extend_from_slice(&4096u16.to_be_bytes());
+            pkt.extend_from_slice(&0u32.to_be_bytes());
+            pkt.extend_from_slice(&0u16.to_be_bytes());
+        }
+        pkt
+    }
+
+    #[test]
+    fn edns0_arcount_is_zeroed_in_local_and_sinkhole_responses() {
+        let query = build_query(0xABCD, &["ads", "example", "com"], 1, true);
+        let (_, qtype, q_end) = parse_dns_question(&query).expect("valid EDNS0 query");
+        let a_resp = build_a_response(&query, q_end, Ipv4Addr::new(192, 168, 1, 10));
+        assert_eq!(u16::from_be_bytes([a_resp[4], a_resp[5]]), 1);
+        assert_eq!(u16::from_be_bytes([a_resp[6], a_resp[7]]), 1);
+        assert_eq!(&a_resp[8..12], &[0, 0, 0, 0]);
+
+        let sink_resp = build_sinkhole_response(&query, qtype, q_end);
+        assert_eq!(&sink_resp[8..12], &[0, 0, 0, 0]);
+
+        let nx_resp = build_sinkhole_response(&query, 16, q_end);
+        assert_eq!(nx_resp[3] & 0x0F, 3); // NXDOMAIN
+        assert_eq!(&nx_resp[6..12], &[0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn parse_dns_question_enforces_rfc1035_limits() {
+        let mut pkt = build_query(0x1122, &["ok"], 1, false);
+        // Set QR=1 (response packet) -> rejected
+        pkt[2] |= 0x80;
+        assert!(parse_dns_question(&pkt).is_none());
+
+        // Label with compression pointer (0xC0) in QNAME -> rejected
+        let mut ptr_pkt = build_query(0x1122, &["ok"], 1, false);
+        ptr_pkt[12] = 0xC0;
+        assert!(parse_dns_question(&ptr_pkt).is_none());
+    }
+
+    #[test]
+    fn resolve_local_returns_nodata_for_aaaa_and_matches_case_insensitively() {
+        let leases = LeaseTable::new();
+        leases.upsert(
+            "aa:bb:cc:dd:ee:ff".to_string(),
+            Ipv4Addr::new(192, 168, 10, 50),
+            Some("nas".to_string()),
+            Duration::from_secs(3600),
+        );
+
+        let q_a = build_query(0x2233, &["nas", "HOME", "ARPA"], 1, true);
+        let resp_a = resolve_local(&q_a, Some("home.arpa"), &leases).expect("A match");
+        assert_eq!(u16::from_be_bytes([resp_a[6], resp_a[7]]), 1);
+        assert_eq!(&resp_a[8..12], &[0, 0, 0, 0]);
+
+        let q_aaaa = build_query(0x2234, &["nas", "home", "arpa"], 28, true);
+        let resp_aaaa = resolve_local(&q_aaaa, Some("home.arpa"), &leases).expect("NODATA for AAAA");
+        assert_eq!(resp_aaaa[3] & 0x0F, 0); // NOERROR
+        assert_eq!(&resp_aaaa[6..12], &[0, 0, 0, 0, 0, 0]); // ANCOUNT=0, NSCOUNT=0, ARCOUNT=0
+    }
+
+    #[test]
+    fn error_response_sets_rcode_and_clears_counts() {
+        let q = build_query(0x4455, &["bad"], 1, true);
+        let formerr = build_error_response(&q, 1);
+        assert_eq!(formerr.len(), 12);
+        assert_eq!(formerr[0..2], q[0..2]);
+        assert_ne!(formerr[2] & 0x80, 0);
+        assert_eq!(formerr[3] & 0x0F, 1);
+        assert_eq!(&formerr[4..12], &[0; 8]);
+    }
 }
