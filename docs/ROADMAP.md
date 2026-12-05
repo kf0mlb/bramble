@@ -139,6 +139,7 @@ Every protocol and service implemented in Bramble must conform to its governing 
 - [x] **DNS (RFC 1035 / RFC 5625 / RFC 6891 / RFC 7766):** `QR=0`/opcode/QCLASS/label (`<=63`)/QNAME (`<=255`) validation with `FORMERR`/`NOTIMP` responses, `ARCOUNT`/`NSCOUNT` header sanitization on EDNS0 queries, local-lease `NODATA` (RFC 4074) & case-insensitive suffix matching, 4096-byte EDNS0 UDP buffers, and TCP/53 listener + `TC=1` TCP failover
 - [x] **SNTPv4 / NTP (RFC 4330 / RFC 5905):** 64-bit Transmit/Originate Timestamp matching, `LI=3` alarm & Stratum 0 Kiss-o'-Death (`RATE`/`DENY`/`RSTR`) rejection, symmetric offset/RTT calculation, and IPv4/IPv6 server resolution
 - [x] **mDNS / SSDP Reflector (RFC 6762 / UPnP DA):** `SO_REUSEPORT` binding, RFC 6762 §18 header validation (`OPCODE=0`, `RCODE=0`, non-zero counts) with `TTL=255` for mDNS, and `M-SEARCH`/`NOTIFY` validation with `TTL=4` for SSDP
+- [x] **PPPoE (RFC 2516 / RFC 1661 / RFC 5072):** PADI/PADO/PADR/PADS/PADT, LCP/PAP/CHAP-MD5/IPCP (with `Configure-Reject` DNS fallback), and IPv6CP (`0x8057`) Modified EUI-64 link-local negotiation over `AF_PPPOX`
 
 ### Known hazard: a failed config load still confirms an A/B upgrade
 

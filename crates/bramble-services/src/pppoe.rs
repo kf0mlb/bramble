@@ -16,6 +16,7 @@ pub const PPP_LCP: u16 = 0xC021;
 pub const PPP_PAP: u16 = 0xC023;
 pub const PPP_CHAP: u16 = 0xC223;
 pub const PPP_IPCP: u16 = 0x8021;
+pub const PPP_IPV6CP: u16 = 0x8057;
 
 pub const PPPOE_PADI: u8 = 0x09;
 pub const PPPOE_PADO: u8 = 0x07;
@@ -261,6 +262,65 @@ pub fn chap_md5_response(id: u8, secret: &str, challenge: &[u8]) -> [u8; 16] {
     buf.extend_from_slice(secret.as_bytes());
     buf.extend_from_slice(challenge);
     md5_digest(&buf)
+}
+
+/// Derive an RFC 5072 Modified EUI-64 8-byte Interface-Identifier from a 6-byte MAC address.
+pub fn eui64_iface_id_from_mac(mac: [u8; 6]) -> [u8; 8] {
+    [
+        mac[0] ^ 0x02,
+        mac[1],
+        mac[2],
+        0xFF,
+        0xFE,
+        mac[3],
+        mac[4],
+        mac[5],
+    ]
+}
+
+/// Build an RFC 5072 IPv6CP `Configure-Request` (`code=1`) with Option 1 (`Interface-Identifier`).
+pub fn encode_ipv6cp_iface_id(code: u8, id: u8, iface_id: [u8; 8]) -> PppControlPacket {
+    let mut data = Vec::with_capacity(10);
+    data.push(1); // Option 1: Interface-Identifier
+    data.push(10); // Length = 10
+    data.extend_from_slice(&iface_id);
+    PppControlPacket {
+        proto: PPP_IPV6CP,
+        code,
+        id,
+        data,
+    }
+}
+
+/// Extract Option 1 (`Interface-Identifier`, 8 bytes) from an IPv6CP packet (RFC 5072 §4.1).
+pub fn decode_ipv6cp_iface_id(pkt: &PppControlPacket) -> Option<[u8; 8]> {
+    if pkt.proto != PPP_IPV6CP {
+        return None;
+    }
+    let mut pos = 0;
+    while pos + 2 <= pkt.data.len() {
+        let opt = pkt.data[pos];
+        let olen = usize::from(pkt.data[pos + 1]);
+        if olen < 2 || pos + olen > pkt.data.len() {
+            return None;
+        }
+        if opt == 1 && olen == 10 {
+            let mut iid = [0u8; 8];
+            iid.copy_from_slice(&pkt.data[pos + 2..pos + 10]);
+            return Some(iid);
+        }
+        pos += olen;
+    }
+    None
+}
+
+/// Construct `fe80::<iface_id>` link-local IPv6 address from an 8-byte IPv6CP Interface-Identifier.
+pub fn link_local_from_iface_id(iface_id: [u8; 8]) -> std::net::Ipv6Addr {
+    let mut octets = [0u8; 16];
+    octets[0] = 0xFE;
+    octets[1] = 0x80;
+    octets[8..16].copy_from_slice(&iface_id);
+    std::net::Ipv6Addr::from(octets)
 }
 
 /// Run a pure-Rust PPPoE client session over kernel `AF_PPPOX` + `/dev/ppp`.
@@ -579,6 +639,8 @@ async fn run_pppoe_once_linux(
     let mut local_ip = Ipv4Addr::UNSPECIFIED;
     let mut dns_servers: Vec<Ipv4Addr> = Vec::new();
     let mut ipcp_id = 1u8;
+    let mut ipv6cp_id = 1u8;
+    let mut local_iid = eui64_iface_id_from_mac(mac);
     let mut echo_id = 1u8;
     let mut echo_missed = 0u32;
     let mut last_echo = std::time::Instant::now();
@@ -721,6 +783,18 @@ async fn run_pppoe_once_linux(
                             data: req,
                         });
                     }
+                    4 => {
+                        // Configure-Reject (RFC 1661 §5.4): strip rejected DNS options and retry IP-Address only.
+                        ipcp_id = ipcp_id.wrapping_add(1);
+                        let mut req = vec![3, 6];
+                        req.extend_from_slice(&local_ip.octets());
+                        write_ppp(&PppControlPacket {
+                            proto: PPP_IPCP,
+                            code: 1,
+                            id: ipcp_id,
+                            data: req,
+                        });
+                    }
                     2 => {
                         // IPCP Configure-Ack -> bring interface up & apply IP/route
                         let gw = (session.config.default_route == PppoeAuto::Auto).then_some(local_ip);
@@ -733,6 +807,48 @@ async fn run_pppoe_once_linux(
                                 "pppoe",
                                 format!("pppoe{} ({ppp_ifname}) UP ip={local_ip}/32 sid={session_id}", session.unit),
                             );
+                        }
+                    }
+                    _ => {}
+                },
+                PPP_IPV6CP => match pkt.code {
+                    1 => {
+                        if let Some(peer_iid) = decode_ipv6cp_iface_id(&pkt) {
+                            if peer_iid == local_iid {
+                                let mut suggested = peer_iid;
+                                suggested[7] ^= 0x01;
+                                write_ppp(&encode_ipv6cp_iface_id(3, pkt.id, suggested));
+                            } else {
+                                write_ppp(&PppControlPacket {
+                                    proto: PPP_IPV6CP,
+                                    code: 2,
+                                    id: pkt.id,
+                                    data: pkt.data.clone(),
+                                });
+                            }
+                        }
+                    }
+                    3 => {
+                        if let Some(suggested) = decode_ipv6cp_iface_id(&pkt) {
+                            local_iid = suggested;
+                            ipv6cp_id = ipv6cp_id.wrapping_add(1);
+                            write_ppp(&encode_ipv6cp_iface_id(1, ipv6cp_id, local_iid));
+                        }
+                    }
+                    2 => {
+                        let ll = link_local_from_iface_id(local_iid);
+                        if let Ok((conn, handle, _)) = rtnetlink::new_connection() {
+                            tokio::spawn(conn);
+                            let c_ppp = std::ffi::CString::new(ppp_ifname.as_str()).unwrap_or_default();
+                            let idx = unsafe { libc::if_nametoindex(c_ppp.as_ptr()) };
+                            if idx > 0 {
+                                let _ = handle
+                                    .address()
+                                    .add(idx, std::net::IpAddr::V6(ll), 64)
+                                    .replace()
+                                    .execute()
+                                    .await;
+                            }
                         }
                     }
                     _ => {}
@@ -766,6 +882,7 @@ async fn run_pppoe_once_linux(
                 id: ipcp_id,
                 data: req,
             });
+            write_ppp(&encode_ipv6cp_iface_id(1, ipv6cp_id, local_iid));
         }
 
         if last_echo.elapsed() >= Duration::from_secs(20) {
@@ -857,6 +974,17 @@ mod tests {
                 0xd4, 0x1d, 0x8c, 0xd9, 0x8f, 0x00, 0xb2, 0x04, 0xe9, 0x80, 0x09, 0x98, 0xec, 0xf8,
                 0x42, 0x7e
             ]
+        );
+
+        // RFC 5072 IPv6CP EUI-64 + Configure-Request roundtrip
+        let iid = eui64_iface_id_from_mac([0x02, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        assert_eq!(iid, [0x00, 0x11, 0x22, 0xFF, 0xFE, 0x33, 0x44, 0x55]);
+        let ipv6cp = encode_ipv6cp_iface_id(1, 9, iid);
+        let decoded = PppControlPacket::decode(&ipv6cp.encode()).unwrap();
+        assert_eq!(decode_ipv6cp_iface_id(&decoded), Some(iid));
+        assert_eq!(
+            link_local_from_iface_id(iid),
+            "fe80::11:22ff:fe33:4455".parse::<std::net::Ipv6Addr>().unwrap()
         );
     }
 }
