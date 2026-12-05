@@ -117,7 +117,7 @@ One part of that gap bites earlier than the rest. RFC 2328 §10.5 requires a rec
 
 ### BGP-4 / MP-BGP
 
-Sessions, OPEN/UPDATE/KEEPALIVE/NOTIFICATION, 4-byte ASNs, Route Refresh, prefix-lists, route-maps (local-pref, MED, AS-path prepend, communities), BFD peer integration, and IPv4 route installation (tagged `RTPROT_BGP`, 186) with withdrawal on teardown work. MP-BGP IPv6 unicast (`AFI=2, SAFI=1`, `MP_REACH_NLRI` / `MP_UNREACH_NLRI`) codecs and capability negotiation are implemented; end-to-end IPv6 NLRI session installation is tracked for runtime completion.
+Sessions, OPEN/UPDATE/KEEPALIVE/NOTIFICATION, 4-byte ASNs, Route Refresh, prefix-lists, route-maps (local-pref, MED, AS-path prepend, communities), BFD peer integration, IPv4 route installation (`RTPROT_BGP`, 186), and MP-BGP IPv6 unicast (`AFI=2, SAFI=1`, `[::]:179`, `MP_REACH_NLRI` / `MP_UNREACH_NLRI`) with IPv6 route installation/withdrawal work.
 
 ### RIPv2
 

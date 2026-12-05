@@ -17,10 +17,6 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [ ] Forced password change on first login for the seeded `admin` account
 - [ ] Authentication rate limiting and lockout on SSH, console, and the API
 - [ ] Configuration audit log recording account, source, and timestamp per commit
-- [ ] Milestone 11 runtime/kernel wiring follow-ups:
-  - [ ] OSPFv3 (`RFC 5340`) full DD/LSR/LSU/LSAck adjacency FSM & `rtnetlink` IPv6 route installation
-  - [ ] MP-BGP (`RFC 4760`) `[::]:179` session, `MP_REACH_NLRI` origination & `rtnetlink` IPv6 route installation
-  - [ ] Multicast kernel forwarding (`MRT_INIT` / `MRT_ADD_VIF` / `MRT_ADD_MFC` `setsockopt`) for IGMP proxy / PIM-SM
 
 ### Milestone 13 — New Hardware Platforms
 - [x] Add `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` cross-compilation CI/checks
@@ -40,6 +36,7 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [x] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
 - [x] CI check (`scripts/check_schema_readers.py`) that every schema leaf has a reader outside `bramble-config`
 - [x] **`boot-ok` gated on usability:** `confirm_boot_ok` runs only after config load + dataplane + service reconcile, and `update system image` pre-validates running & saved config before flashing
+- [x] **Milestone 11 runtime/kernel wiring:** OSPFv3 DD/LSR/LSU/LSAck FSM + `rtnetlink` IPv6 routes, MP-BGP `[::]:179` + `MP_REACH_NLRI` IPv6 routes, and Linux `MRT_INIT`/`MRT_ADD_VIF`/`MRT_ADD_MFC` kernel multicast forwarding
 
 ### Milestone 11 (0.11.0) — Enterprise Routing, HA & Observability
 - [x] Stateful Conntrack Sync (`ctnetlink` session replication across VRRP HA pairs)
@@ -108,10 +105,10 @@ Every protocol and service implemented in Bramble must conform to its governing 
 - [x] **OSPFv2 (RFC 2328):** Header/Hello validation (§10.5), DR/BDR election (§9.4), full neighbor FSM, DD/LSR/LSU/LSAck exchange, Type 1/2/5 LSAs with Fletcher-16 checksums, LSDB flooding, Dijkstra SPF (§16.1)
 - [x] **BGP-4 / MP-BGP (RFC 4271, RFC 5492, RFC 6793, RFC 2918, RFC 4760):** TCP reassembly, `OPEN` Capabilities (Route Refresh, 4-byte ASN, MP-BGP IPv4/IPv6 unicast), Hold Timer, collision detection (§6.8), `AS_PATH` loop prevention/prepending, best-path selection (§9.1.2), prefix-lists, route-maps, communities
 - [x] **BFD (RFC 5880):** Control packet codec, Async/Demand timers, multiplier detection, BGP peer integration
-- [x] **OSPFv3 (RFC 5340):** Header, IPv6 pseudo-header checksum, Hello codec, Fletcher-16 LSA checksum, IPv6 prefix codec, LSDB/SPF, raw `IPPROTO_OSPF` daemon *(full DD/LSU FSM & `rtnetlink` tracked in Milestone 12)*
+- [x] **OSPFv3 (RFC 5340):** Header, IPv6 pseudo-header checksum, Hello/DD/LSR/LSU/LSAck codecs, Fletcher-16 LSA checksum, IPv6 prefix codec, LSDB/SPF, full adjacency FSM & `rtnetlink` IPv6 route installation
 - [x] **RIPv2 (RFC 2453):** Split Horizon with Poison Reverse (§3.4.3), triggered updates, 120s hold-down, 25-RTE chunking, `passive-interface`
 - [x] **IPv6 RA & DHCPv6-PD (RFC 4861, RFC 8106, RFC 8415):** RA (`ff02::1`, Hop Limit 255, RS response, SLL, PIO, RDNSS) & DHCPv6-PD client with `/64` SLA-ID subnetting via `rtnetlink`
-- [x] **Multicast (RFC 2236, RFC 3376, RFC 7761):** IGMPv2/v3 & PIM-SM wire codecs, RFC 1071 checksums, membership/RP tracking *(kernel `MRT_ADD_MFC` forwarding tracked in Milestone 12)*
+- [x] **Multicast (RFC 2236, RFC 3376, RFC 7761):** IGMPv2/v3 & PIM-SM wire codecs, RFC 1071 checksums, membership/RP tracking, and Linux `MRT_INIT`/`MRT_ADD_VIF`/`MRT_ADD_MFC` kernel forwarding
 
 ### Other Protocols & Services
 - [x] **IKEv2 / IPsec (RFC 7296):** `CREATE_CHILD_SA` rekeying, PFS (DH groups 19/20/31), multi-proposal negotiation (IKEv1 omitted per RFC 9395; DH14 omitted in favor of `ring` ECC/X25519)

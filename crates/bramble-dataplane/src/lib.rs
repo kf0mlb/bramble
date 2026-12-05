@@ -210,6 +210,27 @@ pub async fn install_dynamic_route_async(
     }
 }
 
+/// Install (or replace) a dynamic route with an explicit egress `ifindex` (required for IPv6 link-local gateways).
+pub async fn install_dynamic_route_on_iface_async(
+    prefix: &str,
+    gateway: std::net::IpAddr,
+    rt_proto: u8,
+    oif_index: Option<u32>,
+) -> Result<(), DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::interfaces::install_dynamic_route_on_iface_async(
+            prefix, gateway, rt_proto, oif_index,
+        )
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (prefix, gateway, rt_proto, oif_index);
+        Err(DataplaneError::UnsupportedPlatform)
+    }
+}
+
 /// Withdraw a previously installed dynamic route (async).
 pub async fn withdraw_dynamic_route_async(
     prefix: &str,

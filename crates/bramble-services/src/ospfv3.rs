@@ -266,6 +266,275 @@ pub fn decode_prefix_v6(buf: &[u8]) -> Option<(Ospfv3Prefix, usize)> {
     ))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ospfv3Dd {
+    pub options: [u8; 3],
+    pub iface_mtu: u16,
+    pub flags: u8, // I=0x04, M=0x02, MS=0x01
+    pub dd_seq: u32,
+    pub headers: Vec<Ospfv3LsaHeader>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ospfv3LsrReq {
+    pub ls_type: u16,
+    pub link_state_id: u32,
+    pub adv_router: Ipv4Addr,
+}
+
+pub fn encode_lsa_header(h: &Ospfv3LsaHeader) -> [u8; 20] {
+    let mut b = [0u8; 20];
+    b[0..2].copy_from_slice(&h.ls_age.to_be_bytes());
+    b[2..4].copy_from_slice(&h.ls_type.to_be_bytes());
+    b[4..8].copy_from_slice(&h.link_state_id.to_be_bytes());
+    b[8..12].copy_from_slice(&h.adv_router.octets());
+    b[12..16].copy_from_slice(&h.ls_seq.to_be_bytes());
+    b[16..18].copy_from_slice(&h.checksum.to_be_bytes());
+    b[18..20].copy_from_slice(&h.length.to_be_bytes());
+    b
+}
+
+pub fn decode_lsa_header(b: &[u8]) -> Option<Ospfv3LsaHeader> {
+    if b.len() < 20 {
+        return None;
+    }
+    Some(Ospfv3LsaHeader {
+        ls_age: u16::from_be_bytes([b[0], b[1]]),
+        ls_type: u16::from_be_bytes([b[2], b[3]]),
+        link_state_id: u32::from_be_bytes([b[4], b[5], b[6], b[7]]),
+        adv_router: Ipv4Addr::new(b[8], b[9], b[10], b[11]),
+        ls_seq: u32::from_be_bytes([b[12], b[13], b[14], b[15]]),
+        checksum: u16::from_be_bytes([b[16], b[17]]),
+        length: u16::from_be_bytes([b[18], b[19]]),
+    })
+}
+
+fn stamp_lsa_len_and_checksum(lsa: &mut [u8]) {
+    let len = (lsa.len() as u16).to_be_bytes();
+    lsa[18..20].copy_from_slice(&len);
+    let csum = fletcher16_ospf(lsa).to_be_bytes();
+    lsa[16..18].copy_from_slice(&csum);
+}
+
+pub fn encode_router_lsa(lsa: &Ospfv3RouterLsa) -> Vec<u8> {
+    let mut out = Vec::with_capacity(24 + lsa.links.len() * 16);
+    out.extend_from_slice(&encode_lsa_header(&lsa.header));
+    out.push(lsa.flags);
+    out.extend_from_slice(&lsa.options);
+    for l in &lsa.links {
+        out.push(l.link_type);
+        out.push(0);
+        out.extend_from_slice(&l.metric.to_be_bytes());
+        out.extend_from_slice(&l.interface_id.to_be_bytes());
+        out.extend_from_slice(&l.neighbor_interface_id.to_be_bytes());
+        out.extend_from_slice(&l.neighbor_router_id.octets());
+    }
+    stamp_lsa_len_and_checksum(&mut out);
+    out
+}
+
+pub fn decode_router_lsa(raw: &[u8]) -> Option<Ospfv3RouterLsa> {
+    let header = decode_lsa_header(raw)?;
+    if raw.len() < 24 || header.ls_type != LSA_ROUTER {
+        return None;
+    }
+    let flags = raw[20];
+    let options = [raw[21], raw[22], raw[23]];
+    let mut links = Vec::new();
+    for c in raw[24..].chunks_exact(16) {
+        links.push(Ospfv3RouterLink {
+            link_type: c[0],
+            metric: u16::from_be_bytes([c[2], c[3]]),
+            interface_id: u32::from_be_bytes([c[4], c[5], c[6], c[7]]),
+            neighbor_interface_id: u32::from_be_bytes([c[8], c[9], c[10], c[11]]),
+            neighbor_router_id: Ipv4Addr::new(c[12], c[13], c[14], c[15]),
+        });
+    }
+    Some(Ospfv3RouterLsa {
+        header,
+        flags,
+        options,
+        links,
+    })
+}
+
+pub fn encode_link_lsa(lsa: &Ospfv3LinkLsa) -> Vec<u8> {
+    let mut out = Vec::with_capacity(44 + lsa.prefixes.len() * 20);
+    out.extend_from_slice(&encode_lsa_header(&lsa.header));
+    out.push(lsa.rtr_priority);
+    out.extend_from_slice(&lsa.options);
+    out.extend_from_slice(&lsa.link_local.octets());
+    out.extend_from_slice(&(lsa.prefixes.len() as u32).to_be_bytes());
+    for p in &lsa.prefixes {
+        out.extend_from_slice(&encode_prefix_v6(p));
+    }
+    stamp_lsa_len_and_checksum(&mut out);
+    out
+}
+
+pub fn decode_link_lsa(raw: &[u8]) -> Option<Ospfv3LinkLsa> {
+    let header = decode_lsa_header(raw)?;
+    if raw.len() < 44 || header.ls_type != LSA_LINK {
+        return None;
+    }
+    let rtr_priority = raw[20];
+    let options = [raw[21], raw[22], raw[23]];
+    let mut ll = [0u8; 16];
+    ll.copy_from_slice(&raw[24..40]);
+    let count = u32::from_be_bytes([raw[40], raw[41], raw[42], raw[43]]) as usize;
+    let mut off = 44;
+    let mut prefixes = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        let (p, used) = decode_prefix_v6(&raw[off..])?;
+        prefixes.push(p);
+        off += used;
+    }
+    Some(Ospfv3LinkLsa {
+        header,
+        rtr_priority,
+        options,
+        link_local: Ipv6Addr::from(ll),
+        prefixes,
+    })
+}
+
+pub fn encode_intra_prefix_lsa(lsa: &Ospfv3IntraPrefixLsa) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32 + lsa.prefixes.len() * 20);
+    out.extend_from_slice(&encode_lsa_header(&lsa.header));
+    out.extend_from_slice(&(lsa.prefixes.len() as u16).to_be_bytes());
+    out.extend_from_slice(&lsa.ref_ls_type.to_be_bytes());
+    out.extend_from_slice(&lsa.ref_ls_id.to_be_bytes());
+    out.extend_from_slice(&lsa.ref_adv_router.octets());
+    for p in &lsa.prefixes {
+        out.extend_from_slice(&encode_prefix_v6(p));
+    }
+    stamp_lsa_len_and_checksum(&mut out);
+    out
+}
+
+pub fn decode_intra_prefix_lsa(raw: &[u8]) -> Option<Ospfv3IntraPrefixLsa> {
+    let header = decode_lsa_header(raw)?;
+    if raw.len() < 32 || header.ls_type != LSA_INTRA_AREA_PREFIX {
+        return None;
+    }
+    let count = usize::from(u16::from_be_bytes([raw[20], raw[21]]));
+    let ref_ls_type = u16::from_be_bytes([raw[22], raw[23]]);
+    let ref_ls_id = u32::from_be_bytes([raw[24], raw[25], raw[26], raw[27]]);
+    let ref_adv_router = Ipv4Addr::new(raw[28], raw[29], raw[30], raw[31]);
+    let mut off = 32;
+    let mut prefixes = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        let (p, used) = decode_prefix_v6(&raw[off..])?;
+        prefixes.push(p);
+        off += used;
+    }
+    Some(Ospfv3IntraPrefixLsa {
+        header,
+        ref_ls_type,
+        ref_ls_id,
+        ref_adv_router,
+        prefixes,
+    })
+}
+
+pub fn encode_ospfv3_dd(dd: &Ospfv3Dd) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + dd.headers.len() * 20);
+    out.push(0);
+    out.extend_from_slice(&dd.options);
+    out.extend_from_slice(&dd.iface_mtu.to_be_bytes());
+    out.push(0);
+    out.push(dd.flags);
+    out.extend_from_slice(&dd.dd_seq.to_be_bytes());
+    for h in &dd.headers {
+        out.extend_from_slice(&encode_lsa_header(h));
+    }
+    out
+}
+
+pub fn decode_ospfv3_dd(body: &[u8]) -> Option<Ospfv3Dd> {
+    if body.len() < 12 {
+        return None;
+    }
+    let mut headers = Vec::new();
+    for c in body[12..].chunks_exact(20) {
+        if let Some(h) = decode_lsa_header(c) {
+            headers.push(h);
+        }
+    }
+    Some(Ospfv3Dd {
+        options: [body[1], body[2], body[3]],
+        iface_mtu: u16::from_be_bytes([body[4], body[5]]),
+        flags: body[7],
+        dd_seq: u32::from_be_bytes([body[8], body[9], body[10], body[11]]),
+        headers,
+    })
+}
+
+pub fn encode_ospfv3_lsr(reqs: &[Ospfv3LsrReq]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(reqs.len() * 12);
+    for r in reqs {
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&r.ls_type.to_be_bytes());
+        out.extend_from_slice(&r.link_state_id.to_be_bytes());
+        out.extend_from_slice(&r.adv_router.octets());
+    }
+    out
+}
+
+pub fn decode_ospfv3_lsr(body: &[u8]) -> Vec<Ospfv3LsrReq> {
+    body.chunks_exact(12)
+        .map(|c| Ospfv3LsrReq {
+            ls_type: u16::from_be_bytes([c[2], c[3]]),
+            link_state_id: u32::from_be_bytes([c[4], c[5], c[6], c[7]]),
+            adv_router: Ipv4Addr::new(c[8], c[9], c[10], c[11]),
+        })
+        .collect()
+}
+
+pub fn encode_ospfv3_lsu(lsas: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(lsas.len() as u32).to_be_bytes());
+    for lsa in lsas {
+        out.extend_from_slice(lsa);
+    }
+    out
+}
+
+pub fn decode_ospfv3_lsu(body: &[u8]) -> Vec<Vec<u8>> {
+    if body.len() < 4 {
+        return Vec::new();
+    }
+    let count = u32::from_be_bytes([body[0], body[1], body[2], body[3]]) as usize;
+    let mut out = Vec::with_capacity(count.min(256));
+    let mut off = 4;
+    for _ in 0..count {
+        let Some(hdr) = decode_lsa_header(&body[off..]) else {
+            break;
+        };
+        let len = usize::from(hdr.length);
+        if len < 20 || off + len > body.len() {
+            break;
+        }
+        out.push(body[off..off + len].to_vec());
+        off += len;
+    }
+    out
+}
+
+pub fn encode_ospfv3_lsack(headers: &[Ospfv3LsaHeader]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(headers.len() * 20);
+    for h in headers {
+        out.extend_from_slice(&encode_lsa_header(h));
+    }
+    out
+}
+
+pub fn decode_ospfv3_lsack(body: &[u8]) -> Vec<Ospfv3LsaHeader> {
+    body.chunks_exact(20)
+        .filter_map(decode_lsa_header)
+        .collect()
+}
+
 /// Pure-Rust OSPFv3 LSDB & Dijkstra SPF calculator for IPv6 unicast routes.
 #[derive(Debug, Default)]
 pub struct Ospfv3Lsdb {
@@ -476,8 +745,31 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
 
         let mut last_hello = Instant::now() - Duration::from_secs(15);
         let mut buf = [0u8; 4096];
+        let mut lsdb = Ospfv3Lsdb::default();
+        let mut installed_v6: BTreeMap<(Ipv6Addr, u8), Ipv6Addr> = BTreeMap::new();
+        let mut nbr_ifaces: BTreeMap<Ipv4Addr, u32> = BTreeMap::new();
+        let mut dd_seq_counter = 100u32;
+
+        let send_v6 = |pkt: &[u8], dst_v6: Ipv6Addr, scope_id: u32| {
+            let mut addr: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+            addr.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            addr.sin6_addr.s6_addr = dst_v6.octets();
+            addr.sin6_scope_id = scope_id;
+            unsafe {
+                libc::sendto(
+                    sock.as_raw_fd(),
+                    pkt.as_ptr() as *const libc::c_void,
+                    pkt.len(),
+                    0,
+                    &addr as *const libc::sockaddr_in6 as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                );
+            }
+        };
+
         loop {
             if last_hello.elapsed() >= Duration::from_secs(10) {
+                let nbr_ids: Vec<Ipv4Addr> = nbr_ifaces.keys().copied().collect();
                 for (aid_str, area_cfg) in &o3.area {
                     let aid = parse_area_id(aid_str);
                     for ifname in &area_cfg.interface {
@@ -492,7 +784,7 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                             dead_interval: 40,
                             dr: Ipv4Addr::UNSPECIFIED,
                             bdr: Ipv4Addr::UNSPECIFIED,
-                            neighbors: Vec::new(),
+                            neighbors: nbr_ids.clone(),
                         };
                         let hdr = Ospfv3Header {
                             pkt_type: Ospfv3PktType::Hello as u8,
@@ -506,22 +798,10 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                             Ipv6Addr::UNSPECIFIED,
                             ALL_SPF_ROUTERS_V6,
                         );
-                        let mut addr: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
-                        addr.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-                        addr.sin6_addr.s6_addr = ALL_SPF_ROUTERS_V6.octets();
-                        if let Ok(c_if) = std::ffi::CString::new(ifname.as_str()) {
-                            addr.sin6_scope_id = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
-                        }
-                        unsafe {
-                            libc::sendto(
-                                sock.as_raw_fd(),
-                                pkt.as_ptr() as *const libc::c_void,
-                                pkt.len(),
-                                0,
-                                &addr as *const libc::sockaddr_in6 as *const libc::sockaddr,
-                                std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                            );
-                        }
+                        let scope_id = std::ffi::CString::new(ifname.as_str())
+                            .map(|c| unsafe { libc::if_nametoindex(c.as_ptr()) })
+                            .unwrap_or(0);
+                        send_v6(&pkt, ALL_SPF_ROUTERS_V6, scope_id);
                     }
                 }
                 last_hello = Instant::now();
@@ -542,19 +822,228 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
             if n > 0
                 && let Some((hdr, body)) = decode_ospfv3_header(&buf[..n as usize])
                 && hdr.router_id != rid
-                && hdr.pkt_type == Ospfv3PktType::Hello as u8
-                && let Some(_hello) = decode_ospfv3_hello(body)
             {
                 let src_v6 = Ipv6Addr::from(src_addr.sin6_addr.s6_addr);
-                let mut g = status.inner.write().expect("ospfv3 status lock");
-                if !g.neighbors.iter().any(|x| x.router_id == hdr.router_id.to_string()) {
-                    g.neighbors.push(Ospfv3NeighborSummary {
-                        router_id: hdr.router_id.to_string(),
-                        area: Ipv4Addr::from(hdr.area_id).to_string(),
-                        iface: src_addr.sin6_scope_id.to_string(),
-                        link_local: src_v6.to_string(),
-                        state: "2-Way".into(),
-                    });
+                let scope_id = src_addr.sin6_scope_id;
+                nbr_ifaces.insert(hdr.router_id, scope_id);
+                lsdb.link_locals.insert((hdr.area_id, hdr.router_id), src_v6);
+
+                match hdr.pkt_type {
+                    1 => {
+                        if let Some(hello) = decode_ospfv3_hello(body) {
+                            let seen_us = hello.neighbors.contains(&rid);
+                            let new_state = if seen_us { "ExStart" } else { "Init" };
+                            {
+                                let mut g = status.inner.write().expect("ospfv3 status lock");
+                                if let Some(existing) = g.neighbors.iter_mut().find(|x| x.router_id == hdr.router_id.to_string()) {
+                                    if existing.state != "Full" {
+                                        existing.state = new_state.into();
+                                    }
+                                    existing.link_local = src_v6.to_string();
+                                } else {
+                                    g.neighbors.push(Ospfv3NeighborSummary {
+                                        router_id: hdr.router_id.to_string(),
+                                        area: Ipv4Addr::from(hdr.area_id).to_string(),
+                                        iface: scope_id.to_string(),
+                                        link_local: src_v6.to_string(),
+                                        state: new_state.into(),
+                                    });
+                                }
+                            }
+                            if seen_us {
+                                dd_seq_counter = dd_seq_counter.wrapping_add(1);
+                                let dd = Ospfv3Dd {
+                                    options: [0x00, 0x00, 0x13],
+                                    iface_mtu: 1500,
+                                    flags: 0x07, // I | M | MS
+                                    dd_seq: dd_seq_counter,
+                                    headers: Vec::new(),
+                                };
+                                let dd_hdr = Ospfv3Header {
+                                    pkt_type: Ospfv3PktType::Dd as u8,
+                                    router_id: rid,
+                                    area_id: hdr.area_id,
+                                    instance_id: 0,
+                                };
+                                let dd_pkt = encode_ospfv3_packet(
+                                    &dd_hdr,
+                                    &encode_ospfv3_dd(&dd),
+                                    Ipv6Addr::UNSPECIFIED,
+                                    src_v6,
+                                );
+                                send_v6(&dd_pkt, src_v6, scope_id);
+                            }
+                        }
+                    }
+                    2 => {
+                        if let Some(dd) = decode_ospfv3_dd(body) {
+                            let reqs: Vec<Ospfv3LsrReq> = dd
+                                .headers
+                                .iter()
+                                .map(|h| Ospfv3LsrReq {
+                                    ls_type: h.ls_type,
+                                    link_state_id: h.link_state_id,
+                                    adv_router: h.adv_router,
+                                })
+                                .collect();
+                            if !reqs.is_empty() {
+                                let lsr_hdr = Ospfv3Header {
+                                    pkt_type: Ospfv3PktType::Lsr as u8,
+                                    router_id: rid,
+                                    area_id: hdr.area_id,
+                                    instance_id: 0,
+                                };
+                                let lsr_pkt = encode_ospfv3_packet(
+                                    &lsr_hdr,
+                                    &encode_ospfv3_lsr(&reqs),
+                                    Ipv6Addr::UNSPECIFIED,
+                                    src_v6,
+                                );
+                                send_v6(&lsr_pkt, src_v6, scope_id);
+                            }
+                            if (dd.flags & 0x02) == 0 {
+                                let mut g = status.inner.write().expect("ospfv3 status lock");
+                                if let Some(n) = g.neighbors.iter_mut().find(|x| x.router_id == hdr.router_id.to_string()) {
+                                    n.state = "Full".into();
+                                }
+                            } else {
+                                let reply_dd = Ospfv3Dd {
+                                    options: [0x00, 0x00, 0x13],
+                                    iface_mtu: 1500,
+                                    flags: 0x00,
+                                    dd_seq: dd.dd_seq,
+                                    headers: Vec::new(),
+                                };
+                                let dd_hdr = Ospfv3Header {
+                                    pkt_type: Ospfv3PktType::Dd as u8,
+                                    router_id: rid,
+                                    area_id: hdr.area_id,
+                                    instance_id: 0,
+                                };
+                                let dd_pkt = encode_ospfv3_packet(
+                                    &dd_hdr,
+                                    &encode_ospfv3_dd(&reply_dd),
+                                    Ipv6Addr::UNSPECIFIED,
+                                    src_v6,
+                                );
+                                send_v6(&dd_pkt, src_v6, scope_id);
+                            }
+                        }
+                    }
+                    3 => {
+                        // LSR: reply with our Router-LSA
+                        let _reqs = decode_ospfv3_lsr(body);
+                        let links: Vec<Ospfv3RouterLink> = nbr_ifaces
+                            .iter()
+                            .map(|(&n_rid, &ifidx)| Ospfv3RouterLink {
+                                link_type: 1,
+                                metric: 10,
+                                interface_id: ifidx,
+                                neighbor_interface_id: 1,
+                                neighbor_router_id: n_rid,
+                            })
+                            .collect();
+                        let rlsa = encode_router_lsa(&Ospfv3RouterLsa {
+                            header: Ospfv3LsaHeader {
+                                ls_age: 1,
+                                ls_type: LSA_ROUTER,
+                                link_state_id: 0,
+                                adv_router: rid,
+                                ls_seq: 0x8000_0001,
+                                checksum: 0,
+                                length: 0,
+                            },
+                            flags: 0,
+                            options: [0x00, 0x00, 0x13],
+                            links,
+                        });
+                        let lsu_hdr = Ospfv3Header {
+                            pkt_type: Ospfv3PktType::Lsu as u8,
+                            router_id: rid,
+                            area_id: hdr.area_id,
+                            instance_id: 0,
+                        };
+                        let lsu_pkt = encode_ospfv3_packet(
+                            &lsu_hdr,
+                            &encode_ospfv3_lsu(&[rlsa]),
+                            Ipv6Addr::UNSPECIFIED,
+                            src_v6,
+                        );
+                        send_v6(&lsu_pkt, src_v6, scope_id);
+                    }
+                    4 => {
+                        let lsas = decode_ospfv3_lsu(body);
+                        let mut ack_hdrs = Vec::new();
+                        for raw in lsas {
+                            if let Some(lh) = decode_lsa_header(&raw) {
+                                ack_hdrs.push(lh.clone());
+                                match lh.ls_type {
+                                    LSA_ROUTER => {
+                                        if let Some(r) = decode_router_lsa(&raw) {
+                                            lsdb.router_lsas.insert((hdr.area_id, lh.adv_router), r);
+                                        }
+                                    }
+                                    LSA_LINK => {
+                                        if let Some(l) = decode_link_lsa(&raw) {
+                                            lsdb.link_locals.insert((hdr.area_id, lh.adv_router), l.link_local);
+                                        }
+                                    }
+                                    LSA_INTRA_AREA_PREFIX => {
+                                        if let Some(ipfx) = decode_intra_prefix_lsa(&raw) {
+                                            lsdb.intra_prefixes.insert((hdr.area_id, ipfx.ref_adv_router), ipfx.prefixes);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if !ack_hdrs.is_empty() {
+                            let ack_hdr = Ospfv3Header {
+                                pkt_type: Ospfv3PktType::LsAck as u8,
+                                router_id: rid,
+                                area_id: hdr.area_id,
+                                instance_id: 0,
+                            };
+                            let ack_pkt = encode_ospfv3_packet(
+                                &ack_hdr,
+                                &encode_ospfv3_lsack(&ack_hdrs),
+                                Ipv6Addr::UNSPECIFIED,
+                                ALL_SPF_ROUTERS_V6,
+                            );
+                            send_v6(&ack_pkt, ALL_SPF_ROUTERS_V6, scope_id);
+                        }
+                        {
+                            let mut g = status.inner.write().expect("ospfv3 status lock");
+                            if let Some(n) = g.neighbors.iter_mut().find(|x| x.router_id == hdr.router_id.to_string()) {
+                                n.state = "Full".into();
+                            }
+                        }
+                        let desired = lsdb.compute_spf(hdr.area_id, rid);
+                        for (pfx, gw) in &installed_v6 {
+                            if desired.get(pfx) != Some(gw) {
+                                let _ = bramble_dataplane::withdraw_dynamic_route_async(
+                                    &format!("{}/{}", pfx.0, pfx.1),
+                                    std::net::IpAddr::V6(*gw),
+                                    188,
+                                )
+                                .await;
+                            }
+                        }
+                        for (pfx, gw) in &desired {
+                            if installed_v6.get(pfx) != Some(gw) {
+                                let _ = bramble_dataplane::install_dynamic_route_on_iface_async(
+                                    &format!("{}/{}", pfx.0, pfx.1),
+                                    std::net::IpAddr::V6(*gw),
+                                    188,
+                                    Some(scope_id),
+                                )
+                                .await;
+                            }
+                        }
+                        installed_v6 = desired;
+                        status.inner.write().expect("ospfv3 status lock").installed_routes = installed_v6.len();
+                    }
+                    _ => {}
                 }
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -655,5 +1144,82 @@ mod tests {
 
         let routes = lsdb.compute_spf(0, r1);
         assert_eq!(routes.get(&(pfx.addr, 64)), Some(&r2_ll));
+    }
+
+    #[test]
+    fn ospfv3_dd_lsr_lsu_lsack_and_lsa_codecs() {
+        let r1 = Ipv4Addr::new(1, 1, 1, 1);
+        let r2 = Ipv4Addr::new(2, 2, 2, 2);
+        let rlsa = encode_router_lsa(&Ospfv3RouterLsa {
+            header: Ospfv3LsaHeader {
+                ls_age: 1,
+                ls_type: LSA_ROUTER,
+                link_state_id: 0,
+                adv_router: r1,
+                ls_seq: 0x8000_0001,
+                checksum: 0,
+                length: 0,
+            },
+            flags: 0,
+            options: [0, 0, 0x13],
+            links: vec![Ospfv3RouterLink {
+                link_type: 1,
+                metric: 10,
+                interface_id: 2,
+                neighbor_interface_id: 3,
+                neighbor_router_id: r2,
+            }],
+        });
+        let dec_r = decode_router_lsa(&rlsa).unwrap();
+        assert_eq!(dec_r.links.len(), 1);
+        assert_eq!(dec_r.links[0].neighbor_router_id, r2);
+
+        let pfx = Ospfv3Prefix {
+            prefix_len: 64,
+            options: 0,
+            metric: 10,
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 5, 0, 0, 0, 0, 0),
+        };
+        let ipfx = encode_intra_prefix_lsa(&Ospfv3IntraPrefixLsa {
+            header: Ospfv3LsaHeader {
+                ls_age: 1,
+                ls_type: LSA_INTRA_AREA_PREFIX,
+                link_state_id: 1,
+                adv_router: r1,
+                ls_seq: 0x8000_0001,
+                checksum: 0,
+                length: 0,
+            },
+            ref_ls_type: LSA_ROUTER,
+            ref_ls_id: 0,
+            ref_adv_router: r1,
+            prefixes: vec![pfx.clone()],
+        });
+        let dec_ipfx = decode_intra_prefix_lsa(&ipfx).unwrap();
+        assert_eq!(dec_ipfx.prefixes, vec![pfx]);
+
+        let lsu = encode_ospfv3_lsu(&[rlsa.clone(), ipfx.clone()]);
+        let dec_lsas = decode_ospfv3_lsu(&lsu);
+        assert_eq!(dec_lsas.len(), 2);
+
+        let dd = Ospfv3Dd {
+            options: [0, 0, 0x13],
+            iface_mtu: 1500,
+            flags: 0x07,
+            dd_seq: 42,
+            headers: vec![dec_r.header.clone()],
+        };
+        assert_eq!(decode_ospfv3_dd(&encode_ospfv3_dd(&dd)), Some(dd));
+
+        let lsr = vec![Ospfv3LsrReq {
+            ls_type: LSA_ROUTER,
+            link_state_id: 0,
+            adv_router: r1,
+        }];
+        assert_eq!(decode_ospfv3_lsr(&encode_ospfv3_lsr(&lsr)), lsr);
+        assert_eq!(
+            decode_ospfv3_lsack(&encode_ospfv3_lsack(&[dec_r.header])),
+            vec![decode_lsa_header(&rlsa).unwrap()]
+        );
     }
 }

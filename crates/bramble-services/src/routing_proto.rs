@@ -349,6 +349,102 @@ pub fn decode_mp_unreach_ipv6(val: &[u8]) -> Option<Vec<(Ipv6Addr, u8)>> {
     Some(decode_nlri_v6(&val[3..]))
 }
 
+fn parse_v6_cidr(s: &str) -> Option<(Ipv6Addr, u8)> {
+    let (ip_s, pfx_s) = s.split_once('/')?;
+    let ip = ip_s.parse::<Ipv6Addr>().ok()?;
+    let pfx = pfx_s.parse::<u8>().ok()?;
+    if pfx <= 128 { Some((ip, pfx)) } else { None }
+}
+
+/// Extract RFC 4760 `MP_REACH_NLRI` (14) and `MP_UNREACH_NLRI` (15) IPv6 unicast prefixes from a BGP UPDATE body.
+pub fn decode_bgp_mp_v6_attrs(
+    body: &[u8],
+) -> (Option<(Ipv6Addr, Vec<(Ipv6Addr, u8)>)>, Vec<(Ipv6Addr, u8)>) {
+    let mut reach = None;
+    let mut unreach = Vec::new();
+    if body.len() < 4 {
+        return (reach, unreach);
+    }
+    let w_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+    if 2 + w_len + 2 > body.len() {
+        return (reach, unreach);
+    }
+    let pa_off = 2 + w_len;
+    let pa_len = usize::from(u16::from_be_bytes([body[pa_off], body[pa_off + 1]]));
+    let nlri_off = pa_off + 2 + pa_len;
+    if nlri_off > body.len() {
+        return (reach, unreach);
+    }
+    let mut cur = &body[pa_off + 2..nlri_off];
+    while cur.len() >= 3 {
+        let flags = cur[0];
+        let tc = cur[1];
+        let ext = (flags & 0x10) != 0;
+        let (alen, hdr) = if ext && cur.len() >= 4 {
+            (usize::from(u16::from_be_bytes([cur[2], cur[3]])), 4)
+        } else {
+            (usize::from(cur[2]), 3)
+        };
+        if hdr + alen > cur.len() {
+            break;
+        }
+        let val = &cur[hdr..hdr + alen];
+        match tc {
+            14 => {
+                if let Some(r) = decode_mp_reach_ipv6(val) {
+                    reach = Some(r);
+                }
+            }
+            15 => {
+                if let Some(u) = decode_mp_unreach_ipv6(val) {
+                    unreach.extend(u);
+                }
+            }
+            _ => {}
+        }
+        cur = &cur[hdr + alen..];
+    }
+    (reach, unreach)
+}
+
+/// Encode a complete 19-byte-header BGP UPDATE frame advertising IPv6 unicast prefixes via RFC 4760 `MP_REACH_NLRI`.
+pub fn encode_bgp_mp_ipv6_update(
+    origin: u8,
+    as_path: &[u32],
+    next_hop: Ipv6Addr,
+    prefixes: &[(Ipv6Addr, u8)],
+    four_byte_as: bool,
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&0u16.to_be_bytes()); // withdrawn len = 0
+    let mut pa = Vec::new();
+    pa.extend_from_slice(&[0x40, 1, 1, origin]);
+    let as_width = if four_byte_as { 4 } else { 2 };
+    let seg_len = if as_path.is_empty() { 0 } else { 2 + as_path.len() * as_width };
+    pa.extend_from_slice(&[0x40, 2, seg_len as u8]);
+    if !as_path.is_empty() {
+        pa.push(2); // AS_SEQUENCE
+        pa.push(as_path.len() as u8);
+        for &asn in as_path {
+            if four_byte_as {
+                pa.extend_from_slice(&asn.to_be_bytes());
+            } else {
+                pa.extend_from_slice(&(asn.min(65535) as u16).to_be_bytes());
+            }
+        }
+    }
+    pa.extend_from_slice(&encode_mp_reach_ipv6(next_hop, prefixes));
+    body.extend_from_slice(&(pa.len() as u16).to_be_bytes());
+    body.extend_from_slice(&pa);
+    let total = 19 + body.len();
+    let mut frame = Vec::with_capacity(total);
+    frame.extend_from_slice(&[0xffu8; 16]);
+    frame.extend_from_slice(&(total as u16).to_be_bytes());
+    frame.push(2); // UPDATE
+    frame.extend_from_slice(&body);
+    frame
+}
+
 impl BgpMessage {
     pub fn encode(&self) -> Vec<u8> {
         let mut body = Vec::new();
@@ -996,6 +1092,7 @@ async fn run_bgp_peer_session(
     router_id: Ipv4Addr,
     remote_as: u32,
     networks: Vec<(Ipv4Addr, u8)>,
+    networks_v6: Vec<(Ipv6Addr, u8)>,
     peer_ip: String,
     peer_addr: IpAddr,
     rib: Arc<tokio::sync::Mutex<BgpRib>>,
@@ -1011,6 +1108,11 @@ async fn run_bgp_peer_session(
         Ok(SocketAddr::V4(v4)) => *v4.ip(),
         _ => router_id,
     };
+    let local_nh_v6 = match stream.local_addr() {
+        Ok(SocketAddr::V6(v6)) => *v6.ip(),
+        _ => Ipv6Addr::UNSPECIFIED,
+    };
+    let mut installed_v6_routes: HashMap<(Ipv6Addr, u8), Ipv6Addr> = HashMap::new();
     let is_ebgp = remote_as != my_as;
     let local_caps = BgpCapabilities {
         mp_ipv4_unicast: true,
@@ -1250,9 +1352,20 @@ async fn run_bgp_peer_session(
                                     remote_as,
                                 )
                             };
-                            tx_count = (networks.len() + exported.len()) as u32;
+                            tx_count = (networks.len() + networks_v6.len() + exported.len()) as u32;
                             for frame in send_local_and_rib(four_byte_as_negotiated, exported) {
                                 let _ = stream.write_all(&frame).await;
+                            }
+                            if peer_caps.mp_ipv6_unicast && !networks_v6.is_empty() {
+                                let as_path_v6: Vec<u32> = if is_ebgp { vec![my_as] } else { Vec::new() };
+                                let v6_frame = encode_bgp_mp_ipv6_update(
+                                    0,
+                                    &as_path_v6,
+                                    local_nh_v6,
+                                    &networks_v6,
+                                    four_byte_as_negotiated,
+                                );
+                                let _ = stream.write_all(&v6_frame).await;
                             }
                             established = true;
                             logger.log(
@@ -1292,6 +1405,33 @@ async fn run_bgp_peer_session(
                                 };
                                 apply_bgp_fib_changes(to_install, to_withdraw, &logger, &peer_ip)
                                     .await;
+                            }
+                            let (mp_reach, mp_unreach) = decode_bgp_mp_v6_attrs(body);
+                            if let Some((nh_v6, v6_nlri)) = mp_reach {
+                                rx_count += v6_nlri.len() as u32;
+                                for (ip6, plen) in v6_nlri {
+                                    let pfx_str = format!("{ip6}/{plen}");
+                                    if bramble_dataplane::install_dynamic_route_async(
+                                        &pfx_str,
+                                        IpAddr::V6(nh_v6),
+                                        186,
+                                    )
+                                    .await
+                                    .is_ok()
+                                    {
+                                        installed_v6_routes.insert((ip6, plen), nh_v6);
+                                    }
+                                }
+                            }
+                            for (ip6, plen) in mp_unreach {
+                                if let Some(old_nh) = installed_v6_routes.remove(&(ip6, plen)) {
+                                    let _ = bramble_dataplane::withdraw_dynamic_route_async(
+                                        &format!("{ip6}/{plen}"),
+                                        IpAddr::V6(old_nh),
+                                        186,
+                                    )
+                                    .await;
+                                }
                             }
                         }
                         BgpMessage::RouteRefresh { afi: 1, safi: 1 } if established => {
@@ -1389,6 +1529,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         .and_then(|s| s.parse::<Ipv4Addr>().ok())
         .unwrap_or(Ipv4Addr::new(10, 0, 0, 1));
     let networks: Vec<(Ipv4Addr, u8)> = bgp.network.iter().filter_map(|c| parse_v4_cidr(c)).collect();
+    let networks_v6: Vec<(Ipv6Addr, u8)> = bgp.ipv6_network.iter().filter_map(|c| parse_v6_cidr(c)).collect();
 
     let mut initial = Vec::new();
     for (nip, nbr) in &bgp.neighbor {
@@ -1409,6 +1550,26 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
     let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), BGP_PORT))
         .await
         .ok();
+    #[cfg(target_os = "linux")]
+    let listener_v6: Option<TcpListener> = {
+        let s = socket2::Socket::new(
+            socket2::Domain::IPV6,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .ok();
+        s.and_then(|sock| {
+            let _ = sock.set_only_v6(true);
+            let _ = sock.set_reuse_address(true);
+            let _ = sock.set_nonblocking(true);
+            let addr: SocketAddr = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), BGP_PORT);
+            sock.bind(&addr.into()).ok()?;
+            sock.listen(64).ok()?;
+            TcpListener::from_std(sock.into()).ok()
+        })
+    };
+    #[cfg(not(target_os = "linux"))]
+    let listener_v6: Option<TcpListener> = None;
     let rib = Arc::new(tokio::sync::Mutex::new(BgpRib::default()));
     let sessions: BgpSessionRegistry = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let next_sid = Arc::new(std::sync::atomic::AtomicU64::new(1));
@@ -1435,6 +1596,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         }
         let nip_c = nip.clone();
         let nets_c = networks.clone();
+        let nets_v6_c = networks_v6.clone();
         let st = status.clone();
         let log = logger.clone();
         let rib_c = rib.clone();
@@ -1472,6 +1634,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                         router_id,
                         ras,
                         nets_c.clone(),
+                        nets_v6_c.clone(),
                         nip_c.clone(),
                         ip,
                         rib_c.clone(),
@@ -1490,11 +1653,54 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         });
     }
 
+    if let Some(l6) = listener_v6 {
+        let bgp_n = bgp.neighbor.clone();
+        let nets_v4_6 = networks.clone();
+        let nets_v6_6 = networks_v6.clone();
+        let rib6 = rib.clone();
+        let sess6 = sessions.clone();
+        let st6 = status.clone();
+        let pol6 = policy.clone();
+        let sid6 = next_sid.clone();
+        let log6 = logger.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, addr)) = l6.accept().await {
+                let ip_s = addr.ip().to_string();
+                if let Some(nbr) = bgp_n.get(&ip_s)
+                    && !nbr.disable
+                    && let Some(ras) = nbr.remote_as
+                {
+                    let sid = sid6.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tokio::spawn(run_bgp_peer_session(
+                        stream,
+                        sid,
+                        true,
+                        my_as,
+                        router_id,
+                        ras,
+                        nets_v4_6.clone(),
+                        nets_v6_6.clone(),
+                        ip_s,
+                        addr.ip(),
+                        rib6.clone(),
+                        sess6.clone(),
+                        st6.clone(),
+                        pol6.clone(),
+                        nbr.bfd,
+                        nbr.route_map_in.clone(),
+                        nbr.route_map_out.clone(),
+                        log6.clone(),
+                    ));
+                }
+            }
+        });
+    }
+
     if let Some(l) = listener {
         logger.log(
             SyslogLevel::Info,
             "bgp",
-            format!("BGP-4 daemon listening on TCP/{BGP_PORT} (AS {my_as})"),
+            format!("BGP-4 / MP-BGP daemon listening on TCP/{BGP_PORT} (AS {my_as})"),
         );
         while let Ok((stream, addr)) = l.accept().await {
             let ip_s = addr.ip().to_string();
@@ -1503,6 +1709,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                 && let Some(ras) = nbr.remote_as
             {
                 let nets_c = networks.clone();
+                let nets_v6_c = networks_v6.clone();
                 let st = status.clone();
                 let log = logger.clone();
                 let sid = next_sid.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1514,6 +1721,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                     router_id,
                     ras,
                     nets_c,
+                    nets_v6_c,
                     ip_s,
                     addr.ip(),
                     rib.clone(),
@@ -6139,5 +6347,13 @@ mod tests {
         let unreach_attr = encode_mp_unreach_ipv6(&pfxs);
         let dec_unreach = decode_mp_unreach_ipv6(&unreach_attr[4..]).unwrap();
         assert_eq!(dec_unreach, pfxs);
+
+        let frame = encode_bgp_mp_ipv6_update(0, &[65001], nh, &pfxs, true);
+        let (msg, used) = BgpMessage::decode(&frame).unwrap();
+        assert_eq!(used, frame.len());
+        assert!(matches!(msg, BgpMessage::Update { .. }));
+        let (dec_r, dec_u) = decode_bgp_mp_v6_attrs(&frame[19..]);
+        assert_eq!(dec_r, Some((nh, pfxs)));
+        assert!(dec_u.is_empty());
     }
 }

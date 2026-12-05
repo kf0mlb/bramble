@@ -1213,6 +1213,15 @@ pub async fn install_dynamic_route_async(
     gateway: IpAddr,
     rt_proto: u8,
 ) -> Result<(), DataplaneError> {
+    install_dynamic_route_on_iface_async(prefix_str, gateway, rt_proto, None).await
+}
+
+pub async fn install_dynamic_route_on_iface_async(
+    prefix_str: &str,
+    gateway: IpAddr,
+    rt_proto: u8,
+    oif_index: Option<u32>,
+) -> Result<(), DataplaneError> {
     let handle = connect().await?;
     let prefix: IpNetwork = prefix_str
         .parse()
@@ -1227,6 +1236,9 @@ pub async fn install_dynamic_route_async(
                 .destination_prefix(net.ip(), net.prefix())
                 .gateway(gw)
                 .replace();
+            if let Some(idx) = oif_index {
+                req = req.output_interface(idx);
+            }
             req.message_mut().header.protocol = RouteProtocol::from(rt_proto);
             req.execute().await.map_err(|e| {
                 DataplaneError::Netlink(format!("dynamic route {prefix_str} via {gw}: {e}"))
@@ -1240,6 +1252,9 @@ pub async fn install_dynamic_route_async(
                 .destination_prefix(net.ip(), net.prefix())
                 .gateway(gw)
                 .replace();
+            if let Some(idx) = oif_index {
+                req = req.output_interface(idx);
+            }
             req.message_mut().header.protocol = RouteProtocol::from(rt_proto);
             req.execute().await.map_err(|e| {
                 DataplaneError::Netlink(format!("dynamic route {prefix_str} via {gw}: {e}"))

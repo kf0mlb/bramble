@@ -445,6 +445,36 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
     #[cfg(target_os = "linux")]
     {
         use socket2::{Domain, Protocol, Socket, Type};
+        use std::os::unix::io::AsRawFd;
+
+        const MRT_INIT: libc::c_int = 200;
+        const MRT_ADD_VIF: libc::c_int = 202;
+        const MRT_ADD_MFC: libc::c_int = 204;
+        const MRT_DEL_MFC: libc::c_int = 205;
+        const VIFF_USE_IFINDEX: u8 = 0x8;
+        const MAXVIFS: usize = 32;
+
+        #[repr(C)]
+        struct VifCtl {
+            vifc_vifi: u16,
+            vifc_flags: u8,
+            vifc_threshold: u8,
+            vifc_rate_limit: u32,
+            vifc_lcl_ifindex: i32,
+            vifc_rmt_addr: libc::in_addr,
+        }
+
+        #[repr(C)]
+        struct MfcCtl {
+            mfcc_origin: libc::in_addr,
+            mfcc_mcastgrp: libc::in_addr,
+            mfcc_parent: u16,
+            mfcc_ttls: [u8; MAXVIFS],
+            mfcc_pkt_cnt: u32,
+            mfcc_byte_cnt: u32,
+            mfcc_wrong_if: u32,
+            mfcc_expire: i32,
+        }
 
         let igmp_sock = if igmp.enable {
             Socket::new(
@@ -466,6 +496,128 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
         } else {
             None
         };
+
+        // Initialize Linux kernel multicast routing (MRT_INIT) and register VIFs.
+        let mut vif_map: BTreeMap<String, u16> = BTreeMap::new();
+        let mut upstream_vifi: u16 = 0;
+        let mroute_fd = igmp_sock
+            .as_ref()
+            .or(pim_sock.as_ref())
+            .map(|s| s.as_raw_fd());
+        if let Some(fd) = mroute_fd {
+            let one: libc::c_int = 1;
+            let rc = unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::IPPROTO_IP,
+                    MRT_INIT,
+                    &one as *const libc::c_int as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            if rc == 0 {
+                let mut next_vif: u16 = 0;
+                for (ifn, icfg) in &igmp.interface {
+                    if icfg.role == IgmpProxyRole::Disabled || next_vif as usize >= MAXVIFS {
+                        continue;
+                    }
+                    if let Ok(c_if) = std::ffi::CString::new(ifn.as_str()) {
+                        let ifidx = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
+                        if ifidx != 0 {
+                            let ctl = VifCtl {
+                                vifc_vifi: next_vif,
+                                vifc_flags: VIFF_USE_IFINDEX,
+                                vifc_threshold: icfg.threshold.unwrap_or(1).max(1),
+                                vifc_rate_limit: 0,
+                                vifc_lcl_ifindex: ifidx as i32,
+                                vifc_rmt_addr: libc::in_addr { s_addr: 0 },
+                            };
+                            let add_rc = unsafe {
+                                libc::setsockopt(
+                                    fd,
+                                    libc::IPPROTO_IP,
+                                    MRT_ADD_VIF,
+                                    &ctl as *const VifCtl as *const libc::c_void,
+                                    std::mem::size_of::<VifCtl>() as libc::socklen_t,
+                                )
+                            };
+                            if add_rc == 0 {
+                                if icfg.role == IgmpProxyRole::Upstream {
+                                    upstream_vifi = next_vif;
+                                }
+                                vif_map.insert(ifn.clone(), next_vif);
+                                next_vif += 1;
+                            }
+                        }
+                    }
+                }
+                for ifn in &pim.interface {
+                    if vif_map.contains_key(ifn) || next_vif as usize >= MAXVIFS {
+                        continue;
+                    }
+                    if let Ok(c_if) = std::ffi::CString::new(ifn.as_str()) {
+                        let ifidx = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
+                        if ifidx != 0 {
+                            let ctl = VifCtl {
+                                vifc_vifi: next_vif,
+                                vifc_flags: VIFF_USE_IFINDEX,
+                                vifc_threshold: 1,
+                                vifc_rate_limit: 0,
+                                vifc_lcl_ifindex: ifidx as i32,
+                                vifc_rmt_addr: libc::in_addr { s_addr: 0 },
+                            };
+                            let add_rc = unsafe {
+                                libc::setsockopt(
+                                    fd,
+                                    libc::IPPROTO_IP,
+                                    MRT_ADD_VIF,
+                                    &ctl as *const VifCtl as *const libc::c_void,
+                                    std::mem::size_of::<VifCtl>() as libc::socklen_t,
+                                )
+                            };
+                            if add_rc == 0 {
+                                vif_map.insert(ifn.clone(), next_vif);
+                                next_vif += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let program_mfc = |fd: libc::RawFd, grp: Ipv4Addr, add: bool, vifs: &BTreeMap<String, u16>| {
+            let mut ttls = [0u8; MAXVIFS];
+            if add {
+                for &vifi in vifs.values() {
+                    if vifi != upstream_vifi && (vifi as usize) < MAXVIFS {
+                        ttls[vifi as usize] = 1;
+                    }
+                }
+            }
+            let mfc = MfcCtl {
+                mfcc_origin: libc::in_addr { s_addr: 0 },
+                mfcc_mcastgrp: libc::in_addr {
+                    s_addr: u32::from_ne_bytes(grp.octets()),
+                },
+                mfcc_parent: upstream_vifi,
+                mfcc_ttls: ttls,
+                mfcc_pkt_cnt: 0,
+                mfcc_byte_cnt: 0,
+                mfcc_wrong_if: 0,
+                mfcc_expire: 0,
+            };
+            let opt = if add { MRT_ADD_MFC } else { MRT_DEL_MFC };
+            unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::IPPROTO_IP,
+                    opt,
+                    &mfc as *const MfcCtl as *const libc::c_void,
+                    std::mem::size_of::<MfcCtl>() as libc::socklen_t,
+                );
+            }
+        };
+
         if let Some(s) = &igmp_sock {
             let _ = s.set_nonblocking(true);
             let _ = s.join_multicast_v4(&ALL_ROUTERS_MCAST, &Ipv4Addr::UNSPECIFIED);
@@ -516,24 +668,38 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
                             .as_socket_ipv4()
                             .map(|a| a.ip().to_string())
                             .unwrap_or_else(|| "downstream".into());
-                        let mut t = status.table.write().expect("mcast table lock");
-                        match msg {
-                            IgmpMessage::V2Report { group } => {
-                                t.apply_report(&src_str, group);
-                            }
-                            IgmpMessage::V2Leave { group } => {
-                                t.apply_leave(&src_str, group);
-                            }
-                            IgmpMessage::V3Report { records } => {
-                                for (rtype, group, srcs) in records {
-                                    if rtype == 4 || (rtype == 3 && srcs.is_empty()) {
-                                        t.apply_leave(&src_str, group);
-                                    } else {
-                                        t.apply_report(&src_str, group);
+                        let mut changed_groups: Vec<(Ipv4Addr, bool)> = Vec::new();
+                        {
+                            let mut t = status.table.write().expect("mcast table lock");
+                            match msg {
+                                IgmpMessage::V2Report { group } => {
+                                    if t.apply_report(&src_str, group) {
+                                        changed_groups.push((group, true));
                                     }
                                 }
+                                IgmpMessage::V2Leave { group } => {
+                                    if t.apply_leave(&src_str, group) {
+                                        changed_groups.push((group, false));
+                                    }
+                                }
+                                IgmpMessage::V3Report { records } => {
+                                    for (rtype, group, srcs) in records {
+                                        if rtype == 4 || (rtype == 3 && srcs.is_empty()) {
+                                            if t.apply_leave(&src_str, group) {
+                                                changed_groups.push((group, false));
+                                            }
+                                        } else if t.apply_report(&src_str, group) {
+                                            changed_groups.push((group, true));
+                                        }
+                                    }
+                                }
+                                IgmpMessage::MembershipQuery { .. } => {}
                             }
-                            IgmpMessage::MembershipQuery { .. } => {}
+                        }
+                        if let Some(fd) = mroute_fd {
+                            for (grp, add) in changed_groups {
+                                program_mfc(fd, grp, add, &vif_map);
+                            }
                         }
                     }
                 }
