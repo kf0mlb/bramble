@@ -1229,6 +1229,8 @@ pub fn render_curly(config: &Config) -> String {
         || config.service.api.enable
         || config.service.api.listen_address.is_some()
         || config.service.api.port != 8080
+        || config.service.api.acme.enable
+        || !config.service.api.acme.domain.is_empty()
     {
         writeln!(out, "service {{").ok();
         let d = &config.service.dhcp_server;
@@ -1554,7 +1556,20 @@ pub fn render_curly(config: &Config) -> String {
             writeln!(out, "    }}").ok();
         }
         let api = &config.service.api;
-        if api.enable || api.listen_address.is_some() || api.port != 8080 || api.cors_allow_origin.is_some() {
+        let acme = &api.acme;
+        let has_acme = acme.enable
+            || !acme.domain.is_empty()
+            || acme.email.is_some()
+            || acme.directory_url.is_some()
+            || acme.staging
+            || acme.http_port != 80
+            || acme.state_dir.is_some();
+        if api.enable
+            || api.listen_address.is_some()
+            || api.port != 8080
+            || api.cors_allow_origin.is_some()
+            || has_acme
+        {
             writeln!(out, "    api {{").ok();
             if api.enable {
                 writeln!(out, "        enable true").ok();
@@ -1567,6 +1582,31 @@ pub fn render_curly(config: &Config) -> String {
             }
             if let Some(cors) = &api.cors_allow_origin {
                 writeln!(out, "        cors-allow-origin {}", quote(cors)).ok();
+            }
+            if has_acme {
+                writeln!(out, "        acme {{").ok();
+                if acme.enable {
+                    writeln!(out, "            enable true").ok();
+                }
+                for d in &acme.domain {
+                    writeln!(out, "            domain {}", quote(d)).ok();
+                }
+                if let Some(e) = &acme.email {
+                    writeln!(out, "            email {}", quote(e)).ok();
+                }
+                if let Some(u) = &acme.directory_url {
+                    writeln!(out, "            directory-url {}", quote(u)).ok();
+                }
+                if acme.staging {
+                    writeln!(out, "            staging true").ok();
+                }
+                if acme.http_port != 80 {
+                    writeln!(out, "            http-port {}", acme.http_port).ok();
+                }
+                if let Some(sd) = &acme.state_dir {
+                    writeln!(out, "            state-dir {}", quote(sd)).ok();
+                }
+                writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -2887,6 +2927,28 @@ pub fn render_commands(config: &Config) -> String {
     }
     if let Some(cors) = &api.cors_allow_origin {
         writeln!(out, "set service api cors-allow-origin {}", quote(cors)).ok();
+    }
+    let acme = &api.acme;
+    if acme.enable {
+        writeln!(out, "set service api acme enable true").ok();
+    }
+    for d in &acme.domain {
+        writeln!(out, "set service api acme domain {}", quote(d)).ok();
+    }
+    if let Some(e) = &acme.email {
+        writeln!(out, "set service api acme email {}", quote(e)).ok();
+    }
+    if let Some(u) = &acme.directory_url {
+        writeln!(out, "set service api acme directory-url {}", quote(u)).ok();
+    }
+    if acme.staging {
+        writeln!(out, "set service api acme staging true").ok();
+    }
+    if acme.http_port != 80 {
+        writeln!(out, "set service api acme http-port {}", acme.http_port).ok();
+    }
+    if let Some(sd) = &acme.state_dir {
+        writeln!(out, "set service api acme state-dir {}", quote(sd)).ok();
     }
 
     for (gname, grp) in &config.vpn.ipsec.ike_group {

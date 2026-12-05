@@ -1,9 +1,12 @@
 //! Pure-Rust REST (HTTP/1.1 + JSON) & WebSocket (RFC 6455) Management API for Bramble.
 
 use std::collections::HashMap;
+use std::io::{self, Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -11,10 +14,11 @@ use bramble_config::{ConfigStore, UserLevel, render_curly, render_diff, verify_p
 use bramble_services::ServiceManager;
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::Sha256;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -232,8 +236,134 @@ fn build_telemetry_snapshot(
     })
 }
 
-async fn handle_http_client(
-    mut stream: TcpStream,
+struct TlsStream {
+    io: TcpStream,
+    conn: rustls::ServerConnection,
+}
+
+impl TlsStream {
+    fn new(io: TcpStream, cfg: Arc<rustls::ServerConfig>) -> io::Result<Self> {
+        let conn = rustls::ServerConnection::new(cfg)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        Ok(Self { io, conn })
+    }
+
+    fn flush_tls(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        while self.conn.wants_write() {
+            let mut out = Vec::new();
+            if let Err(e) = self.conn.write_tls(&mut out) {
+                return Poll::Ready(Err(e));
+            }
+            let mut written = 0;
+            while written < out.len() {
+                match Pin::new(&mut self.io).poll_write(cx, &out[written..]) {
+                    Poll::Ready(Ok(0)) => {
+                        return Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero)));
+                    }
+                    Poll::Ready(Ok(n)) => written += n,
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => return Poll::Pending,
+                }
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncRead for TlsStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let me = self.get_mut();
+        loop {
+            if let Poll::Ready(Err(e)) = me.flush_tls(cx) {
+                return Poll::Ready(Err(e));
+            }
+            let mut plain = vec![0u8; buf.remaining().max(1)];
+            match me.conn.reader().read(&mut plain) {
+                Ok(n) if n > 0 => {
+                    buf.put_slice(&plain[..n]);
+                    return Poll::Ready(Ok(()));
+                }
+                Ok(_) => return Poll::Ready(Ok(())),
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Poll::Ready(Err(e)),
+            }
+
+            if !me.conn.wants_read() {
+                return Poll::Ready(Ok(()));
+            }
+            let mut tmp = [0u8; 8192];
+            let mut rbuf = ReadBuf::new(&mut tmp);
+            match Pin::new(&mut me.io).poll_read(cx, &mut rbuf) {
+                Poll::Ready(Ok(())) => {
+                    let filled = rbuf.filled();
+                    if filled.is_empty() {
+                        return Poll::Ready(Ok(()));
+                    }
+                    let mut slice = filled;
+                    me.conn.read_tls(&mut slice)?;
+                    me.conn
+                        .process_new_packets()
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                }
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+impl AsyncWrite for TlsStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        let n = me.conn.writer().write(data)?;
+        let _ = me.flush_tls(cx)?;
+        Poll::Ready(Ok(n))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let me = self.get_mut();
+        match me.flush_tls(cx) {
+            Poll::Ready(Ok(())) => Pin::new(&mut me.io).poll_flush(cx),
+            other => other,
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let me = self.get_mut();
+        me.conn.send_close_notify();
+        match me.flush_tls(cx) {
+            Poll::Ready(Ok(())) => Pin::new(&mut me.io).poll_shutdown(cx),
+            other => other,
+        }
+    }
+}
+
+fn build_tls_config(
+    certs_der: Vec<Vec<u8>>,
+    key_der: Vec<u8>,
+) -> Result<Arc<rustls::ServerConfig>, String> {
+    let certs: Vec<CertificateDer<'static>> = certs_der.into_iter().map(CertificateDer::from).collect();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("TLS protocol versions error: {e}"))?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| format!("TLS certificate/key error: {e}"))?;
+    Ok(Arc::new(cfg))
+}
+
+async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    mut stream: S,
     secret: [u8; 32],
     store: Arc<Mutex<ConfigStore>>,
     config_path: Option<PathBuf>,
@@ -706,6 +836,24 @@ async fn handle_http_client(
                 cors_ref,
             )
         }
+        ("GET", "/api/v1/acme") => {
+            let snap = services
+                .map(|s| s.acme_status().snapshot())
+                .unwrap_or_default();
+            json_resp(
+                "200 OK",
+                &serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()),
+                cors_ref,
+            )
+        }
+        ("POST", "/api/v1/acme/renew") => {
+            if let Some(s) = services {
+                s.acme_status().trigger_renew();
+                json_resp("200 OK", r#"{"status":"renewal triggered"}"#, cors_ref)
+            } else {
+                err_resp("503 Service Unavailable", "services unavailable", cors_ref)
+            }
+        }
         ("POST", "/api/v1/dhcp/clear") => match serde_json::from_str::<DhcpClearReq>(body) {
             Ok(req) => {
                 let removed = services
@@ -811,6 +959,8 @@ pub async fn run_api_server(
 
     let mut current_bind: Option<SocketAddr> = None;
     let mut listener: Option<TcpListener> = None;
+    let mut cached_identity: Option<(Vec<Vec<u8>>, Vec<u8>)> = None;
+    let mut cached_tls: Option<Arc<rustls::ServerConfig>> = None;
 
     loop {
         let (enable, desired_addr, cors) = {
@@ -831,13 +981,38 @@ pub async fn run_api_server(
             continue;
         }
 
+        let live_id = services
+            .as_ref()
+            .and_then(|s| s.acme_status().tls_identity());
+        if live_id != cached_identity {
+            cached_tls = match &live_id {
+                Some((certs, key)) => match build_tls_config(certs.clone(), key.clone()) {
+                    Ok(cfg) => {
+                        if let Some(svc) = services.as_ref() {
+                            svc.logger().info("api", "loaded ACME TLS certificate for HTTPS");
+                        }
+                        Some(cfg)
+                    }
+                    Err(e) => {
+                        if let Some(svc) = services.as_ref() {
+                            svc.logger().warn("api", format!("failed to load TLS cert: {e}"));
+                        }
+                        None
+                    }
+                },
+                None => None,
+            };
+            cached_identity = live_id;
+        }
+
         if current_bind != Some(desired_addr) {
             match TcpListener::bind(desired_addr).await {
                 Ok(l) => {
                     if let Some(svc) = services.as_ref() {
+                        let scheme = if cached_tls.is_some() { "https" } else { "http" };
                         svc.logger().info(
                             "api",
-                            format!("REST & WebSocket API listening on http://{desired_addr}/api/v1"),
+                            format!("REST & WebSocket API listening on {scheme}://{desired_addr}/api/v1"),
                         );
                     }
                     listener = Some(l);
@@ -861,7 +1036,15 @@ pub async fn run_api_server(
                     let cp = config_path.clone();
                     let sv = services.clone();
                     let cr = cors.clone();
-                    tokio::spawn(handle_http_client(stream, secret, st, cp, sv, cr));
+                    if let Some(tls_cfg) = cached_tls.clone() {
+                        tokio::spawn(async move {
+                            if let Ok(tls) = TlsStream::new(stream, tls_cfg) {
+                                handle_http_client(tls, secret, st, cp, sv, cr).await;
+                            }
+                        });
+                    } else {
+                        tokio::spawn(handle_http_client(stream, secret, st, cp, sv, cr));
+                    }
                 }
                 Ok(Err(_)) | Err(_) => {}
             }

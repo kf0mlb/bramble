@@ -793,6 +793,35 @@ impl Config {
             }
         }
 
+        if self.service.api.acme.enable && self.service.api.acme.domain.is_empty() {
+            return Err(ConfigError::Validation(
+                "service api acme requires at least one domain when enabled".into(),
+            ));
+        }
+        for d in &self.service.api.acme.domain {
+            if d.is_empty()
+                || d.chars().any(char::is_whitespace)
+                || !d.contains('.')
+                || d.parse::<std::net::IpAddr>().is_ok()
+            {
+                return Err(ConfigError::Validation(format!(
+                    "service api acme domain `{d}` must be a valid FQDN"
+                )));
+            }
+        }
+        if self.service.api.acme.http_port == 0 {
+            return Err(ConfigError::Validation(
+                "service api acme http-port must be 1-65535".into(),
+            ));
+        }
+        if let Some(url) = &self.service.api.acme.directory_url
+            && !(url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return Err(ConfigError::Validation(format!(
+                "service api acme directory-url `{url}` must start with https:// or http://"
+            )));
+        }
+
         for (peer_addr, peer) in &self.vpn.ipsec.site_to_site.peer {
             if peer.disable {
                 continue;
@@ -2559,6 +2588,7 @@ pub struct ApiConfig {
     pub port: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cors_allow_origin: Option<String>,
+    pub acme: AcmeConfig,
 }
 
 impl Default for ApiConfig {
@@ -2568,6 +2598,39 @@ impl Default for ApiConfig {
             listen_address: None,
             port: 8080,
             cors_allow_origin: None,
+            acme: AcmeConfig::default(),
+        }
+    }
+}
+
+/// ACME / Let's Encrypt automatic certificate provisioning (`service api acme`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AcmeConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub domain: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory_url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub staging: bool,
+    pub http_port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<String>,
+}
+
+impl Default for AcmeConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            domain: Vec::new(),
+            email: None,
+            directory_url: None,
+            staging: false,
+            http_port: 80,
+            state_dir: None,
         }
     }
 }

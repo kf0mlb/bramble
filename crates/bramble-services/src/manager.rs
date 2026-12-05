@@ -7,6 +7,7 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::ServiceError;
+use crate::acme::{AcmeStatus, run_acme_manager};
 use crate::conntrack_sync::{ConntrackSyncStatus, run_conntrack_sync};
 use crate::ddns::{DdnsStatus, run_ddns_updater};
 use crate::dhcp::{DhcpHaOptions, compile_pools, run_dhcp_lease_sync, run_dhcp_server_with_ha};
@@ -44,6 +45,7 @@ pub struct ServiceManager {
     edl_status: EdlStatus,
     geoip_status: GeoIpStatus,
     ddns_status: DdnsStatus,
+    acme_status: AcmeStatus,
     netflow_status: NetflowStatus,
     wan_failover_status: WanFailoverStatus,
     vrrp_status: VrrpStatus,
@@ -72,6 +74,7 @@ impl ServiceManager {
             edl_status: EdlStatus::new(),
             geoip_status: GeoIpStatus::new(),
             ddns_status: DdnsStatus::new(),
+            acme_status: AcmeStatus::new(),
             netflow_status: NetflowStatus::new(),
             wan_failover_status: WanFailoverStatus::new(),
             vrrp_status: VrrpStatus::new(),
@@ -124,6 +127,10 @@ impl ServiceManager {
 
     pub fn ddns_status(&self) -> &DdnsStatus {
         &self.ddns_status
+    }
+
+    pub fn acme_status(&self) -> &AcmeStatus {
+        &self.acme_status
     }
 
     pub fn netflow_status(&self) -> &NetflowStatus {
@@ -386,6 +393,17 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_ddns_updater(entries, status, logger).await;
+            }));
+        }
+
+        // 8b. ACME / Let's Encrypt automatic TLS certificate manager
+        self.acme_status.configure(&config.service.api.acme);
+        if config.service.api.acme.enable && !config.service.api.acme.domain.is_empty() {
+            let acme_cfg = config.service.api.acme.clone();
+            let status = self.acme_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_acme_manager(acme_cfg, status, logger).await;
             }));
         }
 

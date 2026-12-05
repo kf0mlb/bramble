@@ -3229,6 +3229,34 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 config.service.api.cors_allow_origin =
                     Some(need(path, 2, "cors-allow-origin")?.to_owned());
             }
+            "acme" => match need(path, 2, "acme field")? {
+                "enable" => {
+                    config.service.api.acme.enable = parse_bool_flag(path, 3, "acme enable")?;
+                }
+                "domain" => {
+                    let dom = need(path, 3, "domain")?;
+                    push_unique(&mut config.service.api.acme.domain, dom);
+                }
+                "email" => {
+                    config.service.api.acme.email = Some(need(path, 3, "email")?.to_owned());
+                }
+                "directory-url" => {
+                    config.service.api.acme.directory_url =
+                        Some(need(path, 3, "directory-url")?.to_owned());
+                }
+                "staging" => {
+                    config.service.api.acme.staging = parse_bool_flag(path, 3, "acme staging")?;
+                }
+                "http-port" => {
+                    config.service.api.acme.http_port =
+                        parse_port_u16("acme http-port", need(path, 3, "http-port")?)?;
+                }
+                "state-dir" => {
+                    config.service.api.acme.state_dir =
+                        Some(need(path, 3, "state-dir")?.to_owned());
+                }
+                other => return Err(ConfigError::InvalidPath(format!("api acme {other}"))),
+            },
             other => return Err(ConfigError::InvalidPath(format!("api {other}"))),
         },
         other => return Err(ConfigError::InvalidPath(format!("service {other}"))),
@@ -3619,6 +3647,32 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     "listen-address" => config.service.api.listen_address = None,
                     "port" => config.service.api.port = 8080,
                     "cors-allow-origin" => config.service.api.cors_allow_origin = None,
+                    "acme" => {
+                        if path.len() == 2 {
+                            config.service.api.acme = Default::default();
+                        } else {
+                            match path[2].as_str() {
+                                "enable" => config.service.api.acme.enable = false,
+                                "domain" => {
+                                    if let Some(d) = path.get(3) {
+                                        remove_item(&mut config.service.api.acme.domain, d);
+                                    } else {
+                                        config.service.api.acme.domain.clear();
+                                    }
+                                }
+                                "email" => config.service.api.acme.email = None,
+                                "directory-url" => config.service.api.acme.directory_url = None,
+                                "staging" => config.service.api.acme.staging = false,
+                                "http-port" => config.service.api.acme.http_port = 80,
+                                "state-dir" => config.service.api.acme.state_dir = None,
+                                other => {
+                                    return Err(ConfigError::InvalidPath(format!(
+                                        "api acme {other}"
+                                    )));
+                                }
+                            }
+                        }
+                    }
                     other => return Err(ConfigError::InvalidPath(format!("api {other}"))),
                 }
             }
@@ -4833,6 +4887,16 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("listen-address", "Local IP to bind (default 0.0.0.0)"),
             PathOption::new("port", "TCP listen port (default 8080)"),
             PathOption::new("cors-allow-origin", "CORS Access-Control-Allow-Origin header"),
+            PathOption::new("acme", "ACME / Let's Encrypt automatic TLS certificates"),
+        ],
+        ["service", "api", "acme"] => vec![
+            PathOption::new("enable", "Enable ACME automatic TLS provisioning"),
+            PathOption::new("domain", "Certificate SAN domain name (FQDN)"),
+            PathOption::new("email", "Contact email for ACME account registration"),
+            PathOption::new("directory-url", "Custom ACMEv2 directory URL"),
+            PathOption::new("staging", "Use Let's Encrypt staging directory"),
+            PathOption::new("http-port", "HTTP-01 challenge listener port (default 80)"),
+            PathOption::new("state-dir", "Directory for ACME account & cert PEM files"),
         ],
         ["service", "mdns"] => vec![PathOption::new("repeater", "mDNS multicast repeater")],
         ["service", "mdns", "repeater"] => vec![
@@ -5290,5 +5354,34 @@ mod tunnel_tests {
 
         apply_delete(&mut cfg, &["interfaces".into(), "tunnel".into(), "vti0".into()]).unwrap();
         assert!(!cfg.interfaces.tunnel.contains_key("vti0"));
+    }
+
+    #[test]
+    fn acme_set_validate_render_and_delete() {
+        let mut cfg = Config::default();
+        let sets: &[&[&str]] = &[
+            &["service", "api", "enable", "true"],
+            &["service", "api", "acme", "enable", "true"],
+            &["service", "api", "acme", "domain", "gw.example.com"],
+            &["service", "api", "acme", "email", "noc@example.com"],
+            &["service", "api", "acme", "staging", "true"],
+            &["service", "api", "acme", "http-port", "8088"],
+        ];
+        for path in sets {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        cfg.validate().unwrap();
+
+        let curly = render_curly(&cfg);
+        assert!(curly.contains("acme {"));
+        assert!(curly.contains("domain gw.example.com"));
+        assert!(curly.contains("staging true"));
+        let cmds = render_commands(&cfg);
+        assert!(cmds.contains("set service api acme http-port 8088"));
+
+        apply_delete(&mut cfg, &["service".into(), "api".into(), "acme".into()]).unwrap();
+        assert!(!cfg.service.api.acme.enable);
+        assert!(cfg.service.api.acme.domain.is_empty());
     }
 }

@@ -1033,13 +1033,15 @@ async function renderTab() {
       const users = Object.entries((sys.login || {}).user || {});
       const syslogHosts = Object.entries((sys.syslog || {}).host || {});
       const apiCfg = ((cfg && cfg.service) || {}).api || {};
-      window._sysCfg = sys; window._apiCfg = apiCfg; window._dnsCfg = dns;
+      const acmeSt = await api('/api/v1/acme').catch(() => null);
+      window._sysCfg = sys; window._apiCfg = apiCfg; window._dnsCfg = dns; window._acmeSt = acmeSt;
       c.innerHTML = `<div class="card">
-          ${cardHdr('System Identity, NTP, SSH &amp; Web API', `<button class="sm primary" onclick="openSysModal()">Edit System</button><button class="sm primary" onclick="openBannerModal()">Banners</button><button class="sm primary" onclick="openApiModal()">Web API</button>`)}
+          ${cardHdr('System Identity, NTP, SSH &amp; Web API', `<button class="sm primary" onclick="openSysModal()">Edit System</button><button class="sm primary" onclick="openBannerModal()">Banners</button><button class="sm primary" onclick="openApiModal()">Web API</button><button class="sm primary" onclick="openAcmeModal()">ACME TLS</button>`)}
           <div style="color:var(--muted);line-height:1.8">
             <b>Hostname:</b> ${esc(sys.host_name||'bramble')} | <b>Domain:</b> ${esc(sys.domain_name||'-')} | <b>Time Zone:</b> ${esc(sys.time_zone||'UTC')}<br/>
             <b>NTP Servers:</b> ${esc((sys.ntp?.servers||[]).join(', ')||'none')} | <b>SSH Port:</b> ${sys.ssh?.port||22}<br/>
-            <b>Web API:</b> ${apiCfg.enable?'enabled':'disabled'} on ${esc(apiCfg.listen_address||'0.0.0.0')}:${apiCfg.port||8443}
+            <b>Web API:</b> ${apiCfg.enable?'enabled':'disabled'} on ${esc(apiCfg.listen_address||'0.0.0.0')}:${apiCfg.port||8443}<br/>
+            <b>ACME TLS:</b> ${apiCfg.acme?.enable ? `enabled (${esc((apiCfg.acme.domain||[]).join(', ')||'-')}) — ${acmeSt?.has_certificate ? '<span style="color:var(--ok)">cert active</span>' : 'pending'}${acmeSt?.last_error ? ` (${esc(acmeSt.last_error)})` : ''}` : 'disabled'}
           </div>
         </div>
         <div class="card">
@@ -2144,6 +2146,30 @@ function openApiModal() {
     if (p) await stageSetPath(['service', 'api', 'port', p], true);
     if (c) await stageSetPath(['service', 'api', 'cors-allow-origin', c], true);
     toast('Staged API settings');
+    await renderTab();
+  });
+}
+
+function openAcmeModal() {
+  const a = (window._apiCfg || {}).acme || {};
+  const body = fld('Domains (comma-sep FQDN)', 'm-acme-d', (a.domain || []).join(', '), 'router.example.com', 'full')
+    + fld('Account Email', 'm-acme-em', a.email || '', 'admin@example.com')
+    + fld('HTTP-01 Port', 'm-acme-hp', a.http_port || '80', '80')
+    + fld('Directory URL (opt)', 'm-acme-dir', a.directory_url || '', 'https://acme-v02.api.letsencrypt.org/directory', 'full')
+    + chkFld('Use Let\'s Encrypt Staging', 'm-acme-stg', !!a.staging)
+    + chkFld('Enable ACME Automatic TLS', 'm-acme-en', !!a.enable);
+  openFormModal('ACME / Let\'s Encrypt TLS', body, async () => {
+    const doms = val('m-acme-d'), em = val('m-acme-em'), hp = val('m-acme-hp'), dir = val('m-acme-dir');
+    const stg = document.getElementById('m-acme-stg')?.checked;
+    const en = document.getElementById('m-acme-en')?.checked;
+    await stageSetPath(['service', 'api', 'acme', 'enable', en ? 'true' : 'false'], true);
+    if ((a.domain || []).length) await stageDelPath(['service', 'api', 'acme', 'domain']);
+    if (doms) for (const d of doms.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['service', 'api', 'acme', 'domain', d], true);
+    if (em) await stageSetPath(['service', 'api', 'acme', 'email', em], true); else if (a.email) await stageDelPath(['service', 'api', 'acme', 'email']);
+    if (dir) await stageSetPath(['service', 'api', 'acme', 'directory-url', dir], true); else if (a.directory_url) await stageDelPath(['service', 'api', 'acme', 'directory-url']);
+    await stageSetPath(['service', 'api', 'acme', 'staging', stg ? 'true' : 'false'], true);
+    if (hp) await stageSetPath(['service', 'api', 'acme', 'http-port', hp], true);
+    toast('Staged ACME TLS settings');
     await renderTab();
   });
 }

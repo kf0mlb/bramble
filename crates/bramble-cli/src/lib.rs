@@ -292,6 +292,10 @@ impl ShellState {
                         description: "Show REST & WebSocket API server status",
                     },
                     PathOption {
+                        name: "acme".into(),
+                        description: "Show ACME / Let's Encrypt TLS certificate status",
+                    },
+                    PathOption {
                         name: "mdns".into(),
                         description: "Show mDNS repeater interfaces and relayed packets",
                     },
@@ -1154,10 +1158,28 @@ impl ShellState {
                     return Ok("REST & WebSocket API is disabled.\n".into());
                 }
                 let bind = api.listen_address.as_deref().unwrap_or("0.0.0.0");
+                let scheme = if self
+                    .services
+                    .as_deref()
+                    .and_then(|s| s.acme_status().tls_identity())
+                    .is_some()
+                {
+                    "https"
+                } else {
+                    "http"
+                };
                 Ok(format!(
-                    "REST & WebSocket API: http://{bind}:{}/api/v1 (ws: /api/v1/ws)\n",
+                    "REST & WebSocket API: {scheme}://{bind}:{}/api/v1 (ws: /api/v1/ws)\n",
                     api.port
                 ))
+            }
+            Some("acme") => {
+                let out = self
+                    .services
+                    .as_deref()
+                    .map(|s| s.acme_status().format_status())
+                    .unwrap_or_else(|| "ACME status unavailable (dry-run mode).\n".into());
+                Ok(out)
             }
             Some("mdns") => {
                 let guard = self.store.lock().expect("config store lock");
@@ -1886,6 +1908,7 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
                 "snmp",
                 "metrics",
                 "api",
+                "acme",
                 "mdns",
                 "ssdp",
                 "bgp",
@@ -2872,7 +2895,7 @@ fn exec_generate_operational(args: &[String]) -> Result<String, String> {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show ddns                       Show Dynamic DNS client status\n  show netflow                    Show NetFlow/IPFIX exporter status\n  show qos                        Show SQM/CAKE QoS shaping status\n  show bandwidth [interfaces|hosts]\n                                  Show per-interface or per-host accounting\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show api                        Show REST & WebSocket API server status\n  show mdns                       Show mDNS repeater interfaces and relayed packets\n  show ssdp                       Show SSDP relay interfaces and relayed packets\n  show bgp                        Show BGP-4 neighbor summary\n  show ospf                       Show OSPFv2 neighbor table\n  show rip                        Show RIPv2 learned routes\n  show ecmp                       Show ECMP weighted multipath next-hops\n  show wan-failover               Show WAN failover probe state and active uplink\n  show vrrp                       Show VRRP group state and virtual addresses\n  show dns blocklist              Show DNS sinkhole blocklist counts\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show ip address                 Show live kernel interface addresses\n  show firewall                   Show zone-pair firewall policy matrix\n  show firewall statistics        Show per-rule packet/byte hit counters\n  show firewall edl               Show External Dynamic List status & counts\n  show firewall geoip             Show GeoIP/ASN prefix set status & counts\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [commands|json]\n                                  Show running config (curly-brace by default)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live capture; filter tcp|udp|icmp|arp, port <n>, host <ip>\n  update system image <url|file> [sha256 <digest>] [allow-insecure-transport]\n                                  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host> [-c <count>]        Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show ddns                       Show Dynamic DNS client status\n  show netflow                    Show NetFlow/IPFIX exporter status\n  show qos                        Show SQM/CAKE QoS shaping status\n  show bandwidth [interfaces|hosts]\n                                  Show per-interface or per-host accounting\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show api                        Show REST & WebSocket API server status\n  show acme                       Show ACME / Let's Encrypt TLS certificate status\n  show mdns                       Show mDNS repeater interfaces and relayed packets\n  show ssdp                       Show SSDP relay interfaces and relayed packets\n  show bgp                        Show BGP-4 neighbor summary\n  show ospf                       Show OSPFv2 neighbor table\n  show rip                        Show RIPv2 learned routes\n  show ecmp                       Show ECMP weighted multipath next-hops\n  show wan-failover               Show WAN failover probe state and active uplink\n  show vrrp                       Show VRRP group state and virtual addresses\n  show dns blocklist              Show DNS sinkhole blocklist counts\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show ip address                 Show live kernel interface addresses\n  show firewall                   Show zone-pair firewall policy matrix\n  show firewall statistics        Show per-rule packet/byte hit counters\n  show firewall edl               Show External Dynamic List status & counts\n  show firewall geoip             Show GeoIP/ASN prefix set status & counts\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [commands|json]\n                                  Show running config (curly-brace by default)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live capture; filter tcp|udp|icmp|arp, port <n>, host <ip>\n  update system image <url|file> [sha256 <digest>] [allow-insecure-transport]\n                                  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host> [-c <count>]        Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
