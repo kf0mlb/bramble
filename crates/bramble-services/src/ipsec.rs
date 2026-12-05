@@ -14,7 +14,7 @@ use bramble_dataplane::xfrm::{
 };
 
 use crate::ipsec_crypto::{
-    DhKeypair, DhP256Keypair, EncAlg, HashAlg, Ikev2Keys, compute_ikev2_psk_auth,
+    DhKeypair, EncAlg, HashAlg, Ikev2Keys, compute_ikev2_psk_auth,
     decrypt_sk_payload, derive_child_sa_keys_pfs, derive_ikev2_keys, derive_rekeyed_ikev2_keys,
     encrypt_sk_payload, random_bytes,
 };
@@ -1975,6 +1975,7 @@ pub fn format_ipsec_status(config: &Config, status: &IpsecStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ipsec_crypto::DhP256Keypair;
 
     #[test]
     fn ikev2_header_payload_and_sk_encryption_roundtrip() {

@@ -640,7 +640,7 @@ async fn run_pppoe_once_linux(
     let mut dns_servers: Vec<Ipv4Addr> = Vec::new();
     let mut ipcp_id = 1u8;
     let mut ipv6cp_id = 1u8;
-    let mut local_iid = eui64_iface_id_from_mac(mac);
+    let mut local_iid = eui64_iface_id_from_mac(src_mac);
     let mut echo_id = 1u8;
     let mut echo_missed = 0u32;
     let mut last_echo = std::time::Instant::now();

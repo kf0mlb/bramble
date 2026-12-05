@@ -2587,7 +2587,7 @@ async fn run_ospf_interface_linux(
     }
 
     let netmask = prefix_len_to_mask(iface.prefix_len);
-    let dst = libc::sockaddr_in {
+    let _dst = libc::sockaddr_in {
         sin_family: libc::AF_INET as libc::sa_family_t,
         sin_port: 0,
         sin_addr: libc::in_addr {

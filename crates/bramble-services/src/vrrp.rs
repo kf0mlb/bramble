@@ -612,7 +612,7 @@ pub async fn run_vrrp_group(
                 sock,
                 libc::IPPROTO_IP,
                 libc::IP_MULTICAST_LOOP,
-                &loop_flag as *const _ as *const libc::socklen_t,
+                &loop_flag as *const _ as *const libc::c_void,
                 std::mem::size_of::<libc::c_int>() as libc::socklen_t,
             );
             let local_in = libc::in_addr {
