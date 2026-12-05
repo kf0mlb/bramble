@@ -132,7 +132,7 @@ Every protocol and service implemented in Bramble must conform to its governing 
 
 ### Other Protocols (Tracked for Subsequent Passes)
 - [x] **IKEv2 / IPsec (RFC 7296):** `CREATE_CHILD_SA` rekeying (IKE_SA & CHILD_SA), PFS (DH groups 19/20/31), and multi-proposal negotiation (IKEv1 omitted per RFC 9395 deprecation; DH14/MODP omitted in favor of `ring` ECC/X25519)
-- [ ] **VRRP (RFC 5798 / RFC 3768):** Full state machine & gratuitous ARP / ND compliance audit
+- [x] **VRRP (RFC 3768 / RFC 5798):** IP TTL=255 & interval/VIP validation (§7.1), `IP_MULTICAST_IF` binding, Gratuitous ARP on Master transition (§6.4.3), Address-Owner priority 255, `preempt=false` timer refresh, `priority=0` shutdown & `Skew_Time` failover, and VRRPv3 pseudo-header codec
 - [ ] **DHCPv4 (RFC 2131), DNS (RFC 1035), SNMPv3 (RFC 3414), Syslog (RFC 5424):** Ongoing strict-conformance audit
 
 ### Known hazard: a failed config load still confirms an A/B upgrade
