@@ -448,7 +448,11 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
         use socket2::{Domain, Protocol, Socket, Type};
         use std::os::unix::io::AsRawFd;
 
-        let sock = match Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::from(IPPROTO_OSPF))) {
+        let sock = match Socket::new(
+            Domain::IPV6,
+            Type::from(libc::SOCK_RAW),
+            Some(Protocol::from(IPPROTO_OSPF)),
+        ) {
             Ok(s) => s,
             Err(e) => {
                 logger.warn("ospfv3", format!("raw IPv6 OSPF socket open failed: {e}"));

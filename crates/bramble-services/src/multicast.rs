@@ -447,12 +447,22 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
         use socket2::{Domain, Protocol, Socket, Type};
 
         let igmp_sock = if igmp.enable {
-            Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::from(IPPROTO_IGMP))).ok()
+            Socket::new(
+                Domain::IPV4,
+                Type::from(libc::SOCK_RAW),
+                Some(Protocol::from(IPPROTO_IGMP)),
+            )
+            .ok()
         } else {
             None
         };
         let pim_sock = if pim.enable {
-            Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::from(IPPROTO_PIM))).ok()
+            Socket::new(
+                Domain::IPV4,
+                Type::from(libc::SOCK_RAW),
+                Some(Protocol::from(IPPROTO_PIM)),
+            )
+            .ok()
         } else {
             None
         };
