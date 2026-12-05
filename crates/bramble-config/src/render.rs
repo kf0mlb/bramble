@@ -231,6 +231,7 @@ pub fn render_curly(config: &Config) -> String {
         || !config.interfaces.bonding.is_empty()
         || !config.interfaces.bridge.is_empty()
         || !config.interfaces.wireguard.is_empty()
+        || !config.interfaces.tunnel.is_empty()
     {
         writeln!(out, "interfaces {{").ok();
         for (name, eth) in &config.interfaces.ethernet {
@@ -354,6 +355,41 @@ pub fn render_curly(config: &Config) -> String {
                     writeln!(out, "            allowed-ips {}", quote(ip)).ok();
                 }
                 writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        for (name, tun) in &config.interfaces.tunnel {
+            writeln!(out, "    tunnel {name} {{").ok();
+            if let Some(desc) = &tun.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            writeln!(out, "        encapsulation {}", tun.encapsulation.as_str()).ok();
+            if let Some(lip) = &tun.local_ip {
+                writeln!(out, "        local-ip {}", quote(lip)).ok();
+            }
+            if let Some(rip) = &tun.remote_ip {
+                writeln!(out, "        remote-ip {}", quote(rip)).ok();
+            }
+            for addr in &tun.address {
+                writeln!(out, "        address {}", quote(addr)).ok();
+            }
+            if let Some(k) = tun.key {
+                writeln!(out, "        key {k}").ok();
+            }
+            if let Some(vni) = tun.vni {
+                writeln!(out, "        vni {vni}").ok();
+            }
+            if let Some(port) = tun.port {
+                writeln!(out, "        port {port}").ok();
+            }
+            if let Some(ttl) = tun.ttl {
+                writeln!(out, "        ttl {ttl}").ok();
+            }
+            if let Some(mtu) = tun.mtu {
+                writeln!(out, "        mtu {mtu}").ok();
+            }
+            if tun.disable {
+                writeln!(out, "        disable").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -725,6 +761,41 @@ pub fn render_curly(config: &Config) -> String {
             }
             writeln!(out, "    }}").ok();
         }
+        for (name, tun) in &config.interfaces.tunnel {
+            writeln!(out, "    tunnel {name} {{").ok();
+            if let Some(desc) = &tun.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            writeln!(out, "        encapsulation {}", tun.encapsulation.as_str()).ok();
+            if let Some(lip) = &tun.local_ip {
+                writeln!(out, "        local-ip {}", quote(lip)).ok();
+            }
+            if let Some(rip) = &tun.remote_ip {
+                writeln!(out, "        remote-ip {}", quote(rip)).ok();
+            }
+            for addr in &tun.address {
+                writeln!(out, "        address {}", quote(addr)).ok();
+            }
+            if let Some(k) = tun.key {
+                writeln!(out, "        key {k}").ok();
+            }
+            if let Some(vni) = tun.vni {
+                writeln!(out, "        vni {vni}").ok();
+            }
+            if let Some(port) = tun.port {
+                writeln!(out, "        port {port}").ok();
+            }
+            if let Some(ttl) = tun.ttl {
+                writeln!(out, "        ttl {ttl}").ok();
+            }
+            if let Some(mtu) = tun.mtu {
+                writeln!(out, "        mtu {mtu}").ok();
+            }
+            if tun.disable {
+                writeln!(out, "        disable").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
         if !config.routing.bfd.peer.is_empty() {
             writeln!(out, "    bfd {{").ok();
             for (pip, bp) in &config.routing.bfd.peer {
@@ -1037,6 +1108,41 @@ pub fn render_curly(config: &Config) -> String {
                     writeln!(out, "            disable").ok();
                 }
                 writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        for (name, tun) in &config.interfaces.tunnel {
+            writeln!(out, "    tunnel {name} {{").ok();
+            if let Some(desc) = &tun.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            writeln!(out, "        encapsulation {}", tun.encapsulation.as_str()).ok();
+            if let Some(lip) = &tun.local_ip {
+                writeln!(out, "        local-ip {}", quote(lip)).ok();
+            }
+            if let Some(rip) = &tun.remote_ip {
+                writeln!(out, "        remote-ip {}", quote(rip)).ok();
+            }
+            for addr in &tun.address {
+                writeln!(out, "        address {}", quote(addr)).ok();
+            }
+            if let Some(k) = tun.key {
+                writeln!(out, "        key {k}").ok();
+            }
+            if let Some(vni) = tun.vni {
+                writeln!(out, "        vni {vni}").ok();
+            }
+            if let Some(port) = tun.port {
+                writeln!(out, "        port {port}").ok();
+            }
+            if let Some(ttl) = tun.ttl {
+                writeln!(out, "        ttl {ttl}").ok();
+            }
+            if let Some(mtu) = tun.mtu {
+                writeln!(out, "        mtu {mtu}").ok();
+            }
+            if tun.disable {
+                writeln!(out, "        disable").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -1872,6 +1978,44 @@ pub fn render_commands(config: &Config) -> String {
             for ip in &peer.allowed_ips {
                 writeln!(out, "set interfaces wireguard {name} peer {pname} allowed-ips {}", quote(ip)).ok();
             }
+        }
+    }
+    for (name, tun) in &config.interfaces.tunnel {
+        if let Some(desc) = &tun.description {
+            writeln!(out, "set interfaces tunnel {name} description {}", quote(desc)).ok();
+        }
+        writeln!(
+            out,
+            "set interfaces tunnel {name} encapsulation {}",
+            tun.encapsulation.as_str()
+        )
+        .ok();
+        if let Some(lip) = &tun.local_ip {
+            writeln!(out, "set interfaces tunnel {name} local-ip {}", quote(lip)).ok();
+        }
+        if let Some(rip) = &tun.remote_ip {
+            writeln!(out, "set interfaces tunnel {name} remote-ip {}", quote(rip)).ok();
+        }
+        for addr in &tun.address {
+            writeln!(out, "set interfaces tunnel {name} address {}", quote(addr)).ok();
+        }
+        if let Some(k) = tun.key {
+            writeln!(out, "set interfaces tunnel {name} key {k}").ok();
+        }
+        if let Some(vni) = tun.vni {
+            writeln!(out, "set interfaces tunnel {name} vni {vni}").ok();
+        }
+        if let Some(port) = tun.port {
+            writeln!(out, "set interfaces tunnel {name} port {port}").ok();
+        }
+        if let Some(ttl) = tun.ttl {
+            writeln!(out, "set interfaces tunnel {name} ttl {ttl}").ok();
+        }
+        if let Some(mtu) = tun.mtu {
+            writeln!(out, "set interfaces tunnel {name} mtu {mtu}").ok();
+        }
+        if tun.disable {
+            writeln!(out, "set interfaces tunnel {name} disable").ok();
         }
     }
 

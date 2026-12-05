@@ -518,6 +518,7 @@ async function renderTab() {
   for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.bridge) || {})) ifSet.add(n);
   for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.bonding) || {})) ifSet.add(n);
   for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.wireguard) || {})) ifSet.add(n);
+  for (const n of Object.keys((cfg && cfg.interfaces && cfg.interfaces.tunnel) || {})) ifSet.add(n);
   window._allIfs = Array.from(ifSet).filter(n => !n.startsWith('ifb')).sort();
   window._allZones = Array.from(new Set(['local', ...Object.keys((cfg && cfg.firewall && cfg.firewall.zones) || {})])).sort();
   window._allPools = Object.keys((cfg && cfg.service && cfg.service.dhcp_server && cfg.service.dhcp_server.network) || {}).sort();
@@ -584,10 +585,17 @@ async function renderTab() {
         const txt = esc(ips.join(', ')) || (r.isDhcp ? '<span style="color:var(--muted)">pending</span>' : '-');
         return (r.isDhcp ? '<span class="pill ok" style="margin-right:4px">DHCP</span>' : '') + txt;
       };
+      const tunCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.tunnel) || {});
+      window._tunCfg = Object.fromEntries(tunCfg);
       c.innerHTML = `<div class="card">
         ${cardHdr('Ethernet &amp; VLAN Interfaces', `<button class="icon-btn primary" title="Add Interface" onclick="openIfModal()">+</button>`)}
         <table><thead><tr><th>Interface</th><th>Description</th><th>State</th><th>MAC</th><th>MTU</th><th>Addresses</th><th class="act-col"></th></tr></thead>
-        <tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.desc) || '<span style="color:var(--muted)">-</span>'}</td><td class="${r.up?'badge-up':'badge-down'}">${r.disable?'DISABLED':(r.up?'UP':'DOWN')}</td><td>${esc(r.mac)}</td><td>${r.mtu||'-'}</td><td>${fmtAddrs(r)}</td>${rowActs(`openIfModal('${esc(r.name)}')`, `confirmDelIf('${esc(r.name)}')`)}</tr>`).join('')}</tbody></table></div>`;
+        <tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.desc) || '<span style="color:var(--muted)">-</span>'}</td><td class="${r.up?'badge-up':'badge-down'}">${r.disable?'DISABLED':(r.up?'UP':'DOWN')}</td><td>${esc(r.mac)}</td><td>${r.mtu||'-'}</td><td>${fmtAddrs(r)}</td>${rowActs(`openIfModal('${esc(r.name)}')`, `confirmDelIf('${esc(r.name)}')`)}</tr>`).join('')}</tbody></table></div>
+        <div class="card">
+          ${cardHdr('Overlay Tunnels (GRE / VTI / VXLAN)', `<button class="icon-btn primary" title="Add Tunnel" onclick="openTunnelModal()">+</button>`)}
+          <table><thead><tr><th>Interface</th><th>Encap</th><th>Local IP</th><th>Remote IP</th><th>Addresses</th><th>Key / VNI</th><th>MTU</th><th class="act-col"></th></tr></thead>
+          <tbody>${tunCfg.map(([n, t]) => `<tr><td>${esc(n)}</td><td>${esc((t.encapsulation||'gre').toUpperCase())}</td><td>${esc(t.local_ip||'-')}</td><td>${esc(t.remote_ip||'-')}</td><td>${esc((t.address||[]).join(', ')||'-')}</td><td>${t.vni ?? t.key ?? '-'}</td><td>${t.mtu||'-'}</td>${rowActs(`openTunnelModal('${esc(n)}')`, `confirmDelPath('Delete tunnel ${esc(n)}?', ['interfaces','tunnel','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="8">No overlay tunnels configured</td></tr>'}</tbody></table>
+        </div>`;
     } else if (activeTab === 'l2') {
       const brCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.bridge) || {});
       const bondCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.bonding) || {});
@@ -1470,6 +1478,43 @@ function openWgModal(n = '') {
     if (p) await stageSetPath([...base, 'listen-port', p], true);
     if (k) await stageSetPath([...base, 'private-key', k], true);
     toast(`Staged WireGuard ${name}`);
+    await renderTab();
+  });
+}
+
+function openTunnelModal(n = '') {
+  const t = n ? (window._tunCfg || {})[n] : null;
+  const body = fld('Interface', 'm-tun-if', n, 'tun0')
+    + selFld('Encapsulation', 'm-tun-encap', t?.encapsulation || 'gre', ['gre', 'vti', 'vxlan'])
+    + fld('Local IP', 'm-tun-lip', t?.local_ip || '', '203.0.113.1')
+    + fld('Remote IP', 'm-tun-rip', t?.remote_ip || '', '198.51.100.1')
+    + fld('Addresses (comma-sep)', 'm-tun-addr', t ? (t.address || []).join(', ') : '', '10.255.0.1/30', 'full')
+    + fld('Key (GRE/VTI)', 'm-tun-key', t?.key ?? '', '100')
+    + fld('VNI (VXLAN)', 'm-tun-vni', t?.vni ?? '', '1000')
+    + fld('Port (VXLAN)', 'm-tun-port', t?.port ?? '', '4789')
+    + fld('TTL', 'm-tun-ttl', t?.ttl ?? '', '64')
+    + fld('MTU', 'm-tun-mtu', t?.mtu ?? '', '1476')
+    + fld('Description', 'm-tun-desc', t?.description || '', 'Site-to-site tunnel', 'full')
+    + chkFld('Disable interface', 'm-tun-dis', !!t?.disable);
+  openFormModal(n ? `Edit Tunnel ${n}` : 'Add Overlay Tunnel', body, async () => {
+    const name = val('m-tun-if'), encap = val('m-tun-encap'), lip = val('m-tun-lip'), rip = val('m-tun-rip');
+    const addr = val('m-tun-addr'), key = val('m-tun-key'), vni = val('m-tun-vni'), port = val('m-tun-port');
+    const ttl = val('m-tun-ttl'), mtu = val('m-tun-mtu'), desc = val('m-tun-desc'), dis = document.getElementById('m-tun-dis').checked;
+    if (!name) throw new Error('Interface name required');
+    const base = ['interfaces', 'tunnel', name];
+    await stageSetPath([...base, 'encapsulation', encap], true);
+    if (lip) await stageSetPath([...base, 'local-ip', lip], true); else if (t?.local_ip) await stageDelPath([...base, 'local-ip']);
+    if (rip) await stageSetPath([...base, 'remote-ip', rip], true); else if (t?.remote_ip) await stageDelPath([...base, 'remote-ip']);
+    if (t && (t.address || []).length) await stageDelPath([...base, 'address']);
+    if (addr) for (const a of addr.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'address', a], true);
+    if (key) await stageSetPath([...base, 'key', key], true); else if (t?.key != null) await stageDelPath([...base, 'key']);
+    if (vni) await stageSetPath([...base, 'vni', vni], true); else if (t?.vni != null) await stageDelPath([...base, 'vni']);
+    if (port) await stageSetPath([...base, 'port', port], true); else if (t?.port != null) await stageDelPath([...base, 'port']);
+    if (ttl) await stageSetPath([...base, 'ttl', ttl], true); else if (t?.ttl != null) await stageDelPath([...base, 'ttl']);
+    if (mtu) await stageSetPath([...base, 'mtu', mtu], true); else if (t?.mtu != null) await stageDelPath([...base, 'mtu']);
+    if (desc) await stageSetPath([...base, 'description', desc], true); else if (t?.description) await stageDelPath([...base, 'description']);
+    if (dis) await stageSetPath([...base, 'disable', 'true'], true); else if (t?.disable) await stageDelPath([...base, 'disable']);
+    toast(`Staged tunnel ${name}`);
     await renderTab();
   });
 }

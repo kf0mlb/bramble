@@ -3,13 +3,19 @@
 use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use bramble_config::schema::{BondHashPolicy, BondingMode, LacpRate, VlanConfig};
+use bramble_config::schema::{
+    BondHashPolicy, BondingMode, LacpRate, TunnelConfig, TunnelEncap, VlanConfig,
+};
 use bramble_config::Config;
 use futures::TryStreamExt;
 use ipnetwork::IpNetwork;
 use netlink_packet_route::address::AddressAttribute;
-use netlink_packet_route::link::{InfoKind, LinkAttribute, LinkFlag, LinkInfo, LinkMessage};
+use netlink_packet_route::link::{
+    InfoData, InfoGreTun, InfoKind, InfoVti, InfoVxlan, LinkAttribute, LinkFlag, LinkInfo,
+    LinkMessage,
+};
 use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteProtocol};
+use netlink_packet_utils::nla::DefaultNla;
 use rtnetlink::{Handle, new_connection};
 
 use crate::{DataplaneError, InterfaceStatus, RouteStatus};
@@ -730,6 +736,9 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
         }
     }
 
+    // 3c. Reconcile overlay tunnel interfaces (GRE, VTI, VXLAN).
+    reconcile_tunnel_interfaces(&handle, config).await?;
+
     // 4. Withdraw stale Bramble-managed static/ECMP routes, then reconcile static routes & ECMP.
     withdraw_stale_static_and_ecmp_routes(&handle, config).await?;
     for (prefix_str, route_cfg) in &config.routing.r#static {
@@ -1307,4 +1316,242 @@ pub async fn withdraw_dynamic_route_async(
         }
     }
     Ok(())
+}
+
+// Kernel `<linux/if_tunnel.h>` IFLA_GRE_* / IFLA_VTI_* NLA attribute types.
+const IFLA_GRE_IKEY: u16 = 2;
+const IFLA_GRE_OKEY: u16 = 3;
+const IFLA_GRE_LOCAL: u16 = 4;
+const IFLA_GRE_REMOTE: u16 = 5;
+const IFLA_GRE_TTL: u16 = 6;
+
+const IFLA_VTI_IKEY: u16 = 2;
+const IFLA_VTI_OKEY: u16 = 3;
+const IFLA_VTI_LOCAL: u16 = 4;
+const IFLA_VTI_REMOTE: u16 = 5;
+
+fn parse_tunnel_ipv4(name: &str, field: &str, raw: &str) -> Result<Ipv4Addr, DataplaneError> {
+    raw.parse::<Ipv4Addr>()
+        .map_err(|_| DataplaneError::Netlink(format!("tunnel {name} invalid {field} `{raw}`")))
+}
+
+fn build_tunnel_link_info(
+    name: &str,
+    tun: &TunnelConfig,
+) -> Result<(InfoKind, InfoData), DataplaneError> {
+    match tun.encapsulation {
+        TunnelEncap::Gre => {
+            let mut nlas = Vec::new();
+            if let Some(k) = tun.key {
+                let bytes = k.to_be_bytes().to_vec();
+                nlas.push(InfoGreTun::Other(DefaultNla::new(IFLA_GRE_IKEY, bytes.clone())));
+                nlas.push(InfoGreTun::Other(DefaultNla::new(IFLA_GRE_OKEY, bytes)));
+            }
+            if let Some(lip) = &tun.local_ip {
+                let ip = parse_tunnel_ipv4(name, "local-ip", lip)?;
+                nlas.push(InfoGreTun::Other(DefaultNla::new(
+                    IFLA_GRE_LOCAL,
+                    ip.octets().to_vec(),
+                )));
+            }
+            if let Some(rip) = &tun.remote_ip {
+                let ip = parse_tunnel_ipv4(name, "remote-ip", rip)?;
+                nlas.push(InfoGreTun::Other(DefaultNla::new(
+                    IFLA_GRE_REMOTE,
+                    ip.octets().to_vec(),
+                )));
+            }
+            if let Some(ttl) = tun.ttl {
+                nlas.push(InfoGreTun::Other(DefaultNla::new(IFLA_GRE_TTL, vec![ttl])));
+            }
+            Ok((InfoKind::Gre, InfoData::GreTun(nlas)))
+        }
+        TunnelEncap::Vti => {
+            let mut nlas = Vec::new();
+            if let Some(k) = tun.key {
+                let bytes = k.to_be_bytes().to_vec();
+                nlas.push(InfoVti::Other(DefaultNla::new(IFLA_VTI_IKEY, bytes.clone())));
+                nlas.push(InfoVti::Other(DefaultNla::new(IFLA_VTI_OKEY, bytes)));
+            }
+            if let Some(lip) = &tun.local_ip {
+                let ip = parse_tunnel_ipv4(name, "local-ip", lip)?;
+                nlas.push(InfoVti::Other(DefaultNla::new(
+                    IFLA_VTI_LOCAL,
+                    ip.octets().to_vec(),
+                )));
+            }
+            if let Some(rip) = &tun.remote_ip {
+                let ip = parse_tunnel_ipv4(name, "remote-ip", rip)?;
+                nlas.push(InfoVti::Other(DefaultNla::new(
+                    IFLA_VTI_REMOTE,
+                    ip.octets().to_vec(),
+                )));
+            }
+            Ok((InfoKind::Vti, InfoData::Vti(nlas)))
+        }
+        TunnelEncap::Vxlan => {
+            let mut nlas = vec![InfoVxlan::Id(tun.vni.unwrap_or(0))];
+            if let Some(lip) = &tun.local_ip {
+                let ip = parse_tunnel_ipv4(name, "local-ip", lip)?;
+                nlas.push(InfoVxlan::Local(ip.octets().to_vec()));
+            }
+            if let Some(rip) = &tun.remote_ip {
+                let ip = parse_tunnel_ipv4(name, "remote-ip", rip)?;
+                nlas.push(InfoVxlan::Group(ip.octets().to_vec()));
+            }
+            if let Some(ttl) = tun.ttl {
+                nlas.push(InfoVxlan::Ttl(ttl));
+            }
+            if let Some(port) = tun.port {
+                nlas.push(InfoVxlan::Port(port));
+            }
+            Ok((InfoKind::Vxlan, InfoData::Vxlan(nlas)))
+        }
+    }
+}
+
+async fn reconcile_tunnel_interfaces(
+    handle: &Handle,
+    config: &Config,
+) -> Result<(), DataplaneError> {
+    let links = get_all_links(handle).await?;
+    for link in &links {
+        let is_tunnel = link.attributes.iter().any(|attr| {
+            matches!(
+                attr,
+                LinkAttribute::LinkInfo(infos)
+                    if infos.iter().any(|i| matches!(
+                        i,
+                        LinkInfo::Kind(InfoKind::Gre | InfoKind::Vti | InfoKind::Vxlan)
+                    ))
+            )
+        });
+        if is_tunnel
+            && let Some(name) = link_name(link)
+            && !config.interfaces.tunnel.contains_key(&name)
+        {
+            let _ = handle.link().del(link.header.index).execute().await;
+        }
+    }
+
+    for (tun_name, tun) in &config.interfaces.tunnel {
+        let (expected_kind, info_data) = build_tunnel_link_info(tun_name, tun)?;
+        let links = get_all_links(handle).await?;
+        let existing_idx = match links
+            .iter()
+            .find(|l| link_name(l).as_deref() == Some(tun_name.as_str()))
+        {
+            Some(existing) => {
+                let same_kind = existing.attributes.iter().any(|attr| {
+                    matches!(
+                        attr,
+                        LinkAttribute::LinkInfo(infos)
+                            if infos.iter().any(|i| matches!(i, LinkInfo::Kind(k) if *k == expected_kind))
+                    )
+                });
+                if same_kind {
+                    Some(existing.header.index)
+                } else {
+                    let _ = handle.link().del(existing.header.index).execute().await;
+                    None
+                }
+            }
+            None => None,
+        };
+
+        let tun_idx = match existing_idx {
+            Some(idx) => idx,
+            None => {
+                let mut req = handle.link().add().name(tun_name.clone());
+                req.message_mut().attributes.push(LinkAttribute::LinkInfo(vec![
+                    LinkInfo::Kind(expected_kind),
+                    LinkInfo::Data(info_data),
+                ]));
+                req.execute().await.map_err(|e| {
+                    DataplaneError::Netlink(format!("create tunnel {tun_name}: {e}"))
+                })?;
+                let after = get_all_links(handle).await?;
+                after
+                    .iter()
+                    .find(|l| link_name(l).as_deref() == Some(tun_name.as_str()))
+                    .ok_or_else(|| {
+                        DataplaneError::Netlink(format!("tunnel {tun_name} missing after add"))
+                    })?
+                    .header
+                    .index
+            }
+        };
+
+        let links = get_all_links(handle).await?;
+        if let Some(tun_link) = links.iter().find(|l| l.header.index == tun_idx)
+            && tun.mtu.is_some()
+        {
+            apply_mac_and_mtu(handle, tun_idx, tun_name, tun_link, None, tun.mtu).await?;
+        }
+
+        if tun.disable {
+            handle
+                .link()
+                .set(tun_idx)
+                .down()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("down {tun_name}: {e}")))?;
+        } else {
+            handle
+                .link()
+                .set(tun_idx)
+                .up()
+                .execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("up {tun_name}: {e}")))?;
+            sync_addresses(handle, tun_idx, &tun.address).await?;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_tunnel_link_info_covers_gre_vti_vxlan() {
+        let gre = TunnelConfig {
+            encapsulation: TunnelEncap::Gre,
+            local_ip: Some("192.0.2.1".into()),
+            remote_ip: Some("198.51.100.1".into()),
+            key: Some(42),
+            ttl: Some(64),
+            ..Default::default()
+        };
+        let (kind, data) = build_tunnel_link_info("tun0", &gre).unwrap();
+        assert_eq!(kind, InfoKind::Gre);
+        assert!(matches!(data, InfoData::GreTun(nlas) if nlas.len() == 5));
+
+        let vti = TunnelConfig {
+            encapsulation: TunnelEncap::Vti,
+            local_ip: Some("192.0.2.1".into()),
+            remote_ip: Some("198.51.100.1".into()),
+            key: Some(100),
+            ..Default::default()
+        };
+        let (kind, data) = build_tunnel_link_info("vti0", &vti).unwrap();
+        assert_eq!(kind, InfoKind::Vti);
+        assert!(matches!(data, InfoData::Vti(nlas) if nlas.len() == 4));
+
+        let vxlan = TunnelConfig {
+            encapsulation: TunnelEncap::Vxlan,
+            local_ip: Some("192.0.2.1".into()),
+            remote_ip: Some("198.51.100.1".into()),
+            vni: Some(1000),
+            port: Some(4789),
+            ttl: Some(64),
+            ..Default::default()
+        };
+        let (kind, data) = build_tunnel_link_info("vxlan0", &vxlan).unwrap();
+        assert_eq!(kind, InfoKind::Vxlan);
+        assert!(matches!(data, InfoData::Vxlan(nlas) if nlas.len() == 5));
+    }
 }

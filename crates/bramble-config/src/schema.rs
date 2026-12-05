@@ -497,6 +497,59 @@ impl Config {
             check_mtu(&format!("wireguard `{wg_name}`"), wg.mtu)?;
         }
 
+        for (tun_name, tun) in &self.interfaces.tunnel {
+            check_mtu(&format!("tunnel `{tun_name}`"), tun.mtu)?;
+            if let Some(lip) = &tun.local_ip
+                && lip.parse::<std::net::Ipv4Addr>().is_err()
+            {
+                return Err(ConfigError::Validation(format!(
+                    "tunnel `{tun_name}` local-ip `{lip}` is not a valid IPv4 address"
+                )));
+            }
+            if let Some(rip) = &tun.remote_ip
+                && rip.parse::<std::net::Ipv4Addr>().is_err()
+            {
+                return Err(ConfigError::Validation(format!(
+                    "tunnel `{tun_name}` remote-ip `{rip}` is not a valid IPv4 address"
+                )));
+            }
+            for addr in &tun.address {
+                let Some((ip, pfx)) = addr.split_once('/') else {
+                    return Err(ConfigError::Validation(format!(
+                        "tunnel `{tun_name}` address `{addr}` must be in CIDR notation"
+                    )));
+                };
+                let parsed_ip: std::net::IpAddr = ip.parse().map_err(|_| {
+                    ConfigError::Validation(format!(
+                        "tunnel `{tun_name}` address `{addr}` has invalid IP"
+                    ))
+                })?;
+                let pfx_num: u8 = pfx.parse().map_err(|_| {
+                    ConfigError::Validation(format!(
+                        "tunnel `{tun_name}` address `{addr}` has invalid prefix length"
+                    ))
+                })?;
+                let max_pfx = if parsed_ip.is_ipv4() { 32 } else { 128 };
+                if pfx_num > max_pfx {
+                    return Err(ConfigError::Validation(format!(
+                        "tunnel `{tun_name}` address `{addr}` prefix out of range"
+                    )));
+                }
+            }
+            if let Some(vni) = tun.vni
+                && vni > 16_777_215
+            {
+                return Err(ConfigError::Validation(format!(
+                    "tunnel `{tun_name}` vni `{vni}` must be between 0 and 16777215"
+                )));
+            }
+            if !tun.disable && tun.encapsulation == TunnelEncap::Vxlan && tun.vni.is_none() {
+                return Err(ConfigError::Validation(format!(
+                    "vxlan tunnel `{tun_name}` requires `vni` when enabled"
+                )));
+            }
+        }
+
         // Validate PPPoE instances (unique unit numbers across all interfaces, MTU <= 1492).
         let mut pppoe_units: HashMap<u16, String> = HashMap::new();
         let mut check_pppoe = |parent: &str, map: &BTreeMap<u16, PppoeConfig>| -> Result<(), ConfigError> {
@@ -993,6 +1046,7 @@ pub struct InterfacesConfig {
     pub bonding: BTreeMap<String, BondingConfig>,
     pub bridge: BTreeMap<String, BridgeConfig>,
     pub wireguard: BTreeMap<String, WireGuardConfig>,
+    pub tunnel: BTreeMap<String, TunnelConfig>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1273,6 +1327,52 @@ pub struct WireGuardPeerConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persistent_keepalive: Option<u16>,
     pub allowed_ips: Vec<String>,
+}
+
+/// Encapsulation protocol for an overlay tunnel interface (`interfaces tunnel <name>`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelEncap {
+    #[default]
+    Gre,
+    Vti,
+    Vxlan,
+}
+
+impl TunnelEncap {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gre => "gre",
+            Self::Vti => "vti",
+            Self::Vxlan => "vxlan",
+        }
+    }
+}
+
+/// Overlay tunnel interface configuration (`gre`, `vti`, `vxlan`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TunnelConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub encapsulation: TunnelEncap,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_ip: Option<String>,
+    pub address: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vni: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
 }
 
 /// Zone-based firewall configuration.

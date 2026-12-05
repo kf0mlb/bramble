@@ -6,7 +6,8 @@ use crate::schema::{
     BondHashPolicy, BondingConfig, BondingMode, BridgeConfig, Config, ConfigError, DestNatRule,
     DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig, FirewallAction, FirewallRule, LacpRate,
     NetwatchMode, PolicyConfig, PolicyRouteRule, PppoeAuto, PppoeConfig, SourceNatRule,
-    StaticRouteConfig, VlanConfig, WireGuardConfig, WireGuardPeerConfig, ZoneConfig,
+    StaticRouteConfig, TunnelConfig, TunnelEncap, VlanConfig, WireGuardConfig, WireGuardPeerConfig,
+    ZoneConfig,
     hash_password, normalize_mac, validate_cidr, validate_interface_address, validate_ip,
 };
 
@@ -636,6 +637,104 @@ fn set_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 other => return Err(ConfigError::InvalidPath(format!("wireguard {other}"))),
             }
         }
+        "tunnel" => {
+            let ifname = need(path, 1, "tunnel interface name")?.to_owned();
+            let tun = config
+                .interfaces
+                .tunnel
+                .entry(ifname)
+                .or_insert_with(TunnelConfig::default);
+            match need(path, 2, "tunnel property")? {
+                "description" => tun.description = Some(need(path, 3, "description")?.to_owned()),
+                "encapsulation" => {
+                    tun.encapsulation = match need(path, 3, "encapsulation")?.to_lowercase().as_str() {
+                        "gre" => TunnelEncap::Gre,
+                        "vti" => TunnelEncap::Vti,
+                        "vxlan" => TunnelEncap::Vxlan,
+                        other => {
+                            return Err(ConfigError::InvalidValue {
+                                field: "tunnel encapsulation".into(),
+                                value: other.to_owned(),
+                                reason: "must be `gre`, `vti`, or `vxlan`".into(),
+                            });
+                        }
+                    };
+                }
+                "local-ip" => {
+                    let ip = need(path, 3, "local-ip")?;
+                    ip.parse::<std::net::Ipv4Addr>().map_err(|_| {
+                        ConfigError::InvalidValue {
+                            field: "tunnel local-ip".into(),
+                            value: ip.to_owned(),
+                            reason: "is not a valid IPv4 address".into(),
+                        }
+                    })?;
+                    tun.local_ip = Some(ip.to_owned());
+                }
+                "remote-ip" => {
+                    let ip = need(path, 3, "remote-ip")?;
+                    ip.parse::<std::net::Ipv4Addr>().map_err(|_| {
+                        ConfigError::InvalidValue {
+                            field: "tunnel remote-ip".into(),
+                            value: ip.to_owned(),
+                            reason: "is not a valid IPv4 address".into(),
+                        }
+                    })?;
+                    tun.remote_ip = Some(ip.to_owned());
+                }
+                "address" => {
+                    let addr = need(path, 3, "address")?;
+                    validate_cidr("tunnel address", addr)?;
+                    push_unique(&mut tun.address, addr);
+                }
+                "key" => {
+                    let raw = need(path, 3, "key")?;
+                    let val: u32 = raw.parse().map_err(|_| {
+                        ConfigError::InvalidValue {
+                            field: "tunnel key".into(),
+                            value: raw.to_owned(),
+                            reason: "must be a u32".into(),
+                        }
+                    })?;
+                    tun.key = Some(val);
+                }
+                "vni" => {
+                    let raw = need(path, 3, "vni")?;
+                    let val: u32 = raw.parse().map_err(|_| {
+                        ConfigError::InvalidValue {
+                            field: "tunnel vni".into(),
+                            value: raw.to_owned(),
+                            reason: "must be 0-16777215".into(),
+                        }
+                    })?;
+                    if val > 16_777_215 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "tunnel vni".into(),
+                            value: val.to_string(),
+                            reason: "must be 0-16777215".into(),
+                        });
+                    }
+                    tun.vni = Some(val);
+                }
+                "port" => {
+                    tun.port = Some(parse_port_u16("tunnel port", need(path, 3, "port")?)?);
+                }
+                "ttl" => {
+                    let raw = need(path, 3, "ttl")?;
+                    let val: u8 = raw.parse().map_err(|_| {
+                        ConfigError::InvalidValue {
+                            field: "tunnel ttl".into(),
+                            value: raw.to_owned(),
+                            reason: "must be 0-255".into(),
+                        }
+                    })?;
+                    tun.ttl = Some(val);
+                }
+                "mtu" => tun.mtu = Some(parse_mtu(need(path, 3, "mtu")?)?),
+                "disable" => tun.disable = parse_bool_flag(path, 3, "tunnel disable")?,
+                other => return Err(ConfigError::InvalidPath(format!("tunnel {other}"))),
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("interfaces {other}"))),
     }
     Ok(())
@@ -789,6 +888,33 @@ fn delete_interfaces(config: &mut Config, path: &[String]) -> Result<(), ConfigE
                         }
                     }
                     other => return Err(ConfigError::InvalidPath(format!("wireguard {other}"))),
+                }
+            }
+        }
+        "tunnel" => {
+            let ifname = need(path, 1, "tunnel interface name")?;
+            if path.len() == 2 {
+                config.interfaces.tunnel.remove(ifname);
+            } else if let Some(tun) = config.interfaces.tunnel.get_mut(ifname) {
+                match path[2].as_str() {
+                    "description" => tun.description = None,
+                    "encapsulation" => tun.encapsulation = TunnelEncap::Gre,
+                    "local-ip" => tun.local_ip = None,
+                    "remote-ip" => tun.remote_ip = None,
+                    "address" => {
+                        if let Some(addr) = path.get(3) {
+                            remove_item(&mut tun.address, addr);
+                        } else {
+                            tun.address.clear();
+                        }
+                    }
+                    "key" => tun.key = None,
+                    "vni" => tun.vni = None,
+                    "port" => tun.port = None,
+                    "ttl" => tun.ttl = None,
+                    "mtu" => tun.mtu = None,
+                    "disable" => tun.disable = false,
+                    other => return Err(ConfigError::InvalidPath(format!("tunnel {other}"))),
                 }
             }
         }
@@ -4024,6 +4150,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("bonding", "Link aggregation / LACP bond interface"),
             PathOption::new("bridge", "Layer-2 ethernet bridge interface"),
             PathOption::new("wireguard", "WireGuard VPN tunnel interface"),
+            PathOption::new("tunnel", "Overlay tunnel interface (GRE, VTI, VXLAN)"),
         ],
         ["interfaces", "ethernet"] => config
             .interfaces
@@ -4250,6 +4377,30 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
                     .collect()
             })
             .unwrap_or_default(),
+        ["interfaces", "tunnel"] => config
+            .interfaces
+            .tunnel
+            .keys()
+            .map(|k| PathOption::new(k, "Configured overlay tunnel interface"))
+            .collect(),
+        ["interfaces", "tunnel", _] => vec![
+            PathOption::new("description", "Tunnel description"),
+            PathOption::new("encapsulation", "Tunnel encapsulation (gre, vti, vxlan)"),
+            PathOption::new("local-ip", "Local underlay IPv4 address"),
+            PathOption::new("remote-ip", "Remote underlay IPv4 address"),
+            PathOption::new("address", "Tunnel CIDR address"),
+            PathOption::new("key", "GRE/VTI tunnel key (u32)"),
+            PathOption::new("vni", "VXLAN Network Identifier (0-16777215)"),
+            PathOption::new("port", "VXLAN UDP destination port (default 4789)"),
+            PathOption::new("ttl", "Outer IP TTL (0-255)"),
+            PathOption::new("mtu", "Tunnel MTU (68-9216)"),
+            PathOption::new("disable", "Administratively disable tunnel"),
+        ],
+        ["interfaces", "tunnel", _, "encapsulation"] => vec![
+            PathOption::new("gre", "Generic Routing Encapsulation (GRE)"),
+            PathOption::new("vti", "Virtual Tunnel Interface (IPsec route-based)"),
+            PathOption::new("vxlan", "Virtual Extensible LAN (VXLAN)"),
+        ],
         ["firewall"] => vec![
             PathOption::new("zone", "Security zone definitions and interface bindings"),
             PathOption::new("policy", "Zone-to-zone firewall policies and rules"),
@@ -5095,4 +5246,49 @@ pub fn complete_path(config: &Config, prefix: &[String]) -> Vec<String> {
         .into_iter()
         .map(|opt| opt.name)
         .collect()
+}
+
+#[cfg(test)]
+mod tunnel_tests {
+    use super::*;
+    use crate::render::{render_commands, render_curly};
+
+    #[test]
+    fn tunnel_set_validate_render_and_delete() {
+        let mut cfg = Config::default();
+        let sets: &[&[&str]] = &[
+            &["interfaces", "tunnel", "tun0", "encapsulation", "gre"],
+            &["interfaces", "tunnel", "tun0", "local-ip", "203.0.113.1"],
+            &["interfaces", "tunnel", "tun0", "remote-ip", "198.51.100.1"],
+            &["interfaces", "tunnel", "tun0", "address", "10.255.0.1/30"],
+            &["interfaces", "tunnel", "tun0", "key", "100"],
+            &["interfaces", "tunnel", "tun0", "ttl", "64"],
+            &["interfaces", "tunnel", "tun0", "mtu", "1476"],
+            &["interfaces", "tunnel", "tun0", "description", "HQ GRE"],
+            &["interfaces", "tunnel", "vxlan0", "encapsulation", "vxlan"],
+            &["interfaces", "tunnel", "vxlan0", "vni", "1000"],
+            &["interfaces", "tunnel", "vxlan0", "port", "4789"],
+            &["interfaces", "tunnel", "vti0", "encapsulation", "vti"],
+            &["interfaces", "tunnel", "vti0", "disable"],
+        ];
+        for path in sets {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        cfg.validate().unwrap();
+
+        let curly = render_curly(&cfg);
+        assert!(curly.contains("tunnel tun0 {"));
+        assert!(curly.contains("encapsulation gre"));
+        assert!(curly.contains("vni 1000"));
+        let cmds = render_commands(&cfg);
+        assert!(cmds.contains("set interfaces tunnel tun0 key 100"));
+        assert!(cmds.contains("set interfaces tunnel vti0 disable"));
+
+        let opts = complete_path(&cfg, &["interfaces".into(), "tunnel".into(), "tun0".into(), "encapsulation".into()]);
+        assert_eq!(opts, vec!["gre", "vti", "vxlan"]);
+
+        apply_delete(&mut cfg, &["interfaces".into(), "tunnel".into(), "vti0".into()]).unwrap();
+        assert!(!cfg.interfaces.tunnel.contains_key("vti0"));
+    }
 }
