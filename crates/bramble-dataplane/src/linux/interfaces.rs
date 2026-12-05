@@ -1364,7 +1364,7 @@ fn build_tunnel_link_info(
             if let Some(ttl) = tun.ttl {
                 nlas.push(InfoGreTun::Other(DefaultNla::new(IFLA_GRE_TTL, vec![ttl])));
             }
-            Ok((InfoKind::Gre, InfoData::GreTun(nlas)))
+            Ok((InfoKind::GreTun, InfoData::GreTun(nlas)))
         }
         TunnelEncap::Vti => {
             let mut nlas = Vec::new();
@@ -1422,7 +1422,7 @@ async fn reconcile_tunnel_interfaces(
                 LinkAttribute::LinkInfo(infos)
                     if infos.iter().any(|i| matches!(
                         i,
-                        LinkInfo::Kind(InfoKind::Gre | InfoKind::Vti | InfoKind::Vxlan)
+                        LinkInfo::Kind(InfoKind::GreTun | InfoKind::Vti | InfoKind::Vxlan)
                     ))
             )
         });
@@ -1527,7 +1527,7 @@ mod tests {
             ..Default::default()
         };
         let (kind, data) = build_tunnel_link_info("tun0", &gre).unwrap();
-        assert_eq!(kind, InfoKind::Gre);
+        assert_eq!(kind, InfoKind::GreTun);
         assert!(matches!(data, InfoData::GreTun(nlas) if nlas.len() == 5));
 
         let vti = TunnelConfig {
