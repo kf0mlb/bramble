@@ -342,7 +342,50 @@ impl Config {
                                 "firewall policy {from_zone}->{to_zone} rule {rnum} {side} references unknown geoip `{geo_name}`"
                             )));
                         }
+                        if let Some(fqdn_name) = &ep.fqdn
+                            && !self.firewall.fqdn.contains_key(fqdn_name)
+                        {
+                            return Err(ConfigError::Validation(format!(
+                                "firewall policy {from_zone}->{to_zone} rule {rnum} {side} references unknown fqdn `{fqdn_name}`"
+                            )));
+                        }
                     }
+                    if let Some(sched_name) = &rule.schedule
+                        && !self.firewall.schedule.contains_key(sched_name)
+                    {
+                        return Err(ConfigError::Validation(format!(
+                            "firewall policy {from_zone}->{to_zone} rule {rnum} references unknown schedule `{sched_name}`"
+                        )));
+                    }
+                }
+            }
+        }
+        for (name, fq) in &self.firewall.fqdn {
+            if fq.refresh_secs < 30 {
+                return Err(ConfigError::Validation(format!(
+                    "firewall fqdn `{name}` refresh-secs must be >= 30"
+                )));
+            }
+        }
+        for (name, sched) in &self.firewall.schedule {
+            for day in &sched.days {
+                if !matches!(
+                    day.as_str(),
+                    "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun"
+                ) {
+                    return Err(ConfigError::Validation(format!(
+                        "firewall schedule `{name}` invalid day `{day}` (expected mon..sun)"
+                    )));
+                }
+            }
+            for (lbl, t_opt) in [("start-time", &sched.start_time), ("stop-time", &sched.stop_time)]
+            {
+                if let Some(t) = t_opt
+                    && parse_hhmm(t).is_none()
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "firewall schedule `{name}` invalid {lbl} `{t}` (expected HH:MM)"
+                    )));
                 }
             }
         }
@@ -1190,6 +1233,10 @@ pub struct FirewallConfig {
     pub edl: BTreeMap<String, EdlConfig>,
     /// GeoIP / ASN-based prefix sets.
     pub geoip: BTreeMap<String, GeoIpConfig>,
+    /// FQDN-based firewall address objects (`firewall fqdn <name>`).
+    pub fqdn: BTreeMap<String, FqdnObjectConfig>,
+    /// Time-based firewall schedules (`firewall schedule <name>`).
+    pub schedule: BTreeMap<String, FirewallScheduleConfig>,
     /// Drop excessive new TCP SYN packets on input/forward chains.
     pub syn_flood_protection: bool,
     /// Drop bogon/martian source IPs arriving on WAN zone interfaces.
@@ -1236,6 +1283,54 @@ impl Default for EdlConfig {
             refresh_hours: 24,
             description: None,
         }
+    }
+}
+
+/// FQDN-based firewall address object (`firewall fqdn <name>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FqdnObjectConfig {
+    pub hostname: Vec<String>,
+    pub refresh_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Default for FqdnObjectConfig {
+    fn default() -> Self {
+        Self {
+            hostname: Vec::new(),
+            refresh_secs: 300,
+            description: None,
+        }
+    }
+}
+
+/// Time-based firewall schedule (`firewall schedule <name>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FirewallScheduleConfig {
+    pub days: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Parse `"HH:MM"` (24-hour) into minutes since midnight (`0..1440`).
+pub fn parse_hhmm(s: &str) -> Option<u16> {
+    let (hh_s, mm_s) = s.split_once(':')?;
+    if hh_s.len() != 2 || mm_s.len() != 2 {
+        return None;
+    }
+    let hh: u16 = hh_s.parse().ok()?;
+    let mm: u16 = mm_s.parse().ok()?;
+    if hh < 24 && mm < 60 {
+        Some(hh * 60 + mm)
+    } else {
+        None
     }
 }
 
@@ -1294,6 +1389,9 @@ pub struct FirewallRule {
     /// Optional packet rate limit (packets/sec) for this rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit_per_sec: Option<u32>,
+    /// Optional time-based schedule name (`firewall schedule <name>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1306,6 +1404,8 @@ pub struct RuleEndpoint {
     pub edl: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geoip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fqdn: Option<String>,
 }
 
 /// Source and destination NAT configuration.

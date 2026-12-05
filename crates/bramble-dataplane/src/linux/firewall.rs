@@ -993,11 +993,17 @@ fn add_policy_rule<'a>(
     if let Some(geo) = &cfg.source.geoip {
         obj_chains.push(format!("obj_geo_{geo}_s"));
     }
+    if let Some(fq) = &cfg.source.fqdn {
+        obj_chains.push(format!("obj_fqdn_{fq}_s"));
+    }
     if let Some(edl) = &cfg.destination.edl {
         obj_chains.push(format!("obj_edl_{edl}_d"));
     }
     if let Some(geo) = &cfg.destination.geoip {
         obj_chains.push(format!("obj_geo_{geo}_d"));
+    }
+    if let Some(fq) = &cfg.destination.fqdn {
+        obj_chains.push(format!("obj_fqdn_{fq}_d"));
     }
 
     let protos = expand_protocols(cfg.protocol.as_deref())?;

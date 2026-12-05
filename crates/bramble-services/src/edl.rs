@@ -454,3 +454,88 @@ fn fetch_geoip_prefixes(cfg: &GeoIpConfig) -> Result<(Vec<Ipv4Addr>, Vec<String>
 
     Ok((host_ips, cidrs))
 }
+
+/// Periodically resolve `firewall.fqdn` hostnames into `nf_tables` `fqdn_<name>` sets
+/// and re-reconcile firewall rules when `firewall.schedule` active windows transition.
+pub async fn run_fqdn_and_schedule_refresher(
+    config: bramble_config::Config,
+    logger: LogRingBuffer,
+) {
+    let has_fqdn = !config.firewall.fqdn.is_empty();
+    let has_sched = !config.firewall.schedule.is_empty();
+    if !has_fqdn && !has_sched {
+        return;
+    }
+
+    let min_fqdn_secs = config
+        .firewall
+        .fqdn
+        .values()
+        .map(|f| f.refresh_secs.max(30))
+        .min()
+        .unwrap_or(300);
+
+    let mut last_sched_state: BTreeMap<String, bool> = config
+        .firewall
+        .schedule
+        .iter()
+        .map(|(k, s)| (k.clone(), bramble_dataplane::plan::is_schedule_active_now(s)))
+        .collect();
+    let mut last_fqdn_refresh = std::time::Instant::now() - Duration::from_secs(min_fqdn_secs);
+
+    loop {
+        if has_fqdn && last_fqdn_refresh.elapsed() >= Duration::from_secs(min_fqdn_secs) {
+            let mut entries = Vec::with_capacity(config.firewall.fqdn.len());
+            for (name, fq) in &config.firewall.fqdn {
+                let mut host_ips = Vec::new();
+                for host in &fq.hostname {
+                    if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), 0)).await {
+                        for addr in addrs {
+                            if let std::net::IpAddr::V4(v4) = addr.ip()
+                                && !host_ips.contains(&v4)
+                            {
+                                host_ips.push(v4);
+                            }
+                        }
+                    }
+                }
+                entries.push(EdlDataplaneEntry {
+                    name: format!("fqdn_{name}"),
+                    host_ips,
+                    cidrs: Vec::new(),
+                });
+            }
+            if !entries.is_empty() {
+                if let Err(err) = apply_edl_sets(&entries) {
+                    if bramble_dataplane::is_supported() {
+                        logger.warn("fqdn", format!("failed to apply FQDN sets: {err}"));
+                    }
+                } else {
+                    logger.info("fqdn", format!("refreshed {} FQDN firewall set(s)", entries.len()));
+                }
+            }
+            last_fqdn_refresh = std::time::Instant::now();
+        }
+
+        if has_sched {
+            let cur: BTreeMap<String, bool> = config
+                .firewall
+                .schedule
+                .iter()
+                .map(|(k, s)| (k.clone(), bramble_dataplane::plan::is_schedule_active_now(s)))
+                .collect();
+            if cur != last_sched_state {
+                last_sched_state = cur;
+                if let Err(err) = bramble_dataplane::reconcile_firewall(&config)
+                    && bramble_dataplane::is_supported()
+                {
+                    logger.warn("schedule", format!("failed to re-apply scheduled firewall rules: {err}"));
+                } else {
+                    logger.info("schedule", "reconciled firewall rules on schedule transition");
+                }
+            }
+        }
+
+        sleep(Duration::from_secs(15)).await;
+    }
+}

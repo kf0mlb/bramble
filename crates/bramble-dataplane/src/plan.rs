@@ -148,6 +148,14 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
                 .map(|p| {
                     p.rules
                         .iter()
+                        .filter(|(_, r)| match &r.schedule {
+                            Some(sname) => config
+                                .firewall
+                                .schedule
+                                .get(sname)
+                                .is_some_and(is_schedule_active_now),
+                            None => true,
+                        })
                         .flat_map(|(id, r)| {
                             expand_rule_groups(&config.firewall.group, r)
                                 .into_iter()
@@ -199,6 +207,7 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         .map(|k| format!("edl_{k}"))
         .collect();
     object_names.extend(config.firewall.geoip.keys().map(|k| format!("geo_{k}")));
+    object_names.extend(config.firewall.fqdn.keys().map(|k| format!("fqdn_{k}")));
 
     FirewallPlan {
         iface_to_zone,
@@ -211,6 +220,55 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         flowtable_offload: config.firewall.flowtable_offload,
         object_names,
     }
+}
+
+/// Check if a [`FirewallScheduleConfig`] is active at the given weekday (`"mon"`..`"sun"`) and minute of day (`0..1440`).
+pub fn is_schedule_active_at(
+    sched: &bramble_config::schema::FirewallScheduleConfig,
+    weekday: &str,
+    minute_of_day: u16,
+) -> bool {
+    if !sched.days.is_empty() && !sched.days.iter().any(|d| d.eq_ignore_ascii_case(weekday)) {
+        return false;
+    }
+    let start = sched
+        .start_time
+        .as_deref()
+        .and_then(bramble_config::schema::parse_hhmm);
+    let stop = sched
+        .stop_time
+        .as_deref()
+        .and_then(bramble_config::schema::parse_hhmm);
+    match (start, stop) {
+        (Some(s), Some(e)) => {
+            if s <= e {
+                minute_of_day >= s && minute_of_day < e
+            } else {
+                // Overnight window (e.g. 22:00 -> 06:00)
+                minute_of_day >= s || minute_of_day < e
+            }
+        }
+        (Some(s), None) => minute_of_day >= s,
+        (None, Some(e)) => minute_of_day < e,
+        (None, None) => true,
+    }
+}
+
+/// Check if a [`FirewallScheduleConfig`] is currently active in the system's local timezone.
+pub fn is_schedule_active_now(sched: &bramble_config::schema::FirewallScheduleConfig) -> bool {
+    use chrono::{Datelike, Local, Timelike, Weekday};
+    let now = Local::now();
+    let wd = match now.weekday() {
+        Weekday::Mon => "mon",
+        Weekday::Tue => "tue",
+        Weekday::Wed => "wed",
+        Weekday::Thu => "thu",
+        Weekday::Fri => "fri",
+        Weekday::Sat => "sat",
+        Weekday::Sun => "sun",
+    };
+    let minute = (now.hour() as u16) * 60 + (now.minute() as u16);
+    is_schedule_active_at(sched, wd, minute)
 }
 
 #[cfg(test)]
@@ -302,5 +360,28 @@ mod tests {
         let out = expand_rule_groups(&g, &rule(None, Some("@nope"), &[]));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].destination.address.as_deref(), Some("@nope"));
+    }
+
+    #[test]
+    fn fqdn_objects_and_firewall_schedules_evaluate_correctly() {
+        let sched = bramble_config::schema::FirewallScheduleConfig {
+            days: vec!["mon".into(), "fri".into()],
+            start_time: Some("09:00".into()),
+            stop_time: Some("17:00".into()),
+            description: None,
+        };
+        assert!(is_schedule_active_at(&sched, "mon", 9 * 60));
+        assert!(!is_schedule_active_at(&sched, "mon", 17 * 60));
+        assert!(!is_schedule_active_at(&sched, "tue", 12 * 60));
+
+        let overnight = bramble_config::schema::FirewallScheduleConfig {
+            days: Vec::new(),
+            start_time: Some("22:00".into()),
+            stop_time: Some("06:00".into()),
+            description: None,
+        };
+        assert!(is_schedule_active_at(&overnight, "wed", 23 * 60));
+        assert!(is_schedule_active_at(&overnight, "wed", 5 * 60));
+        assert!(!is_schedule_active_at(&overnight, "wed", 12 * 60));
     }
 }

@@ -367,6 +367,8 @@ pub fn render_curly(config: &Config) -> String {
         || !config.firewall.group.port_group.is_empty()
         || !config.firewall.edl.is_empty()
         || !config.firewall.geoip.is_empty()
+        || !config.firewall.fqdn.is_empty()
+        || !config.firewall.schedule.is_empty()
         || config.firewall.syn_flood_protection
         || config.firewall.wan_bogon_protection
         || config.firewall.flowtable_offload != crate::schema::FlowtableOffloadMode::Off
@@ -433,6 +435,7 @@ pub fn render_curly(config: &Config) -> String {
                         || !rule.source.port.is_empty()
                         || rule.source.edl.is_some()
                         || rule.source.geoip.is_some()
+                        || rule.source.fqdn.is_some()
                     {
                         writeln!(out, "            source {{").ok();
                         if let Some(addr) = &rule.source.address {
@@ -447,12 +450,16 @@ pub fn render_curly(config: &Config) -> String {
                         if let Some(geo) = &rule.source.geoip {
                             writeln!(out, "                geoip {}", quote(geo)).ok();
                         }
+                        if let Some(fq) = &rule.source.fqdn {
+                            writeln!(out, "                fqdn {}", quote(fq)).ok();
+                        }
                         writeln!(out, "            }}").ok();
                     }
                     if rule.destination.address.is_some()
                         || !rule.destination.port.is_empty()
                         || rule.destination.edl.is_some()
                         || rule.destination.geoip.is_some()
+                        || rule.destination.fqdn.is_some()
                     {
                         writeln!(out, "            destination {{").ok();
                         if let Some(addr) = &rule.destination.address {
@@ -467,6 +474,9 @@ pub fn render_curly(config: &Config) -> String {
                         if let Some(geo) = &rule.destination.geoip {
                             writeln!(out, "                geoip {}", quote(geo)).ok();
                         }
+                        if let Some(fq) = &rule.destination.fqdn {
+                            writeln!(out, "                fqdn {}", quote(fq)).ok();
+                        }
                         writeln!(out, "            }}").ok();
                     }
                     if rule.log {
@@ -474,6 +484,9 @@ pub fn render_curly(config: &Config) -> String {
                     }
                     if let Some(pps) = rule.rate_limit_per_sec {
                         writeln!(out, "            limit {pps}").ok();
+                    }
+                    if let Some(sched) = &rule.schedule {
+                        writeln!(out, "            schedule {}", quote(sched)).ok();
                     }
                     writeln!(out, "        }}").ok();
                 }
@@ -501,6 +514,35 @@ pub fn render_curly(config: &Config) -> String {
             }
             writeln!(out, "        refresh {}", geo.refresh_hours).ok();
             if let Some(desc) = &geo.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        for (name, fq) in &config.firewall.fqdn {
+            writeln!(out, "    fqdn {name} {{").ok();
+            for h in &fq.hostname {
+                writeln!(out, "        hostname {}", quote(h)).ok();
+            }
+            if fq.refresh_secs != 300 {
+                writeln!(out, "        refresh {}", fq.refresh_secs).ok();
+            }
+            if let Some(desc) = &fq.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        for (name, sched) in &config.firewall.schedule {
+            writeln!(out, "    schedule {name} {{").ok();
+            for d in &sched.days {
+                writeln!(out, "        days {}", quote(d)).ok();
+            }
+            if let Some(st) = &sched.start_time {
+                writeln!(out, "        start-time {}", quote(st)).ok();
+            }
+            if let Some(sp) = &sched.stop_time {
+                writeln!(out, "        stop-time {}", quote(sp)).ok();
+            }
+            if let Some(desc) = &sched.description {
                 writeln!(out, "        description {}", quote(desc)).ok();
             }
             writeln!(out, "    }}").ok();
@@ -1541,6 +1583,14 @@ pub fn render_commands(config: &Config) -> String {
                     )
                     .ok();
                 }
+                if let Some(fq) = &rule.source.fqdn {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} source fqdn {}",
+                        quote(fq)
+                    )
+                    .ok();
+                }
                 if let Some(addr) = &rule.destination.address {
                     writeln!(
                         out,
@@ -1573,6 +1623,14 @@ pub fn render_commands(config: &Config) -> String {
                     )
                     .ok();
                 }
+                if let Some(fq) = &rule.destination.fqdn {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} destination fqdn {}",
+                        quote(fq)
+                    )
+                    .ok();
+                }
                 if rule.log {
                     writeln!(
                         out,
@@ -1584,6 +1642,14 @@ pub fn render_commands(config: &Config) -> String {
                     writeln!(
                         out,
                         "set firewall policy from {from_z} to {to_z} rule {rnum} limit {pps}"
+                    )
+                    .ok();
+                }
+                if let Some(sched) = &rule.schedule {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} schedule {}",
+                        quote(sched)
                     )
                     .ok();
                 }
@@ -1624,6 +1690,31 @@ pub fn render_commands(config: &Config) -> String {
         writeln!(out, "set firewall geoip {name} refresh {}", geo.refresh_hours).ok();
         if let Some(desc) = &geo.description {
             writeln!(out, "set firewall geoip {name} description {}", quote(desc)).ok();
+        }
+    }
+    for (name, fq) in &config.firewall.fqdn {
+        for h in &fq.hostname {
+            writeln!(out, "set firewall fqdn {name} hostname {}", quote(h)).ok();
+        }
+        if fq.refresh_secs != 300 {
+            writeln!(out, "set firewall fqdn {name} refresh {}", fq.refresh_secs).ok();
+        }
+        if let Some(desc) = &fq.description {
+            writeln!(out, "set firewall fqdn {name} description {}", quote(desc)).ok();
+        }
+    }
+    for (name, sched) in &config.firewall.schedule {
+        for d in &sched.days {
+            writeln!(out, "set firewall schedule {name} days {}", quote(d)).ok();
+        }
+        if let Some(st) = &sched.start_time {
+            writeln!(out, "set firewall schedule {name} start-time {}", quote(st)).ok();
+        }
+        if let Some(sp) = &sched.stop_time {
+            writeln!(out, "set firewall schedule {name} stop-time {}", quote(sp)).ok();
+        }
+        if let Some(desc) = &sched.description {
+            writeln!(out, "set firewall schedule {name} description {}", quote(desc)).ok();
         }
     }
 

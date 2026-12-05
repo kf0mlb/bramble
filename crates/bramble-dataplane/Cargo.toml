@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 bramble-config.workspace = true
+chrono.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

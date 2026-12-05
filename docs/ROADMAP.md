@@ -124,7 +124,7 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 ## Milestone 12 — Enterprise Routing, HA & Observability (Post-1.0)
 - [x] Stateful Conntrack Sync (`ctnetlink` session replication across VRRP HA pairs)
 - [ ] ACME / Let's Encrypt automatic certificate provisioning for REST API & Web UI
-- [ ] FQDN-based firewall address objects & time-based firewall schedules
+- [x] FQDN-based firewall address objects & time-based firewall schedules
 - [ ] IPv6 dynamic routing (OSPFv3 RFC 5340 & MP-BGP IPv6 unicast RFC 4760)
 - [ ] BFD (RFC 5880) fast failover & BGP route-maps / prefix-lists / community policies
 - [ ] Overlay tunnel interfaces (`gre`, `vti`, `vxlan`) for route-based VPNs & dynamic routing

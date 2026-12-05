@@ -883,6 +883,9 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             }
                             rule.rate_limit_per_sec = Some(pps);
                         }
+                        "schedule" => {
+                            rule.schedule = Some(need(path, 8, "schedule name")?.to_owned());
+                        }
                         "source" => match need(path, 8, "source property")? {
                             "address" => {
                                 rule.source.address = Some(need(path, 9, "address")?.to_owned())
@@ -895,6 +898,9 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             }
                             "geoip" => {
                                 rule.source.geoip = Some(need(path, 9, "geoip name")?.to_owned())
+                            }
+                            "fqdn" => {
+                                rule.source.fqdn = Some(need(path, 9, "fqdn name")?.to_owned())
                             }
                             other => {
                                 return Err(ConfigError::InvalidPath(format!("source {other}")));
@@ -914,6 +920,10 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             "geoip" => {
                                 rule.destination.geoip =
                                     Some(need(path, 9, "geoip name")?.to_owned())
+                            }
+                            "fqdn" => {
+                                rule.destination.fqdn =
+                                    Some(need(path, 9, "fqdn name")?.to_owned())
                             }
                             other => {
                                 return Err(ConfigError::InvalidPath(format!(
@@ -1023,6 +1033,92 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                 }
             }
         }
+        "fqdn" => {
+            let name = need(path, 1, "fqdn object name")?.to_owned();
+            let entry = config.firewall.fqdn.entry(name).or_default();
+            if let Some(prop) = path.get(2) {
+                match prop.as_str() {
+                    "hostname" => {
+                        let host = need(path, 3, "hostname")?.to_ascii_lowercase();
+                        push_unique(&mut entry.hostname, &host);
+                    }
+                    "refresh" => {
+                        let raw = need(path, 3, "seconds (>= 30)")?;
+                        let secs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "firewall fqdn refresh".into(),
+                            value: raw.into(),
+                            reason: "expected integer seconds >= 30".into(),
+                        })?;
+                        if secs < 30 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall fqdn refresh".into(),
+                                value: raw.into(),
+                                reason: "must be >= 30".into(),
+                            });
+                        }
+                        entry.refresh_secs = secs;
+                    }
+                    "description" => {
+                        if path.len() < 4 {
+                            return Err(ConfigError::MissingValue("description".into()));
+                        }
+                        entry.description = Some(path[3..].join(" "));
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("fqdn {other}"))),
+                }
+            }
+        }
+        "schedule" => {
+            let name = need(path, 1, "schedule name")?.to_owned();
+            let entry = config.firewall.schedule.entry(name).or_default();
+            if let Some(prop) = path.get(2) {
+                match prop.as_str() {
+                    "days" => {
+                        let day = need(path, 3, "weekday (mon..sun)")?.to_ascii_lowercase();
+                        if !matches!(
+                            day.as_str(),
+                            "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun"
+                        ) {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall schedule days".into(),
+                                value: day,
+                                reason: "expected mon, tue, wed, thu, fri, sat, or sun".into(),
+                            });
+                        }
+                        push_unique(&mut entry.days, &day);
+                    }
+                    "start-time" => {
+                        let t = need(path, 3, "HH:MM")?;
+                        if crate::schema::parse_hhmm(t).is_none() {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall schedule start-time".into(),
+                                value: t.into(),
+                                reason: "expected 24-hour HH:MM".into(),
+                            });
+                        }
+                        entry.start_time = Some(t.to_owned());
+                    }
+                    "stop-time" => {
+                        let t = need(path, 3, "HH:MM")?;
+                        if crate::schema::parse_hhmm(t).is_none() {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall schedule stop-time".into(),
+                                value: t.into(),
+                                reason: "expected 24-hour HH:MM".into(),
+                            });
+                        }
+                        entry.stop_time = Some(t.to_owned());
+                    }
+                    "description" => {
+                        if path.len() < 4 {
+                            return Err(ConfigError::MissingValue("description".into()));
+                        }
+                        entry.description = Some(path[3..].join(" "));
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("schedule {other}"))),
+                }
+            }
+        }
         "syn-flood-protection" => {
             config.firewall.syn_flood_protection = match need(path, 1, "enable|disable")? {
                 "enable" => true,
@@ -1117,6 +1213,7 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                             "protocol" => rule.protocol = None,
                             "log" => rule.log = false,
                             "limit" => rule.rate_limit_per_sec = None,
+                            "schedule" => rule.schedule = None,
                             "source" => match path.get(8).map(String::as_str) {
                                 Some("address") => rule.source.address = None,
                                 Some("port") => {
@@ -1128,6 +1225,7 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                                 }
                                 Some("edl") => rule.source.edl = None,
                                 Some("geoip") => rule.source.geoip = None,
+                                Some("fqdn") => rule.source.fqdn = None,
                                 None => rule.source = Default::default(),
                                 Some(other) => {
                                     return Err(ConfigError::InvalidPath(format!("source {other}")));
@@ -1144,6 +1242,7 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                                 }
                                 Some("edl") => rule.destination.edl = None,
                                 Some("geoip") => rule.destination.geoip = None,
+                                Some("fqdn") => rule.destination.fqdn = None,
                                 None => rule.destination = Default::default(),
                                 Some(other) => {
                                     return Err(ConfigError::InvalidPath(format!(
@@ -1155,6 +1254,51 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                         }
                     }
                 }
+            }
+        }
+        "fqdn" => {
+            if let Some(name) = path.get(1) {
+                if path.len() == 2 {
+                    config.firewall.fqdn.remove(name);
+                } else if let Some(fq) = config.firewall.fqdn.get_mut(name) {
+                    match path[2].as_str() {
+                        "hostname" => {
+                            if let Some(h) = path.get(3) {
+                                remove_item(&mut fq.hostname, &h.to_ascii_lowercase());
+                            } else {
+                                fq.hostname.clear();
+                            }
+                        }
+                        "refresh" => fq.refresh_secs = 300,
+                        "description" => fq.description = None,
+                        other => return Err(ConfigError::InvalidPath(format!("fqdn {other}"))),
+                    }
+                }
+            } else {
+                config.firewall.fqdn.clear();
+            }
+        }
+        "schedule" => {
+            if let Some(name) = path.get(1) {
+                if path.len() == 2 {
+                    config.firewall.schedule.remove(name);
+                } else if let Some(s) = config.firewall.schedule.get_mut(name) {
+                    match path[2].as_str() {
+                        "days" => {
+                            if let Some(d) = path.get(3) {
+                                remove_item(&mut s.days, &d.to_ascii_lowercase());
+                            } else {
+                                s.days.clear();
+                            }
+                        }
+                        "start-time" => s.start_time = None,
+                        "stop-time" => s.stop_time = None,
+                        "description" => s.description = None,
+                        other => return Err(ConfigError::InvalidPath(format!("schedule {other}"))),
+                    }
+                }
+            } else {
+                config.firewall.schedule.clear();
             }
         }
         "syn-flood-protection" => config.firewall.syn_flood_protection = false,
@@ -3879,6 +4023,8 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("group", "Reusable address and port groups"),
             PathOption::new("edl", "External Dynamic Lists (IP/CIDR blocklists/allowlists)"),
             PathOption::new("geoip", "GeoIP country & ASN prefix sets"),
+            PathOption::new("fqdn", "FQDN-based dynamic firewall address objects"),
+            PathOption::new("schedule", "Time-based firewall schedules"),
             PathOption::new("syn-flood-protection", "SYN-flood rate-limit protection preset"),
             PathOption::new("wan-bogon-protection", "Drop bogon/martian source IPs on WAN"),
             PathOption::new("flowtable-offload", "nf_tables fastpath flowtable offloading"),
@@ -3904,6 +4050,33 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("refresh", "Refresh interval in hours (default 168)"),
             PathOption::new("description", "GeoIP object description"),
         ],
+        ["firewall", "fqdn"] => config
+            .firewall
+            .fqdn
+            .keys()
+            .map(|k| PathOption::new(k, "Configured FQDN address object"))
+            .collect(),
+        ["firewall", "fqdn", _] => vec![
+            PathOption::new("hostname", "FQDN hostname to resolve (e.g. api.github.com)"),
+            PathOption::new("refresh", "DNS refresh interval in seconds (default 300, min 30)"),
+            PathOption::new("description", "FQDN object description"),
+        ],
+        ["firewall", "schedule"] => config
+            .firewall
+            .schedule
+            .keys()
+            .map(|k| PathOption::new(k, "Configured time-based schedule"))
+            .collect(),
+        ["firewall", "schedule", _] => vec![
+            PathOption::new("days", "Weekday (mon, tue, wed, thu, fri, sat, sun)"),
+            PathOption::new("start-time", "Daily start time (24h HH:MM)"),
+            PathOption::new("stop-time", "Daily stop time (24h HH:MM)"),
+            PathOption::new("description", "Schedule description"),
+        ],
+        ["firewall", "schedule", _, "days"] => ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+            .into_iter()
+            .map(|d| PathOption::new(d, "Day of week"))
+            .collect(),
         ["firewall", "edl"] => config
             .firewall
             .edl
@@ -4002,7 +4175,14 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("destination", "Match destination address or port"),
             PathOption::new("log", "enable | disable packet logging"),
             PathOption::new("limit", "Rate limit in packets/sec (e.g. 50 or 50/sec)"),
+            PathOption::new("schedule", "Time-based schedule name"),
         ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "schedule"] => config
+            .firewall
+            .schedule
+            .keys()
+            .map(|k| PathOption::new(k, "Configured firewall schedule"))
+            .collect(),
         ["firewall", "policy", "from", _, "to", _, "rule", _, "limit"] => {
             vec![PathOption::new("<pps>", "Packets per second (e.g. 50 or 50/sec)")]
         }
@@ -4016,6 +4196,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("port", "TCP/UDP port number"),
             PathOption::new("edl", "Configured External Dynamic List object"),
             PathOption::new("geoip", "Configured GeoIP/ASN object"),
+            PathOption::new("fqdn", "Configured FQDN address object"),
         ],
         ["firewall", "policy", "from", _, "to", _, "rule", _, "source" | "destination", "edl"] => {
             config
@@ -4031,6 +4212,14 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
                 .geoip
                 .keys()
                 .map(|k| PathOption::new(k, "Configured GeoIP/ASN object"))
+                .collect()
+        }
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "source" | "destination", "fqdn"] => {
+            config
+                .firewall
+                .fqdn
+                .keys()
+                .map(|k| PathOption::new(k, "Configured FQDN address object"))
                 .collect()
         }
         ["firewall", "policy", "from", _, "to", _, "rule", _, "protocol"] => vec![

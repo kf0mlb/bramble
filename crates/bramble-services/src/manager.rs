@@ -12,7 +12,7 @@ use crate::ddns::{DdnsStatus, run_ddns_updater};
 use crate::dhcp::{DhcpHaOptions, compile_pools, run_dhcp_lease_sync, run_dhcp_server_with_ha};
 use crate::dhcp_client::run_dhcp_client;
 use crate::dns::{DnsBlocklist, run_blocklist_refresher, run_dns_forwarder};
-use crate::edl::{EdlStatus, GeoIpStatus, run_edl_and_geoip_refresher};
+use crate::edl::{EdlStatus, GeoIpStatus, run_edl_and_geoip_refresher, run_fqdn_and_schedule_refresher};
 use crate::failover::{WanFailoverStatus, run_wan_failover};
 use crate::ipsec::{IpsecStatus, run_ipsec_daemon};
 use crate::lease::LeaseTable;
@@ -367,6 +367,13 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_edl_and_geoip_refresher(edls, edl_status, geoips, geoip_status, logger).await;
+            }));
+        }
+        if !config.firewall.fqdn.is_empty() || !config.firewall.schedule.is_empty() {
+            let cfg_clone = config.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_fqdn_and_schedule_refresher(cfg_clone, logger).await;
             }));
         }
 

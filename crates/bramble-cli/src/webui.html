@@ -661,9 +661,13 @@ async function renderTab() {
       const portGroups = Object.entries((fw.group || {}).port_group || {});
       const edls = Object.entries(fw.edl || {});
       const geoips = Object.entries(fw.geoip || {});
+      const fqdns = Object.entries(fw.fqdn || {});
+      const scheds = Object.entries(fw.schedule || {});
       window._fwZones = Object.fromEntries(zones);
       window._fwEdl = Object.fromEntries(edls);
       window._fwGeo = Object.fromEntries(geoips);
+      window._fwFqdn = Object.fromEntries(fqdns);
+      window._fwSched = Object.fromEntries(scheds);
       if (activeTab === 'fwbase') {
         c.innerHTML = `<div class="card"><div class="card-title">Security Presets</div>
             <div class="form-row">
@@ -694,6 +698,15 @@ async function renderTab() {
               ${edls.map(([n, e]) => `<tr><td>EDL</td><td>${esc(n)}</td><td>${esc(e.url||'-')}</td><td>${e.refresh_hours||24}h</td>${rowActs(`openEdlModal('${esc(n)}')`, `confirmDelPath('Delete EDL ${esc(n)}?', ['firewall','edl','${esc(n)}'])`)}</tr>`).join('')}
               ${geoips.map(([n, g]) => `<tr><td>GeoIP</td><td>${esc(n)}</td><td>${esc((g.country||[]).join(',')||'-')} ${esc((g.asn||[]).join(','))}</td><td>-</td>${rowActs(`openGeoIpModal('${esc(n)}')`, `confirmDelPath('Delete GeoIP ${esc(n)}?', ['firewall','geoip','${esc(n)}'])`)}</tr>`).join('')}
               ${(!edls.length && !geoips.length) ? '<tr><td colspan="5">No EDL or GeoIP sets configured</td></tr>' : ''}
+            </tbody></table>
+          </div>
+          <div class="card">
+            ${cardHdr('FQDN Address Objects &amp; Schedules', `<button class="sm primary" onclick="openFqdnModal()">+ FQDN</button><button class="sm primary" onclick="openScheduleModal()">+ Schedule</button>`)}
+            <table><thead><tr><th>Type</th><th>Name</th><th>Hostnames / Window</th><th>Refresh / Days</th><th class="act-col"></th></tr></thead>
+            <tbody>
+              ${fqdns.map(([n, f]) => `<tr><td>FQDN</td><td>${esc(n)}</td><td>${esc((f.hostname||[]).join(', ')||'-')}</td><td>${f.refresh_secs||300}s</td>${rowActs(`openFqdnModal('${esc(n)}')`, `confirmDelPath('Delete FQDN ${esc(n)}?', ['firewall','fqdn','${esc(n)}'])`)}</tr>`).join('')}
+              ${scheds.map(([n, s]) => `<tr><td>Schedule</td><td>${esc(n)}</td><td>${esc(s.start_time||'00:00')} - ${esc(s.stop_time||'24:00')}</td><td>${esc((s.days||[]).join(',')||'daily')}</td>${rowActs(`openScheduleModal('${esc(n)}')`, `confirmDelPath('Delete Schedule ${esc(n)}?', ['firewall','schedule','${esc(n)}'])`)}</tr>`).join('')}
+              ${(!fqdns.length && !scheds.length) ? '<tr><td colspan="5">No FQDN objects or schedules configured</td></tr>' : ''}
             </tbody></table>
           </div>`;
       } else if (activeTab === 'fwpol') {
@@ -1230,23 +1243,30 @@ function openFwRuleModal(key = '') {
     + fld('Rate Limit (/sec)', 'm-pr-limit', r.rate_limit_per_sec || '', 'optional')
     + fld('Source Address', 'm-pr-saddr', r.source?.address || '', 'CIDR or any')
     + fld('Source Port(s)', 'm-pr-sport', (r.source?.port || []).join(','), 'e.g. 80,443')
+    + selFld('Source FQDN (opt)', 'm-pr-sfqdn', r.source?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
     + fld('Dest Address', 'm-pr-daddr', r.destination?.address || '', 'CIDR or any')
     + fld('Dest Port(s)', 'm-pr-dport', (r.destination?.port || []).join(','), 'e.g. 22,443')
+    + selFld('Dest FQDN (opt)', 'm-pr-dfqdn', r.destination?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
+    + selFld('Schedule (opt)', 'm-pr-sched', r.schedule || '', Object.keys(window._fwSched || {}), '', 'always')
     + fld('Description', 'm-pr-desc', r.description || '', 'Rule description', 'full')
     + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Enable Logging</label></div>`;
   openFormModal(key ? `Edit Firewall Rule #${x.rnum}` : 'Add Firewall Policy Rule', body, async () => {
     const f = val('m-pr-from'), t = val('m-pr-to'), n = val('m-pr-num'), a = val('m-pr-act'), p = val('m-pr-proto');
-    const sa = val('m-pr-saddr'), sp = val('m-pr-sport'), da = val('m-pr-daddr'), dp = val('m-pr-dport');
-    const lim = val('m-pr-limit'), desc = val('m-pr-desc'), log = document.getElementById('m-pr-log')?.checked;
+    const sa = val('m-pr-saddr'), sp = val('m-pr-sport'), sfq = val('m-pr-sfqdn');
+    const da = val('m-pr-daddr'), dp = val('m-pr-dport'), dfq = val('m-pr-dfqdn');
+    const lim = val('m-pr-limit'), sch = val('m-pr-sched'), desc = val('m-pr-desc'), log = document.getElementById('m-pr-log')?.checked;
     if (!f || !t || !n) throw new Error('From, To, and Rule # required');
     const base = ['firewall', 'policy', 'from', f, 'to', t, 'rule', n];
     await stageSetPath([...base, 'action', a], true);
     if (p) await stageSetPath([...base, 'protocol', p], true);
     if (sa) await stageSetPath([...base, 'source', 'address', sa], true);
     if (sp) for (const pt of sp.split(',').map(q=>q.trim()).filter(Boolean)) await stageSetPath([...base, 'source', 'port', pt], true);
+    if (sfq) await stageSetPath([...base, 'source', 'fqdn', sfq], true);
     if (da) await stageSetPath([...base, 'destination', 'address', da], true);
     if (dp) for (const pt of dp.split(',').map(q=>q.trim()).filter(Boolean)) await stageSetPath([...base, 'destination', 'port', pt], true);
+    if (dfq) await stageSetPath([...base, 'destination', 'fqdn', dfq], true);
     if (lim) await stageSetPath([...base, 'limit', lim], true);
+    if (sch) await stageSetPath([...base, 'schedule', sch], true);
     if (desc) await stageSetPath([...base, 'description', desc], true);
     if (log) await stageSetPath([...base, 'log', 'enable'], true);
     else await stageDelPath([...base, 'log'], true).catch(() => {});
@@ -1508,6 +1528,38 @@ function openGeoIpModal(n = '') {
     if (cs) for (const c of cs.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'geoip', name, 'country', c], true);
     if (asns) for (const a of asns.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'geoip', name, 'asn', a], true);
     toast(`Staged GeoIP ${name}`);
+    await renderTab();
+  });
+}
+
+function openFqdnModal(n = '') {
+  const f = n ? (window._fwFqdn || {})[n] : null;
+  const body = fld('Object Name', 'm-fq-n', n, 'github_api')
+    + fld('Refresh Secs (>= 30)', 'm-fq-r', f?.refresh_secs ?? 300, '300')
+    + fld('Hostnames (comma-sep)', 'm-fq-h', f ? (f.hostname || []).join(', ') : '', 'api.github.com', 'full');
+  openFormModal(n ? `Edit FQDN ${n}` : 'Add FQDN Address Object', body, async () => {
+    const name = val('m-fq-n'), hs = val('m-fq-h'), ref = val('m-fq-r');
+    if (!name || !hs) throw new Error('Name and at least one hostname required');
+    for (const h of hs.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'fqdn', name, 'hostname', h], true);
+    if (ref) await stageSetPath(['firewall', 'fqdn', name, 'refresh', ref], true);
+    toast(`Staged FQDN ${name}`);
+    await renderTab();
+  });
+}
+
+function openScheduleModal(n = '') {
+  const s = n ? (window._fwSched || {})[n] : null;
+  const body = fld('Schedule Name', 'm-sc-n', n, 'work_hours')
+    + fld('Days (mon..sun, comma-sep)', 'm-sc-d', s ? (s.days || []).join(', ') : '', 'mon, tue, wed, thu, fri')
+    + fld('Start Time (HH:MM)', 'm-sc-st', s?.start_time || '', '08:00')
+    + fld('Stop Time (HH:MM)', 'm-sc-sp', s?.stop_time || '', '18:00');
+  openFormModal(n ? `Edit Schedule ${n}` : 'Add Firewall Schedule', body, async () => {
+    const name = val('m-sc-n'), ds = val('m-sc-d'), st = val('m-sc-st'), sp = val('m-sc-sp');
+    if (!name) throw new Error('Schedule name required');
+    if (ds) for (const d of ds.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'schedule', name, 'days', d], true);
+    if (st) await stageSetPath(['firewall', 'schedule', name, 'start-time', st], true);
+    if (sp) await stageSetPath(['firewall', 'schedule', name, 'stop-time', sp], true);
+    toast(`Staged Schedule ${name}`);
     await renderTab();
   });
 }
