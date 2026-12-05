@@ -822,6 +822,12 @@ async function renderTab() {
       const dyn = await api('/api/v1/routing');
       const rt = (cfg && cfg.routing) || {};
       const bgps = Object.entries(rt.bgp || {});
+      const bfdPeers = Object.entries((rt.bfd || {}).peer || {});
+      const pfxLists = Object.entries(rt.prefix_list || {});
+      const routeMaps = Object.entries(rt.route_map || {});
+      window._bfdPeers = Object.fromEntries(bfdPeers);
+      window._pfxLists = Object.fromEntries(pfxLists);
+      window._routeMaps = Object.fromEntries(routeMaps);
       const ospf = rt.ospf || {};
       const rip = rt.rip || {};
       window._bgps = Object.fromEntries(bgps);
@@ -856,6 +862,16 @@ async function renderTab() {
           <table><thead><tr><th>Local AS</th><th>Neighbor IP</th><th>Remote AS</th><th>Multihop TTL</th><th>Description</th><th>Status</th><th class="act-col"></th></tr></thead>
           <tbody>${bgpNeighbors.map(x => `<tr><td>${esc(x.asn)}</td><td>${esc(x.nip)}</td><td>${x.n.remote_as??'-'}</td><td>${x.n.ebgp_multihop??'-'}</td><td>${esc(x.n.description||'-')}</td><td>${x.n.disable?'disabled':'enabled'}</td>${rowActs(`openBgpNeighborModal('${esc(x.asn)}','${esc(x.nip)}')`, `confirmDelPath('Delete BGP neighbor ${esc(x.nip)}?', ['routing','bgp','${esc(x.asn)}','neighbor','${esc(x.nip)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No BGP neighbors configured</td></tr>'}</tbody></table>
           <pre style="margin-top:8px">${esc(dyn.bgp)}</pre>
+        </div>
+        <div class="card">
+          ${cardHdr('BFD &amp; BGP Policy (Prefix-Lists / Route-Maps)', `<button class="sm primary" onclick="openBfdModal()">+ BFD Peer</button><button class="sm primary" onclick="openPfxListModal()">+ Prefix-List</button><button class="sm primary" onclick="openRouteMapModal()">+ Route-Map</button>`)}
+          <table><thead><tr><th>Type</th><th>Name / Peer</th><th>Details</th><th class="act-col"></th></tr></thead>
+          <tbody>
+            ${bfdPeers.map(([p, b]) => `<tr><td>BFD</td><td>${esc(p)}</td><td>tx=${b.min_tx_ms}ms rx=${b.min_rx_ms}ms mult=${b.multiplier}</td>${rowActs(`openBfdModal('${esc(p)}')`, `confirmDelPath('Delete BFD peer ${esc(p)}?', ['routing','bfd','peer','${esc(p)}'])`)}</tr>`).join('')}
+            ${pfxLists.map(([n, pl]) => `<tr><td>Prefix-List</td><td>${esc(n)}</td><td>${Object.keys(pl.rule||{}).length} rule(s)</td>${rowActs(null, `confirmDelPath('Delete prefix-list ${esc(n)}?', ['routing','prefix-list','${esc(n)}'])`)}</tr>`).join('')}
+            ${routeMaps.map(([n, rm]) => `<tr><td>Route-Map</td><td>${esc(n)}</td><td>${Object.keys(rm.rule||{}).length} rule(s)</td>${rowActs(null, `confirmDelPath('Delete route-map ${esc(n)}?', ['routing','route-map','${esc(n)}'])`)}</tr>`).join('')}
+            ${(!bfdPeers.length && !pfxLists.length && !routeMaps.length) ? '<tr><td colspan="4">No BFD peers or BGP policies configured</td></tr>' : ''}
+          </tbody></table>
         </div>
         <div class="card">
           ${cardHdr('OSPFv2 Areas &amp; Networks', `<button class="sm" onclick="openOspfModal()">Edit OSPF Settings</button><button class="icon-btn primary" title="Add OSPF Area Network" onclick="openOspfAreaModal()">+</button>`)}
@@ -1654,19 +1670,80 @@ function openBgpModal(asn = '') {
   });
 }
 
+function openBfdModal(p = '') {
+  const b = p ? (window._bfdPeers || {})[p] : null;
+  const body = fld('Peer IP', 'm-bf-ip', p, '10.0.0.2') + fld('Min TX (ms)', 'm-bf-tx', b?.min_tx_ms ?? 300, '300')
+    + fld('Min RX (ms)', 'm-bf-rx', b?.min_rx_ms ?? 300, '300') + fld('Multiplier', 'm-bf-mu', b?.multiplier ?? 3, '3');
+  openFormModal(p ? `Edit BFD Peer ${p}` : 'Add BFD Peer', body, async () => {
+    const ip = val('m-bf-ip'), tx = val('m-bf-tx'), rx = val('m-bf-rx'), mu = val('m-bf-mu');
+    if (!ip) throw new Error('Peer IP required');
+    const base = ['routing', 'bfd', 'peer', ip];
+    if (tx) await stageSetPath([...base, 'min-tx', tx], true);
+    if (rx) await stageSetPath([...base, 'min-rx', rx], true);
+    if (mu) await stageSetPath([...base, 'multiplier', mu], true);
+    toast(`Staged BFD peer ${ip}`);
+    await renderTab();
+  });
+}
+
+function openPfxListModal() {
+  const body = fld('Prefix-List Name', 'm-pl-n', '', 'ALLOW_LAN') + fld('Rule #', 'm-pl-r', '10', '10')
+    + selFld('Action', 'm-pl-a', 'permit', ['permit', 'deny']) + fld('CIDR Prefix', 'm-pl-p', '', '10.0.0.0/8')
+    + fld('ge (opt)', 'm-pl-ge', '', '16') + fld('le (opt)', 'm-pl-le', '', '24');
+  openFormModal('Add Prefix-List Rule', body, async () => {
+    const n = val('m-pl-n'), r = val('m-pl-r'), a = val('m-pl-a'), p = val('m-pl-p'), ge = val('m-pl-ge'), le = val('m-pl-le');
+    if (!n || !r || !p) throw new Error('Name, Rule #, and Prefix required');
+    const base = ['routing', 'prefix-list', n, 'rule', r];
+    await stageSetPath([...base, 'action', a], true);
+    await stageSetPath([...base, 'prefix', p], true);
+    if (ge) await stageSetPath([...base, 'ge', ge], true);
+    if (le) await stageSetPath([...base, 'le', le], true);
+    toast(`Staged prefix-list ${n}`);
+    await renderTab();
+  });
+}
+
+function openRouteMapModal() {
+  const body = fld('Route-Map Name', 'm-rm-n', '', 'ISP_IN') + fld('Rule #', 'm-rm-r', '10', '10')
+    + selFld('Action', 'm-rm-a', 'permit', ['permit', 'deny'])
+    + selFld('Match Prefix-List (opt)', 'm-rm-pl', '', Object.keys(window._pfxLists || {}), '', 'any')
+    + fld('Set Local-Pref (opt)', 'm-rm-lp', '', '200') + fld('Set Community (opt)', 'm-rm-cm', '', '65001:100');
+  openFormModal('Add Route-Map Rule', body, async () => {
+    const n = val('m-rm-n'), r = val('m-rm-r'), a = val('m-rm-a'), pl = val('m-rm-pl'), lp = val('m-rm-lp'), cm = val('m-rm-cm');
+    if (!n || !r) throw new Error('Name and Rule # required');
+    const base = ['routing', 'route-map', n, 'rule', r];
+    await stageSetPath([...base, 'action', a], true);
+    if (pl) await stageSetPath([...base, 'match', 'prefix-list', pl], true);
+    if (lp) await stageSetPath([...base, 'set', 'local-preference', lp], true);
+    if (cm) await stageSetPath([...base, 'set', 'community', cm], true);
+    toast(`Staged route-map ${n}`);
+    await renderTab();
+  });
+}
+
 function openBgpNeighborModal(asn = '', nip = '') {
   const x = (asn && nip) ? (window._bgpNeighbors || {})[`${asn}|${nip}`] : null;
   const n = x?.n || {};
   const firstAs = asn || Object.keys(window._bgps || {})[0] || '';
   const body = fld('Local AS', 'm-bn-as', firstAs, '65001') + fld('Neighbor IP', 'm-bn-ip', nip, '10.0.0.2')
     + fld('Remote AS', 'm-bn-ras', n.remote_as ?? '', '65002') + fld('eBGP Multihop TTL (opt)', 'm-bn-ttl', n.ebgp_multihop ?? '', '2')
+    + selFld('BFD Fast Failover', 'm-bn-bfd', n.bfd ? 'true' : 'false', [['false', 'Off'], ['true', 'Enabled']])
+    + selFld('Route-Map In (opt)', 'm-bn-rmi', n.route_map_in || '', Object.keys(window._routeMaps || {}), '', 'none')
+    + selFld('Route-Map Out (opt)', 'm-bn-rmo', n.route_map_out || '', Object.keys(window._routeMaps || {}), '', 'none')
     + fld('Description', 'm-bn-desc', n.description || '', 'Peer router')
     + selFld('Status', 'm-bn-dis', n.disable ? 'true' : 'false', [['false', 'Enabled'], ['true', 'Disabled']]);
   openFormModal(nip ? `Edit BGP Neighbor ${nip}` : 'Add BGP Neighbor', body, async () => {
     const as = val('m-bn-as'), ip = val('m-bn-ip'), ras = val('m-bn-ras'), ttl = val('m-bn-ttl'), desc = val('m-bn-desc'), dis = val('m-bn-dis');
+    const bfd = val('m-bn-bfd'), rmi = val('m-bn-rmi'), rmo = val('m-bn-rmo');
     if (!as || !ip || !ras) throw new Error('Local AS, Neighbor IP, and Remote AS required');
     const base = ['routing', 'bgp', as, 'neighbor', ip];
     await stageSetPath([...base, 'remote-as', ras], true);
+    if (bfd === 'true') await stageSetPath([...base, 'bfd', 'enable'], true);
+    else if (n.bfd) await stageDelPath([...base, 'bfd'], true);
+    if (rmi) await stageSetPath([...base, 'route-map-in', rmi], true);
+    else if (n.route_map_in) await stageDelPath([...base, 'route-map-in'], true);
+    if (rmo) await stageSetPath([...base, 'route-map-out', rmo], true);
+    else if (n.route_map_out) await stageDelPath([...base, 'route-map-out'], true);
     if (ttl) await stageSetPath([...base, 'ebgp-multihop', ttl], true);
     else if (n.ebgp_multihop != null) await stageDelPath([...base, 'ebgp-multihop'], true);
     if (desc) await stageSetPath([...base, 'description', desc], true);

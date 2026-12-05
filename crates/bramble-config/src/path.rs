@@ -1725,6 +1725,13 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                                 reason: "expected TTL 1-255".into(),
                             })?);
                         }
+                        "bfd" => nbr.bfd = parse_bool_flag(path, 5, "bgp neighbor bfd")?,
+                        "route-map-in" => {
+                            nbr.route_map_in = Some(need(path, 5, "route-map name")?.to_owned());
+                        }
+                        "route-map-out" => {
+                            nbr.route_map_out = Some(need(path, 5, "route-map name")?.to_owned());
+                        }
                         "disable" => nbr.disable = parse_bool_flag(path, 5, "bgp neighbor disable")?,
                         other => return Err(ConfigError::InvalidPath(format!("bgp neighbor {other}"))),
                     }
@@ -1909,6 +1916,179 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             }
             other => return Err(ConfigError::InvalidPath(format!("ipv6 {other}"))),
         },
+        "bfd" => {
+            if need(path, 1, "peer")? != "peer" {
+                return Err(ConfigError::InvalidPath("expected `routing bfd peer <ip>`".into()));
+            }
+            let peer_ip = need(path, 2, "BFD peer IP")?.to_owned();
+            validate_ip("routing bfd peer", &peer_ip)?;
+            let entry = config.routing.bfd.peer.entry(peer_ip).or_default();
+            if path.len() > 3 {
+                match need(path, 3, "bfd peer field")? {
+                    "min-tx" => {
+                        let s = need(path, 4, "milliseconds (>= 50)")?;
+                        entry.min_tx_ms = s.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "routing bfd min-tx".into(),
+                            value: s.into(),
+                            reason: "expected integer ms".into(),
+                        })?;
+                    }
+                    "min-rx" => {
+                        let s = need(path, 4, "milliseconds (>= 50)")?;
+                        entry.min_rx_ms = s.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "routing bfd min-rx".into(),
+                            value: s.into(),
+                            reason: "expected integer ms".into(),
+                        })?;
+                    }
+                    "multiplier" => {
+                        let s = need(path, 4, "multiplier (>= 1)")?;
+                        entry.multiplier = s.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "routing bfd multiplier".into(),
+                            value: s.into(),
+                            reason: "expected integer 1-255".into(),
+                        })?;
+                    }
+                    "source-address" => {
+                        let ip = need(path, 4, "source IP")?;
+                        validate_ip("routing bfd source-address", ip)?;
+                        entry.source_address = Some(ip.to_owned());
+                    }
+                    "disable" => entry.disable = parse_bool_flag(path, 4, "bfd peer disable")?,
+                    other => return Err(ConfigError::InvalidPath(format!("bfd peer {other}"))),
+                }
+            }
+        }
+        "prefix-list" => {
+            let name = need(path, 1, "prefix-list name")?.to_owned();
+            if need(path, 2, "rule")? != "rule" {
+                return Err(ConfigError::InvalidPath("expected `routing prefix-list <name> rule <n>`".into()));
+            }
+            let rnum: u32 = need(path, 3, "rule number")?.parse().map_err(|_| ConfigError::InvalidValue {
+                field: "prefix-list rule".into(),
+                value: path[3].clone(),
+                reason: "expected integer rule number".into(),
+            })?;
+            let pl = config.routing.prefix_list.entry(name).or_default();
+            let rule = pl.rule.entry(rnum).or_default();
+            match need(path, 4, "prefix-list rule field")? {
+                "action" => {
+                    rule.action = match need(path, 5, "permit | deny")? {
+                        "permit" => crate::schema::PolicyAction::Permit,
+                        "deny" => crate::schema::PolicyAction::Deny,
+                        other => return Err(ConfigError::InvalidValue {
+                            field: "prefix-list action".into(),
+                            value: other.into(),
+                            reason: "expected permit or deny".into(),
+                        }),
+                    };
+                }
+                "prefix" => {
+                    let pfx = need(path, 5, "CIDR prefix")?;
+                    validate_cidr("prefix-list prefix", pfx)?;
+                    rule.prefix = pfx.to_owned();
+                }
+                "ge" => {
+                    let s = need(path, 5, "min prefix length")?;
+                    rule.ge = Some(s.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "prefix-list ge".into(),
+                        value: s.into(),
+                        reason: "expected integer 0-128".into(),
+                    })?);
+                }
+                "le" => {
+                    let s = need(path, 5, "max prefix length")?;
+                    rule.le = Some(s.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "prefix-list le".into(),
+                        value: s.into(),
+                        reason: "expected integer 0-128".into(),
+                    })?);
+                }
+                other => return Err(ConfigError::InvalidPath(format!("prefix-list rule {other}"))),
+            }
+        }
+        "route-map" => {
+            let name = need(path, 1, "route-map name")?.to_owned();
+            if need(path, 2, "rule")? != "rule" {
+                return Err(ConfigError::InvalidPath("expected `routing route-map <name> rule <n>`".into()));
+            }
+            let rnum: u32 = need(path, 3, "rule number")?.parse().map_err(|_| ConfigError::InvalidValue {
+                field: "route-map rule".into(),
+                value: path[3].clone(),
+                reason: "expected integer rule number".into(),
+            })?;
+            let rm = config.routing.route_map.entry(name).or_default();
+            let rule = rm.rule.entry(rnum).or_default();
+            match need(path, 4, "route-map rule field")? {
+                "action" => {
+                    rule.action = match need(path, 5, "permit | deny")? {
+                        "permit" => crate::schema::PolicyAction::Permit,
+                        "deny" => crate::schema::PolicyAction::Deny,
+                        other => return Err(ConfigError::InvalidValue {
+                            field: "route-map action".into(),
+                            value: other.into(),
+                            reason: "expected permit or deny".into(),
+                        }),
+                    };
+                }
+                "match" => match need(path, 5, "prefix-list | community")? {
+                    "prefix-list" => {
+                        rule.match_prefix_list = Some(need(path, 6, "prefix-list name")?.to_owned());
+                    }
+                    "community" => {
+                        let c = need(path, 6, "AA:NN")?;
+                        if crate::schema::parse_bgp_community(c).is_none() {
+                            return Err(ConfigError::InvalidValue {
+                                field: "route-map match community".into(),
+                                value: c.into(),
+                                reason: "expected AA:NN".into(),
+                            });
+                        }
+                        rule.match_community = Some(c.to_owned());
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("route-map match {other}"))),
+                },
+                "set" => match need(path, 5, "local-preference | metric | community | as-path-prepend")? {
+                    "local-preference" => {
+                        let s = need(path, 6, "local-preference")?;
+                        rule.set_local_pref = Some(s.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "route-map set local-preference".into(),
+                            value: s.into(),
+                            reason: "expected u32".into(),
+                        })?);
+                    }
+                    "metric" => {
+                        let s = need(path, 6, "MED")?;
+                        rule.set_med = Some(s.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "route-map set metric".into(),
+                            value: s.into(),
+                            reason: "expected u32".into(),
+                        })?);
+                    }
+                    "community" => {
+                        let c = need(path, 6, "AA:NN")?;
+                        if crate::schema::parse_bgp_community(c).is_none() {
+                            return Err(ConfigError::InvalidValue {
+                                field: "route-map set community".into(),
+                                value: c.into(),
+                                reason: "expected AA:NN".into(),
+                            });
+                        }
+                        rule.set_community = Some(c.to_owned());
+                    }
+                    "as-path-prepend" => {
+                        let s = need(path, 6, "count")?;
+                        rule.set_as_path_prepend = Some(s.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "route-map set as-path-prepend".into(),
+                            value: s.into(),
+                            reason: "expected u8".into(),
+                        })?);
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("route-map set {other}"))),
+                },
+                other => return Err(ConfigError::InvalidPath(format!("route-map rule {other}"))),
+            }
+        }
         other => return Err(ConfigError::InvalidPath(format!("routing {other}"))),
     }
     Ok(())
@@ -1995,6 +2175,9 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                                         "remote-as" => nbr.remote_as = None,
                                         "description" => nbr.description = None,
                                         "ebgp-multihop" => nbr.ebgp_multihop = None,
+                                        "bfd" => nbr.bfd = false,
+                                        "route-map-in" => nbr.route_map_in = None,
+                                        "route-map-out" => nbr.route_map_out = None,
                                         "disable" => nbr.disable = false,
                                         other => return Err(ConfigError::InvalidPath(format!("bgp neighbor {other}"))),
                                     }
@@ -2130,6 +2313,56 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     }
                     other => return Err(ConfigError::InvalidPath(format!("ipv6 {other}"))),
                 }
+            }
+        }
+        "bfd" => {
+            if path.len() == 1 {
+                config.routing.bfd = Default::default();
+            } else if path[1] == "peer" {
+                if let Some(p) = path.get(2) {
+                    if path.len() == 3 {
+                        config.routing.bfd.peer.remove(p);
+                    } else if let Some(entry) = config.routing.bfd.peer.get_mut(p) {
+                        match path[3].as_str() {
+                            "min-tx" => entry.min_tx_ms = 300,
+                            "min-rx" => entry.min_rx_ms = 300,
+                            "multiplier" => entry.multiplier = 3,
+                            "source-address" => entry.source_address = None,
+                            "disable" => entry.disable = false,
+                            other => return Err(ConfigError::InvalidPath(format!("bfd peer {other}"))),
+                        }
+                    }
+                } else {
+                    config.routing.bfd.peer.clear();
+                }
+            }
+        }
+        "prefix-list" => {
+            if let Some(name) = path.get(1) {
+                if path.len() == 2 {
+                    config.routing.prefix_list.remove(name);
+                } else if path.get(2).map(String::as_str) == Some("rule")
+                    && let Some(rnum) = path.get(3).and_then(|s| s.parse::<u32>().ok())
+                    && let Some(pl) = config.routing.prefix_list.get_mut(name)
+                {
+                    pl.rule.remove(&rnum);
+                }
+            } else {
+                config.routing.prefix_list.clear();
+            }
+        }
+        "route-map" => {
+            if let Some(name) = path.get(1) {
+                if path.len() == 2 {
+                    config.routing.route_map.remove(name);
+                } else if path.get(2).map(String::as_str) == Some("rule")
+                    && let Some(rnum) = path.get(3).and_then(|s| s.parse::<u32>().ok())
+                    && let Some(rm) = config.routing.route_map.get_mut(name)
+                {
+                    rm.rule.remove(&rnum);
+                }
+            } else {
+                config.routing.route_map.clear();
             }
         }
         other => return Err(ConfigError::InvalidPath(format!("routing {other}"))),
@@ -4290,6 +4523,9 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("rip", "RIPv2 dynamic routing (UDP/520)"),
             PathOption::new("ecmp", "ECMP weighted multipath WAN load balancing"),
             PathOption::new("ipv6", "IPv6 Router Advertisement (RA) & DHCPv6-PD"),
+            PathOption::new("bfd", "BFD (RFC 5880) fast failover peers"),
+            PathOption::new("prefix-list", "IP prefix-list for BGP route filtering"),
+            PathOption::new("route-map", "BGP route-map policy (match/set)"),
         ],
         ["routing", "bgp", _] => vec![
             PathOption::new("router-id", "BGP IPv4 router-id"),
@@ -4300,7 +4536,50 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("remote-as", "Peer autonomous system number"),
             PathOption::new("description", "Neighbor description"),
             PathOption::new("ebgp-multihop", "eBGP multihop TTL"),
+            PathOption::new("bfd", "Enable BFD fast failover for this neighbor"),
+            PathOption::new("route-map-in", "Inbound BGP route-map"),
+            PathOption::new("route-map-out", "Outbound BGP route-map"),
             PathOption::new("disable", "Administratively shut down neighbor"),
+        ],
+        ["routing", "bfd"] => vec![PathOption::new("peer", "BFD peer IP address")],
+        ["routing", "bfd", "peer"] => config
+            .routing
+            .bfd
+            .peer
+            .keys()
+            .map(|k| PathOption::new(k, "Configured BFD peer"))
+            .collect(),
+        ["routing", "bfd", "peer", _] => vec![
+            PathOption::new("min-tx", "Desired min TX interval in ms (default 300)"),
+            PathOption::new("min-rx", "Required min RX interval in ms (default 300)"),
+            PathOption::new("multiplier", "Detection multiplier (default 3)"),
+            PathOption::new("source-address", "Optional local source IP"),
+            PathOption::new("disable", "Disable this BFD peer"),
+        ],
+        ["routing", "prefix-list"] => config
+            .routing
+            .prefix_list
+            .keys()
+            .map(|k| PathOption::new(k, "Configured prefix-list"))
+            .collect(),
+        ["routing", "prefix-list", _] => vec![PathOption::new("rule", "Prefix-list rule number")],
+        ["routing", "prefix-list", _, "rule", _] => vec![
+            PathOption::new("action", "permit | deny"),
+            PathOption::new("prefix", "CIDR prefix (e.g. 10.0.0.0/8)"),
+            PathOption::new("ge", "Minimum prefix length"),
+            PathOption::new("le", "Maximum prefix length"),
+        ],
+        ["routing", "route-map"] => config
+            .routing
+            .route_map
+            .keys()
+            .map(|k| PathOption::new(k, "Configured route-map"))
+            .collect(),
+        ["routing", "route-map", _] => vec![PathOption::new("rule", "Route-map rule number")],
+        ["routing", "route-map", _, "rule", _] => vec![
+            PathOption::new("action", "permit | deny"),
+            PathOption::new("match", "Match prefix-list or community"),
+            PathOption::new("set", "Set local-preference, metric, community, or as-path-prepend"),
         ],
         ["routing", "ospf"] => vec![
             PathOption::new("router-id", "OSPF IPv4 router-id"),

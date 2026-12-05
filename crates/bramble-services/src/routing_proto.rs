@@ -45,12 +45,22 @@ pub struct RipRouteStatus {
     pub learned_from: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BfdPeerStatus {
+    pub peer: String,
+    pub state: String,
+    pub local_disc: u32,
+    pub remote_disc: u32,
+    pub detect_ms: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DynamicRoutingSnapshot {
     pub bgp_peers: Vec<BgpPeerStatus>,
     pub ospf_neighbors: Vec<OspfNeighborStatus>,
     pub rip_routes: Vec<RipRouteStatus>,
     pub ipv6_pd: Vec<Ipv6PdStatus>,
+    pub bfd_peers: Vec<BfdPeerStatus>,
 }
 
 /// Thread-safe live status handle for `show bgp summary`, `show ospf neighbor`, and `show ipv6 dhcpv6-pd`.
@@ -89,6 +99,12 @@ impl DynamicRoutingStatus {
     pub fn set_ipv6_pd(&self, pd: Vec<Ipv6PdStatus>) {
         if let Ok(mut g) = self.inner.write() {
             g.ipv6_pd = pd;
+        }
+    }
+
+    pub fn set_bfd(&self, bfd: Vec<BfdPeerStatus>) {
+        if let Ok(mut g) = self.inner.write() {
+            g.bfd_peers = bfd;
         }
     }
 }
@@ -210,6 +226,7 @@ struct BgpUpdateFull {
     next_hop: Option<Ipv4Addr>,
     med: Option<u32>,
     local_pref: Option<u32>,
+    communities: Vec<(u16, u16)>,
     nlri: Vec<(Ipv4Addr, u8)>,
 }
 
@@ -412,6 +429,7 @@ fn decode_bgp_update_body(body: &[u8], four_byte_as: bool) -> Option<BgpUpdateFu
     let mut next_hop = None;
     let mut med = None;
     let mut local_pref = None;
+    let mut communities = Vec::new();
     let mut cur = &body[pa_off + 2..nlri_off];
     let as_width = if four_byte_as { 4 } else { 2 };
     while cur.len() >= 3 {
@@ -458,6 +476,14 @@ fn decode_bgp_update_body(body: &[u8], four_byte_as: bool) -> Option<BgpUpdateFu
             5 if val.len() == 4 => {
                 local_pref = Some(u32::from_be_bytes([val[0], val[1], val[2], val[3]]));
             }
+            8 => {
+                for chunk in val.chunks_exact(4) {
+                    communities.push((
+                        u16::from_be_bytes([chunk[0], chunk[1]]),
+                        u16::from_be_bytes([chunk[2], chunk[3]]),
+                    ));
+                }
+            }
             _ => {}
         }
         cur = &cur[hdr + alen..];
@@ -470,6 +496,7 @@ fn decode_bgp_update_body(body: &[u8], four_byte_as: bool) -> Option<BgpUpdateFu
         next_hop,
         med,
         local_pref,
+        communities,
         nlri,
     })
 }
@@ -514,6 +541,14 @@ fn encode_bgp_update_full(upd: &BgpUpdateFull, four_byte_as: bool) -> Vec<u8> {
         if let Some(lp) = upd.local_pref {
             pa.extend_from_slice(&[0x40, 5, 4]);
             pa.extend_from_slice(&lp.to_be_bytes());
+        }
+        if !upd.communities.is_empty() {
+            let clen = (upd.communities.len() * 4).min(255);
+            pa.extend_from_slice(&[0xC0, 8, clen as u8]);
+            for &(hi, lo) in upd.communities.iter().take(clen / 4) {
+                pa.extend_from_slice(&hi.to_be_bytes());
+                pa.extend_from_slice(&lo.to_be_bytes());
+            }
         }
     }
     body.extend_from_slice(&(pa.len() as u16).to_be_bytes());
@@ -699,6 +734,7 @@ impl BgpRib {
                 next_hop,
                 med: None,
                 local_pref,
+                communities: Vec::new(),
                 nlri: vec![route.prefix],
             });
         }
@@ -758,6 +794,104 @@ struct ActiveBgpSession {
 
 type BgpSessionRegistry = Arc<std::sync::Mutex<HashMap<IpAddr, ActiveBgpSession>>>;
 
+#[derive(Debug, Clone, Default)]
+struct BgpPolicyContext {
+    prefix_lists: std::collections::BTreeMap<String, bramble_config::schema::PrefixListConfig>,
+    route_maps: std::collections::BTreeMap<String, bramble_config::schema::RouteMapConfig>,
+}
+
+/// Evaluate whether `ip/plen` matches a configured [`PrefixListConfig`] (first-match, implicit deny).
+pub fn match_prefix_list(
+    pl: &bramble_config::schema::PrefixListConfig,
+    ip: Ipv4Addr,
+    plen: u8,
+) -> bool {
+    for rule in pl.rule.values() {
+        let Some((net_ip, net_len)) = parse_v4_cidr(&rule.prefix) else {
+            continue;
+        };
+        let mask = if net_len == 0 {
+            0
+        } else {
+            !0u32 << (32 - u32::from(net_len))
+        };
+        if (u32::from(ip) & mask) != (u32::from(net_ip) & mask) {
+            continue;
+        }
+        let min_len = rule.ge.unwrap_or(net_len);
+        let max_len = rule.le.unwrap_or(if rule.ge.is_some() { 32 } else { net_len });
+        if plen >= min_len && plen <= max_len {
+            return matches!(rule.action, bramble_config::schema::PolicyAction::Permit);
+        }
+    }
+    false
+}
+
+/// Apply a named [`RouteMapConfig`] to a `BgpUpdateFull`, filtering `nlri` and mutating attributes.
+fn apply_route_map_to_update(
+    rm_name: Option<&str>,
+    policy: &BgpPolicyContext,
+    my_as: u32,
+    upd: &mut BgpUpdateFull,
+) {
+    let Some(name) = rm_name else {
+        return;
+    };
+    let Some(rm) = policy.route_maps.get(name) else {
+        return;
+    };
+    let mut kept = Vec::with_capacity(upd.nlri.len());
+    for &(ip, plen) in &upd.nlri {
+        let mut permitted = false;
+        for rule in rm.rule.values() {
+            let pfx_ok = match &rule.match_prefix_list {
+                Some(pl_name) => policy
+                    .prefix_lists
+                    .get(pl_name)
+                    .is_some_and(|pl| match_prefix_list(pl, ip, plen)),
+                None => true,
+            };
+            let comm_ok = match &rule.match_community {
+                Some(cs) => bramble_config::schema::parse_bgp_community(cs)
+                    .is_some_and(|c| upd.communities.contains(&c)),
+                None => true,
+            };
+            if pfx_ok && comm_ok {
+                match rule.action {
+                    bramble_config::schema::PolicyAction::Permit => {
+                        if let Some(lp) = rule.set_local_pref {
+                            upd.local_pref = Some(lp);
+                        }
+                        if let Some(m) = rule.set_med {
+                            upd.med = Some(m);
+                        }
+                        if let Some(sc) = &rule.set_community
+                            && let Some(c) = bramble_config::schema::parse_bgp_community(sc)
+                            && !upd.communities.contains(&c)
+                        {
+                            upd.communities.push(c);
+                        }
+                        if let Some(cnt) = rule.set_as_path_prepend {
+                            for _ in 0..cnt {
+                                upd.as_path.insert(0, my_as);
+                            }
+                        }
+                        permitted = true;
+                    }
+                    bramble_config::schema::PolicyAction::Deny => {
+                        permitted = false;
+                    }
+                }
+                break;
+            }
+        }
+        if permitted {
+            kept.push((ip, plen));
+        }
+    }
+    upd.nlri = kept;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_bgp_peer_session(
     mut stream: TcpStream,
@@ -772,6 +906,10 @@ async fn run_bgp_peer_session(
     rib: Arc<tokio::sync::Mutex<BgpRib>>,
     sessions: BgpSessionRegistry,
     status: DynamicRoutingStatus,
+    policy: Arc<BgpPolicyContext>,
+    bfd_enabled: bool,
+    route_map_in: Option<String>,
+    route_map_out: Option<String>,
     logger: LogRingBuffer,
 ) {
     let local_nh = match stream.local_addr() {
@@ -813,7 +951,7 @@ async fn run_bgp_peer_session(
     let send_local_and_rib = |four_byte: bool, rib_snap: Vec<BgpUpdateFull>| {
         let mut frames = Vec::new();
         if !networks.is_empty() {
-            let upd = BgpUpdateFull {
+            let mut upd = BgpUpdateFull {
                 withdrawn: Vec::new(),
                 origin: 0,
                 as_path: if is_ebgp { vec![my_as] } else { Vec::new() },
@@ -824,17 +962,39 @@ async fn run_bgp_peer_session(
                 } else {
                     Some(BGP_DEFAULT_LOCAL_PREF)
                 },
+                communities: Vec::new(),
                 nlri: networks.clone(),
             };
-            frames.push(encode_bgp_update_full(&upd, four_byte));
+            apply_route_map_to_update(route_map_out.as_deref(), &policy, my_as, &mut upd);
+            if !upd.nlri.is_empty() {
+                frames.push(encode_bgp_update_full(&upd, four_byte));
+            }
         }
-        for u in rib_snap {
-            frames.push(encode_bgp_update_full(&u, four_byte));
+        for mut u in rib_snap {
+            apply_route_map_to_update(route_map_out.as_deref(), &policy, my_as, &mut u);
+            if !u.nlri.is_empty() {
+                frames.push(encode_bgp_update_full(&u, four_byte));
+            }
         }
         frames
     };
 
     loop {
+        if bfd_enabled
+            && established
+            && status
+                .snapshot()
+                .bfd_peers
+                .iter()
+                .any(|b| b.peer == peer_ip && b.state == "Down")
+        {
+            logger.log(
+                SyslogLevel::Warning,
+                "bgp",
+                format!("BGP neighbor {peer_ip}: BFD peer Down; tearing down session"),
+            );
+            break;
+        }
         if negotiated_hold > 0 && last_rx.elapsed() >= Duration::from_secs(u64::from(negotiated_hold))
         {
             let _ = stream
@@ -1014,9 +1174,15 @@ async fn run_bgp_peer_session(
                         }
                         BgpMessage::Update { .. } => {
                             let body = &raw_frame[19..];
-                            if let Some(upd) =
+                            if let Some(mut upd) =
                                 decode_bgp_update_body(body, four_byte_as_negotiated)
                             {
+                                apply_route_map_to_update(
+                                    route_map_in.as_deref(),
+                                    &policy,
+                                    my_as,
+                                    &mut upd,
+                                );
                                 rx_count += upd.nlri.len() as u32;
                                 let (to_install, to_withdraw) = {
                                     let mut rguard = rib.lock().await;
@@ -1150,6 +1316,10 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
     let rib = Arc::new(tokio::sync::Mutex::new(BgpRib::default()));
     let sessions: BgpSessionRegistry = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let next_sid = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let policy = Arc::new(BgpPolicyContext {
+        prefix_lists: config.routing.prefix_list.clone(),
+        route_maps: config.routing.route_map.clone(),
+    });
 
     for (nip, nbr) in &bgp.neighbor {
         if nbr.disable {
@@ -1165,6 +1335,10 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         let rib_c = rib.clone();
         let sess_c = sessions.clone();
         let sid_gen = next_sid.clone();
+        let pol_c = policy.clone();
+        let bfd_en = nbr.bfd;
+        let rm_in = nbr.route_map_in.clone();
+        let rm_out = nbr.route_map_out.clone();
         // eBGP peers default to TTL 1, so a session to a neighbour that is not directly connected
         // needs the hop count raised. Without this `ebgp-multihop` was accepted and ignored, and
         // a multihop peer simply never came up.
@@ -1198,6 +1372,10 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                         rib_c.clone(),
                         sess_c.clone(),
                         st.clone(),
+                        pol_c.clone(),
+                        bfd_en,
+                        rm_in.clone(),
+                        rm_out.clone(),
                         log.clone(),
                     )
                     .await;
@@ -1236,9 +1414,284 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                     rib.clone(),
                     sessions.clone(),
                     st,
+                    policy.clone(),
+                    nbr.bfd,
+                    nbr.route_map_in.clone(),
+                    nbr.route_map_out.clone(),
                     log,
                 ));
             }
+        }
+    }
+}
+
+// ============================================================================
+// BFD (RFC 5880 / RFC 5881)
+// ============================================================================
+
+pub const BFD_CONTROL_PORT: u16 = 3784;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BfdState {
+    AdminDown = 0,
+    Down = 1,
+    Init = 2,
+    Up = 3,
+}
+
+impl BfdState {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::AdminDown),
+            1 => Some(Self::Down),
+            2 => Some(Self::Init),
+            3 => Some(Self::Up),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AdminDown => "AdminDown",
+            Self::Down => "Down",
+            Self::Init => "Init",
+            Self::Up => "Up",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BfdControlPacket {
+    pub version: u8,
+    pub diag: u8,
+    pub state: BfdState,
+    pub detect_mult: u8,
+    pub my_disc: u32,
+    pub your_disc: u32,
+    pub min_tx_us: u32,
+    pub min_rx_us: u32,
+    pub min_echo_rx_us: u32,
+}
+
+pub fn encode_bfd_control(pkt: &BfdControlPacket) -> [u8; 24] {
+    let mut out = [0u8; 24];
+    out[0] = ((pkt.version & 0x07) << 5) | (pkt.diag & 0x1F);
+    out[1] = (pkt.state as u8) << 6;
+    out[2] = pkt.detect_mult;
+    out[3] = 24;
+    out[4..8].copy_from_slice(&pkt.my_disc.to_be_bytes());
+    out[8..12].copy_from_slice(&pkt.your_disc.to_be_bytes());
+    out[12..16].copy_from_slice(&pkt.min_tx_us.to_be_bytes());
+    out[16..20].copy_from_slice(&pkt.min_rx_us.to_be_bytes());
+    out[20..24].copy_from_slice(&pkt.min_echo_rx_us.to_be_bytes());
+    out
+}
+
+pub fn decode_bfd_control(buf: &[u8]) -> Option<BfdControlPacket> {
+    if buf.len() < 24 {
+        return None;
+    }
+    let version = (buf[0] >> 5) & 0x07;
+    let diag = buf[0] & 0x1F;
+    let state = BfdState::from_u8((buf[1] >> 6) & 0x03)?;
+    let detect_mult = buf[2];
+    let length = buf[3];
+    if version != 1 || length < 24 || detect_mult == 0 {
+        return None;
+    }
+    Some(BfdControlPacket {
+        version,
+        diag,
+        state,
+        detect_mult,
+        my_disc: u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]),
+        your_disc: u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]),
+        min_tx_us: u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]),
+        min_rx_us: u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]),
+        min_echo_rx_us: u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]),
+    })
+}
+
+/// Pure-Rust RFC 5880 §6.2 BFD session state machine.
+#[derive(Debug, Clone)]
+pub struct BfdSessionFsm {
+    pub state: BfdState,
+    pub my_disc: u32,
+    pub remote_disc: u32,
+    pub local_min_tx_us: u32,
+    pub local_min_rx_us: u32,
+    pub detect_mult: u8,
+    pub peer_min_tx_us: u32,
+    pub peer_detect_mult: u8,
+    pub last_rx: Option<Instant>,
+}
+
+impl BfdSessionFsm {
+    pub fn new(my_disc: u32, min_tx_ms: u32, min_rx_ms: u32, multiplier: u8) -> Self {
+        Self {
+            state: BfdState::Down,
+            my_disc,
+            remote_disc: 0,
+            local_min_tx_us: min_tx_ms.saturating_mul(1000),
+            local_min_rx_us: min_rx_ms.saturating_mul(1000),
+            detect_mult: multiplier.max(1),
+            peer_min_tx_us: 1_000_000,
+            peer_detect_mult: multiplier.max(1),
+            last_rx: None,
+        }
+    }
+
+    pub fn detect_time(&self) -> Duration {
+        let interval_us = self.local_min_rx_us.max(self.peer_min_tx_us).max(50_000);
+        Duration::from_micros(u64::from(interval_us) * u64::from(self.peer_detect_mult.max(1)))
+    }
+
+    pub fn on_rx(&mut self, pkt: &BfdControlPacket, now: Instant) -> Option<BfdState> {
+        let prev = self.state;
+        self.remote_disc = pkt.my_disc;
+        self.peer_min_tx_us = pkt.min_tx_us;
+        self.peer_detect_mult = pkt.detect_mult;
+        self.last_rx = Some(now);
+
+        match pkt.state {
+            BfdState::AdminDown => self.state = BfdState::Down,
+            BfdState::Down => match self.state {
+                BfdState::Down => self.state = BfdState::Init,
+                BfdState::Init | BfdState::Up => self.state = BfdState::Down,
+                BfdState::AdminDown => {}
+            },
+            BfdState::Init => match self.state {
+                BfdState::Down | BfdState::Init => self.state = BfdState::Up,
+                BfdState::Up | BfdState::AdminDown => {}
+            },
+            BfdState::Up => {
+                if matches!(self.state, BfdState::Init) {
+                    self.state = BfdState::Up;
+                }
+            }
+        }
+        (self.state != prev).then_some(self.state)
+    }
+
+    pub fn on_tick(&mut self, now: Instant) -> Option<BfdState> {
+        if matches!(self.state, BfdState::Init | BfdState::Up)
+            && let Some(lrx) = self.last_rx
+            && now.duration_since(lrx) > self.detect_time()
+        {
+            self.state = BfdState::Down;
+            self.remote_disc = 0;
+            return Some(BfdState::Down);
+        }
+        None
+    }
+
+    pub fn build_tx(&self) -> BfdControlPacket {
+        BfdControlPacket {
+            version: 1,
+            diag: 0,
+            state: self.state,
+            detect_mult: self.detect_mult,
+            my_disc: self.my_disc,
+            your_disc: self.remote_disc,
+            min_tx_us: self.local_min_tx_us,
+            min_rx_us: self.local_min_rx_us,
+            min_echo_rx_us: 0,
+        }
+    }
+}
+
+pub async fn run_bfd_daemon(
+    config: Config,
+    status: DynamicRoutingStatus,
+    logger: LogRingBuffer,
+) {
+    let peers: Vec<(IpAddr, bramble_config::schema::BfdPeerConfig)> = config
+        .routing
+        .bfd
+        .peer
+        .iter()
+        .filter(|(_, p)| !p.disable)
+        .filter_map(|(k, p)| k.parse::<IpAddr>().ok().map(|ip| (ip, p.clone())))
+        .collect();
+    if peers.is_empty() {
+        return;
+    }
+
+    let Ok(sock) = tokio::net::UdpSocket::bind(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        BFD_CONTROL_PORT,
+    ))
+    .await
+    else {
+        logger.log(
+            SyslogLevel::Warning,
+            "bfd",
+            format!("failed to bind UDP/{BFD_CONTROL_PORT}"),
+        );
+        return;
+    };
+    let _ = sock.set_ttl(255); // RFC 5881 §5 GTSM TTL=255
+
+    let mut sessions: HashMap<IpAddr, (BfdSessionFsm, Option<IpAddr>)> = HashMap::new();
+    for (idx, (ip, cfg)) in peers.iter().enumerate() {
+        let disc = 0x4246_0001u32 + idx as u32;
+        let src = cfg.source_address.as_deref().and_then(|s| s.parse().ok());
+        sessions.insert(
+            *ip,
+            (
+                BfdSessionFsm::new(disc, cfg.min_tx_ms, cfg.min_rx_ms, cfg.multiplier),
+                src,
+            ),
+        );
+    }
+
+    logger.log(
+        SyslogLevel::Info,
+        "bfd",
+        format!("Started RFC 5880 BFD daemon on UDP/{BFD_CONTROL_PORT} ({} peer(s))", sessions.len()),
+    );
+
+    let mut buf = [0u8; 256];
+    let mut next_tx = Instant::now();
+    loop {
+        let now = Instant::now();
+        if now >= next_tx {
+            let mut snap = Vec::with_capacity(sessions.len());
+            for (&peer_ip, (fsm, src_opt)) in &mut sessions {
+                let _ = src_opt;
+                if let Some(new_st) = fsm.on_tick(now) {
+                    logger.log(
+                        SyslogLevel::Warning,
+                        "bfd",
+                        format!("BFD peer {peer_ip} transitioned to {}", new_st.as_str()),
+                    );
+                }
+                let raw = encode_bfd_control(&fsm.build_tx());
+                let _ = sock.send_to(&raw, SocketAddr::new(peer_ip, BFD_CONTROL_PORT)).await;
+                snap.push(BfdPeerStatus {
+                    peer: peer_ip.to_string(),
+                    state: fsm.state.as_str().to_string(),
+                    local_disc: fsm.my_disc,
+                    remote_disc: fsm.remote_disc,
+                    detect_ms: fsm.detect_time().as_millis() as u32,
+                });
+            }
+            status.set_bfd(snap);
+            next_tx = now + Duration::from_millis(100);
+        }
+
+        if let Ok(Ok((n, src))) =
+            tokio::time::timeout(Duration::from_millis(50), sock.recv_from(&mut buf)).await
+            && let Some(pkt) = decode_bfd_control(&buf[..n])
+            && let Some((fsm, _)) = sessions.get_mut(&src.ip())
+            && let Some(new_st) = fsm.on_rx(&pkt, Instant::now())
+        {
+            logger.log(
+                SyslogLevel::Notice,
+                "bfd",
+                format!("BFD peer {} transitioned to {}", src.ip(), new_st.as_str()),
+            );
         }
     }
 }
@@ -4768,7 +5221,7 @@ mod tests {
         };
         assert_eq!(my_as, BGP_AS_TRANS);
 
-        // 4-byte AS_PATH + LOCAL_PREF + MED roundtrip
+        // 4-byte AS_PATH + LOCAL_PREF + MED + COMMUNITY roundtrip
         let upd = BgpUpdateFull {
             withdrawn: Vec::new(),
             origin: 0,
@@ -4776,6 +5229,7 @@ mod tests {
             next_hop: Some(Ipv4Addr::new(10, 0, 0, 2)),
             med: Some(50),
             local_pref: Some(200),
+            communities: vec![(65001, 100)],
             nlri: vec![(Ipv4Addr::new(172, 16, 10, 0), 24)],
         };
         let raw = encode_bgp_update_full(&upd, true);
@@ -4801,6 +5255,7 @@ mod tests {
                 next_hop: Some(Ipv4Addr::new(10, 0, 0, 1)),
                 med: None,
                 local_pref: None,
+                communities: Vec::new(),
                 nlri: vec![pfx],
             },
         );
@@ -4819,6 +5274,7 @@ mod tests {
                 next_hop: Some(Ipv4Addr::new(10, 0, 0, 1)),
                 med: None,
                 local_pref: None,
+                communities: Vec::new(),
                 nlri: vec![pfx],
             },
         );
@@ -4837,11 +5293,51 @@ mod tests {
                 next_hop: Some(Ipv4Addr::new(10, 0, 0, 2)),
                 med: None,
                 local_pref: None,
+                communities: Vec::new(),
                 nlri: vec![pfx],
             },
         );
         assert_eq!(wd, vec![(pfx, peer1)]);
         assert_eq!(inst, vec![(pfx, peer2)]);
+
+        // BFD RFC 5880 codec + Down -> Init -> Up -> Down FSM
+        let mut fsm = BfdSessionFsm::new(0x11223344, 100, 100, 3);
+        let raw_bfd = encode_bfd_control(&fsm.build_tx());
+        let dec_bfd = decode_bfd_control(&raw_bfd).expect("valid BFD");
+        assert_eq!(dec_bfd.state, BfdState::Down);
+        let t0 = Instant::now();
+        let peer_down = BfdControlPacket {
+            my_disc: 0xAABBCCDD,
+            your_disc: 0,
+            state: BfdState::Down,
+            ..dec_bfd.clone()
+        };
+        assert_eq!(fsm.on_rx(&peer_down, t0), Some(BfdState::Init));
+        let peer_init = BfdControlPacket {
+            state: BfdState::Init,
+            your_disc: fsm.my_disc,
+            ..peer_down
+        };
+        assert_eq!(fsm.on_rx(&peer_init, t0), Some(BfdState::Up));
+        assert_eq!(
+            fsm.on_tick(t0 + fsm.detect_time() + Duration::from_millis(10)),
+            Some(BfdState::Down)
+        );
+
+        // Prefix-list & route-map policy
+        let mut pl = bramble_config::schema::PrefixListConfig::default();
+        pl.rule.insert(
+            10,
+            bramble_config::schema::PrefixListRule {
+                action: bramble_config::schema::PolicyAction::Permit,
+                prefix: "10.0.0.0/8".into(),
+                ge: Some(16),
+                le: Some(24),
+            },
+        );
+        assert!(match_prefix_list(&pl, Ipv4Addr::new(10, 20, 0, 0), 24));
+        assert!(!match_prefix_list(&pl, Ipv4Addr::new(10, 0, 0, 0), 8));
+        assert!(!match_prefix_list(&pl, Ipv4Addr::new(192, 168, 1, 0), 24));
 
         // Re-export to another eBGP peer prepends 65000; iBGP split-horizon blocks iBGP->iBGP.
         let peer3: IpAddr = "10.0.0.3".parse().unwrap();

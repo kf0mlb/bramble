@@ -312,6 +312,10 @@ impl ShellState {
                         description: "Show RIPv2 learned routes",
                     },
                     PathOption {
+                        name: "bfd".into(),
+                        description: "Show BFD (RFC 5880) fast-failover peer status",
+                    },
+                    PathOption {
                         name: "ecmp".into(),
                         description: "Show ECMP weighted multipath next-hops",
                     },
@@ -1205,6 +1209,23 @@ impl ShellState {
                     svc.routing_status(),
                 ))
             }
+            Some("bfd") => {
+                let Some(svc) = self.services.as_deref() else {
+                    return Ok("BFD status unavailable (no service manager).\n".into());
+                };
+                let peers = svc.routing_status().snapshot().bfd_peers;
+                if peers.is_empty() {
+                    return Ok("No BFD peers configured.\n".into());
+                }
+                let mut out = String::from("BFD Peers:\n");
+                for p in peers {
+                    out.push_str(&format!(
+                        "  {:<18} state={:<9} my_disc={:#010x} peer_disc={:#010x} detect={}ms\n",
+                        p.peer, p.state, p.local_disc, p.remote_disc, p.detect_ms
+                    ));
+                }
+                Ok(out)
+            }
             Some("ospf") => {
                 let guard = self.store.lock().expect("config store lock");
                 let Some(svc) = self.services.as_deref() else {
@@ -1870,6 +1891,7 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
                 "bgp",
                 "ospf",
                 "rip",
+                "bfd",
                 "ecmp",
                 "bandwidth",
                 "wan-failover",

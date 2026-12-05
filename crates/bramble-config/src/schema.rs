@@ -650,6 +650,79 @@ impl Config {
                         "routing bgp {asn} neighbor `{nbr_ip}` requires `remote-as`"
                     )));
                 }
+                if let Some(rm) = &nbr.route_map_in
+                    && !self.routing.route_map.contains_key(rm)
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bgp {asn} neighbor `{nbr_ip}` route-map-in references unknown route-map `{rm}`"
+                    )));
+                }
+                if let Some(rm) = &nbr.route_map_out
+                    && !self.routing.route_map.contains_key(rm)
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bgp {asn} neighbor `{nbr_ip}` route-map-out references unknown route-map `{rm}`"
+                    )));
+                }
+            }
+        }
+        for (peer_ip, bfd) in &self.routing.bfd.peer {
+            peer_ip.parse::<IpAddr>().map_err(|_| ConfigError::InvalidValue {
+                field: "routing bfd peer".into(),
+                value: peer_ip.clone(),
+                reason: "expected valid IP address".into(),
+            })?;
+            if !bfd.disable {
+                if bfd.min_tx_ms < 50 || bfd.min_rx_ms < 50 {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bfd peer `{peer_ip}` min-tx/min-rx must be >= 50ms"
+                    )));
+                }
+                if bfd.multiplier == 0 {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bfd peer `{peer_ip}` multiplier must be >= 1"
+                    )));
+                }
+            }
+        }
+        for (pname, plist) in &self.routing.prefix_list {
+            for (&rnum, rule) in &plist.rule {
+                validate_cidr(
+                    &format!("routing prefix-list `{pname}` rule {rnum} prefix"),
+                    &rule.prefix,
+                )?;
+                if let (Some(ge), Some(le)) = (rule.ge, rule.le)
+                    && ge > le
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing prefix-list `{pname}` rule {rnum} ge ({ge}) > le ({le})"
+                    )));
+                }
+            }
+        }
+        for (rname, rm) in &self.routing.route_map {
+            for (&rnum, rule) in &rm.rule {
+                if let Some(pl) = &rule.match_prefix_list
+                    && !self.routing.prefix_list.contains_key(pl)
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing route-map `{rname}` rule {rnum} references unknown prefix-list `{pl}`"
+                    )));
+                }
+                if let Some(c) = &rule.match_community
+                    && parse_bgp_community(c).is_none()
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing route-map `{rname}` rule {rnum} invalid match-community `{c}` (expected AA:NN)"
+                    )));
+                }
+                if let Some(c) = &rule.set_community
+                    && parse_bgp_community(c).is_none()
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing route-map `{rname}` rule {rnum} invalid set-community `{c}` (expected AA:NN)"
+                    )));
+                }
             }
         }
         for (nh_ip, nh) in &self.routing.ecmp.nexthop {
@@ -1465,6 +1538,9 @@ pub struct RoutingConfig {
     pub rip: RipConfig,
     pub ecmp: EcmpConfig,
     pub ipv6: Ipv6RoutingConfig,
+    pub bfd: BfdConfig,
+    pub prefix_list: BTreeMap<String, PrefixListConfig>,
+    pub route_map: BTreeMap<String, RouteMapConfig>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2151,7 +2227,110 @@ pub struct BgpNeighborConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ebgp_multihop: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bfd: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_map_in: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_map_out: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disable: bool,
+}
+
+/// BFD (RFC 5880) fast failover configuration (`routing bfd`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BfdConfig {
+    pub peer: BTreeMap<String, BfdPeerConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BfdPeerConfig {
+    pub min_tx_ms: u32,
+    pub min_rx_ms: u32,
+    pub multiplier: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_address: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+}
+
+impl Default for BfdPeerConfig {
+    fn default() -> Self {
+        Self {
+            min_tx_ms: 300,
+            min_rx_ms: 300,
+            multiplier: 3,
+            source_address: None,
+            disable: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PolicyAction {
+    #[default]
+    Permit,
+    Deny,
+}
+
+impl PolicyAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Permit => "permit",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+/// IP prefix-list (`routing prefix-list <name>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrefixListConfig {
+    pub rule: BTreeMap<u32, PrefixListRule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrefixListRule {
+    pub action: PolicyAction,
+    pub prefix: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ge: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub le: Option<u8>,
+}
+
+/// BGP route-map (`routing route-map <name>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RouteMapConfig {
+    pub rule: BTreeMap<u32, RouteMapRule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RouteMapRule {
+    pub action: PolicyAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_prefix_list: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_community: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_local_pref: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_med: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_community: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_as_path_prepend: Option<u8>,
+}
+
+/// Parse a standard BGP community `"AA:NN"` (RFC 1997) into `(asn_high, val_low)`.
+pub fn parse_bgp_community(s: &str) -> Option<(u16, u16)> {
+    let (a, b) = s.split_once(':')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
 }
 
 /// OSPFv2 dynamic routing configuration (`routing ospf`).
