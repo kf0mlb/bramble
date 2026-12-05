@@ -121,6 +121,16 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [x] CI check that every schema leaf has a reader outside `bramble-config`, so a setting cannot be accepted and then ignored
 - [x] **`boot-ok` must mean the box is usable, not just that `brambled` started.** (`confirm_boot_ok` is gated on config load + dataplane + service reconcile, and `update system image` pre-validates running & saved config before flashing.)
 
+## Milestone 12 — Enterprise Routing, HA & Observability (Post-1.0)
+- [ ] Stateful Conntrack Sync (`ctnetlink` session replication across VRRP HA pairs)
+- [ ] ACME / Let's Encrypt automatic certificate provisioning for REST API & Web UI
+- [ ] FQDN-based firewall address objects & time-based firewall schedules
+- [ ] IPv6 dynamic routing (OSPFv3 RFC 5340 & MP-BGP IPv6 unicast RFC 4760)
+- [ ] BFD (RFC 5880) fast failover & BGP route-maps / prefix-lists / community policies
+- [ ] Overlay tunnel interfaces (`gre`, `vti`, `vxlan`) for route-based VPNs & dynamic routing
+- [ ] Web UI `.pcap` packet capture export & historical time-series traffic graphs
+- [ ] IGMP proxy / PIM-SM multicast routing across VLANs/zones
+
 ## RFC Compliance Goal (System-Wide)
 Every protocol and service implemented in Bramble must conform to its governing IETF RFCs so Bramble interoperates cleanly with standard third-party routers and clients (FRR, Bird, Cisco, MikroTik, standard OS clients):
 
