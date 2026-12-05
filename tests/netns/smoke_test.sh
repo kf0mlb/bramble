@@ -3,6 +3,7 @@
 # Run as root on the Debian VM: sudo ./tests/netns/smoke_test.sh
 
 set -euo pipefail
+set -x
 
 BIN="${1:-./target/debug/brambled}"
 if [[ ! -x "$BIN" ]]; then
@@ -33,8 +34,10 @@ ip netns add bramble_lan
 ip netns add bramble_rtr
 ip netns add bramble_wan
 
-ip link add veth_lan_c netns bramble_lan type veth peer name eth1 netns bramble_rtr
-ip link add eth0 netns bramble_rtr type veth peer name veth_wan_s netns bramble_wan
+ip netns exec bramble_rtr ip link add eth1 type veth peer name veth_lan_c
+ip netns exec bramble_rtr ip link set veth_lan_c netns bramble_lan
+ip netns exec bramble_rtr ip link add eth0 type veth peer name veth_wan_s
+ip netns exec bramble_rtr ip link set veth_wan_s netns bramble_wan
 
 # Configure client & WAN endpoints
 ip netns exec bramble_lan ip link set lo up
