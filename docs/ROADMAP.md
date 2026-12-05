@@ -80,7 +80,7 @@
 - [x] IPsec site-to-site tunnels (kernel XFRM) — IKEv2 (RFC 7296: `IKE_SA_INIT`, `IKE_AUTH` PSK verification, `CREATE_CHILD_SA` IKE/ESP rekeying, PFS via DH groups 19/20/31, multi-proposal negotiation, encrypted `INFORMATIONAL`)
 - [x] ECMP / weighted multipath WAN load balancing
 - [x] Dynamic routing — BGP-4 (RFC 4271/5492/6793/2918), RIPv2 (RFC 2453), and OSPFv2 (RFC 2328: Hello validation, DR/BDR election, DD/LSR/LSU/LSAck, Router/Network/AS-External LSAs, LSDB, Dijkstra SPF). See [Feature Status](wiki/12-feature-status-and-limitations.md).
-- [ ] IPv6 RA / DHCPv6-PD — **stubs.** The schema, encoders, and CLI exist; nothing is transmitted.
+- [x] IPv6 RA / DHCPv6-PD — RFC 4861/8106 Router Advertisement (`ff02::1`/`ff02::2` RS handling, SLL, PIO, RDNSS) and RFC 8415 DHCPv6-PD client (`SOLICIT`→`ADVERTISE`→`REQUEST`→`REPLY`→`RENEW`/`REBIND`) with `/64` LAN prefix delegation via `rtnetlink`
 - [x] mDNS / SSDP reflector across VLANs/zones
 - [x] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint
 
@@ -116,7 +116,7 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [ ] Real `action reject` (`nf_tables` reject verdict instead of a silent `drop`)
 - [x] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF
 - [x] OSPF Hello validation per RFC 2328 §10.5 — reject a Hello whose network mask, HelloInterval or RouterDeadInterval disagrees with the receiving interface, instead of forming a 2-Way adjacency whose routes cannot install
-- [ ] Ship or remove IPv6 RA / DHCPv6-PD — no stubs in a 1.0 schema
+- [x] Ship or remove IPv6 RA / DHCPv6-PD — no stubs in a 1.0 schema
 - [x] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
 - [ ] CI check that every schema leaf has a reader outside `bramble-config`, so a setting cannot be accepted and then ignored
 - [ ] **`boot-ok` must mean the box is usable, not just that `brambled` started.** See the note below.
@@ -128,7 +128,7 @@ Every protocol and service implemented in Bramble must conform to its governing 
 - [x] **OSPFv2 (RFC 2328):** Header/Hello parameter validation (§10.5), DR/BDR election (§9.4), full neighbor FSM (`Down`→`Init`→`2-Way`→`ExStart`→`Exchange`→`Loading`→`Full`), DD/LSR/LSU/LSAck exchange, Router-LSA (Type 1), Network-LSA (Type 2), and AS-External-LSA (Type 5) with Fletcher-16 checksums, LSDB flooding, and Dijkstra SPF calculation (§16.1)
 - [x] **BGP-4 (RFC 4271, RFC 5492, RFC 6793, RFC 2918):** TCP stream reassembly, `OPEN` validation & Capabilities negotiation (Route Refresh, 4-byte ASN), Hold Timer enforcement, collision detection (§6.8), `AS_PATH` loop prevention & prepending, `Adj-RIB-In` / `Loc-RIB` best-path selection (§9.1.2), and iBGP split-horizon / eBGP re-advertisement
 - [x] **RIPv2 (RFC 2453):** Split Horizon with Poison Reverse (§3.4.3), best-metric route selection, triggered updates & 120s garbage-collection hold-down (§3.8/§3.9), 25-RTE packet chunking, and `interface` / `passive-interface` enforcement
-- [ ] **IPv6 RA & DHCPv6-PD (RFC 4861, RFC 8415):** Real Router Advertisement transmission and DHCPv6 Prefix Delegation client (or remove stubs)
+- [x] **IPv6 RA & DHCPv6-PD (RFC 4861, RFC 8106, RFC 8415):** Real Router Advertisement transmission (`ff02::1`, Hop Limit 255, RS response on `ff02::2`, SLL, PIO, RDNSS) and DHCPv6 Prefix Delegation client (`SOLICIT`/`ADVERTISE`/`REQUEST`/`REPLY`/`RENEW`/`REBIND`, `/64` SLA-ID subnetting via `rtnetlink`, live `show ipv6 dhcpv6-pd` status)
 
 ### Other Protocols (Tracked for Subsequent Passes)
 - [x] **IKEv2 / IPsec (RFC 7296):** `CREATE_CHILD_SA` rekeying (IKE_SA & CHILD_SA), PFS (DH groups 19/20/31), and multi-proposal negotiation (IKEv1 omitted per RFC 9395 deprecation; DH14/MODP omitted in favor of `ring` ECC/X25519)
