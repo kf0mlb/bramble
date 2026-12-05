@@ -1825,6 +1825,11 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                     validate_cidr("bgp network", cidr)?;
                     push_unique(&mut bgp.network, cidr);
                 }
+                "ipv6-network" => {
+                    let cidr = need(path, 3, "ipv6-network")?;
+                    validate_cidr("bgp ipv6-network", cidr)?;
+                    push_unique(&mut bgp.ipv6_network, cidr);
+                }
                 "neighbor" => {
                     let nip = need(path, 3, "neighbor IP")?;
                     nip.parse::<std::net::IpAddr>().map_err(|_| ConfigError::InvalidValue {
@@ -1852,6 +1857,9 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                             })?);
                         }
                         "bfd" => nbr.bfd = parse_bool_flag(path, 5, "bgp neighbor bfd")?,
+                        "ipv6-unicast" => {
+                            nbr.ipv6_unicast = parse_bool_flag(path, 5, "bgp neighbor ipv6-unicast")?;
+                        }
                         "route-map-in" => {
                             nbr.route_map_in = Some(need(path, 5, "route-map name")?.to_owned());
                         }
@@ -1898,6 +1906,42 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 config.routing.ospf.default_information_originate = true;
             }
             other => return Err(ConfigError::InvalidPath(format!("ospf {other}"))),
+        },
+        "ospfv3" => match need(path, 1, "ospfv3 field")? {
+            "router-id" => {
+                let ip = need(path, 2, "router-id")?;
+                ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "router-id".into(),
+                    value: ip.into(),
+                    reason: "expected 32-bit IPv4-formatted router-id".into(),
+                })?;
+                config.routing.ospfv3.router_id = Some(ip.to_owned());
+            }
+            "area" => {
+                let area_id = need(path, 2, "area id")?.to_owned();
+                let area = config.routing.ospfv3.area.entry(area_id).or_default();
+                if path.len() > 3 {
+                    if need(path, 3, "area field")? != "interface" {
+                        return Err(ConfigError::InvalidPath(format!("ospfv3 area {}", path[3])));
+                    }
+                    let ifname = need(path, 4, "interface")?;
+                    push_unique(&mut area.interface, ifname);
+                }
+            }
+            "passive-interface" => {
+                let iface = need(path, 2, "passive-interface")?;
+                push_unique(&mut config.routing.ospfv3.passive_interface, iface);
+            }
+            "default-information" => {
+                if need(path, 2, "default-information")? != "originate" {
+                    return Err(ConfigError::InvalidPath(format!(
+                        "ospfv3 default-information {}",
+                        path[2]
+                    )));
+                }
+                config.routing.ospfv3.default_information_originate = true;
+            }
+            other => return Err(ConfigError::InvalidPath(format!("ospfv3 {other}"))),
         },
         "rip" => match need(path, 1, "rip field")? {
             "network" => {
@@ -2292,6 +2336,13 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                                 bgp.network.clear();
                             }
                         }
+                        "ipv6-network" => {
+                            if let Some(n) = path.get(3) {
+                                bgp.ipv6_network.retain(|x| x != n);
+                            } else {
+                                bgp.ipv6_network.clear();
+                            }
+                        }
                         "neighbor" => {
                             if let Some(nip) = path.get(3) {
                                 if path.len() == 4 {
@@ -2302,6 +2353,7 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                                         "description" => nbr.description = None,
                                         "ebgp-multihop" => nbr.ebgp_multihop = None,
                                         "bfd" => nbr.bfd = false,
+                                        "ipv6-unicast" => nbr.ipv6_unicast = false,
                                         "route-map-in" => nbr.route_map_in = None,
                                         "route-map-out" => nbr.route_map_out = None,
                                         "disable" => nbr.disable = false,
@@ -2354,6 +2406,44 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     }
                     "default-information" => config.routing.ospf.default_information_originate = false,
                     other => return Err(ConfigError::InvalidPath(format!("ospf {other}"))),
+                }
+            }
+        }
+        "ospfv3" => {
+            if path.len() == 1 {
+                config.routing.ospfv3 = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "router-id" => config.routing.ospfv3.router_id = None,
+                    "area" => {
+                        if let Some(a) = path.get(2) {
+                            if path.get(3).map(String::as_str) == Some("interface") {
+                                if let Some(area) = config.routing.ospfv3.area.get_mut(a) {
+                                    if let Some(ifn) = path.get(4) {
+                                        area.interface.retain(|x| x != ifn);
+                                    } else {
+                                        area.interface.clear();
+                                    }
+                                    if area.interface.is_empty() {
+                                        config.routing.ospfv3.area.remove(a);
+                                    }
+                                }
+                            } else {
+                                config.routing.ospfv3.area.remove(a);
+                            }
+                        } else {
+                            config.routing.ospfv3.area.clear();
+                        }
+                    }
+                    "passive-interface" => {
+                        if let Some(ifn) = path.get(2) {
+                            config.routing.ospfv3.passive_interface.retain(|x| x != ifn);
+                        } else {
+                            config.routing.ospfv3.passive_interface.clear();
+                        }
+                    }
+                    "default-information" => config.routing.ospfv3.default_information_originate = false,
+                    other => return Err(ConfigError::InvalidPath(format!("ospfv3 {other}"))),
                 }
             }
         }
@@ -4723,8 +4813,9 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("table", "Custom routing tables for Policy-Based Routing"),
             PathOption::new("policy", "Policy-Based Routing (PBR) rules"),
             PathOption::new("wan-failover", "Dual-WAN failover with link health probes"),
-            PathOption::new("bgp", "BGP-4 dynamic routing (AS number)"),
+            PathOption::new("bgp", "BGP-4 / MP-BGP dynamic routing (AS number)"),
             PathOption::new("ospf", "OSPFv2 dynamic routing"),
+            PathOption::new("ospfv3", "OSPFv3 (RFC 5340) IPv6 dynamic routing"),
             PathOption::new("rip", "RIPv2 dynamic routing (UDP/520)"),
             PathOption::new("ecmp", "ECMP weighted multipath WAN load balancing"),
             PathOption::new("ipv6", "IPv6 Router Advertisement (RA) & DHCPv6-PD"),
@@ -4734,14 +4825,16 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ],
         ["routing", "bgp", _] => vec![
             PathOption::new("router-id", "BGP IPv4 router-id"),
-            PathOption::new("network", "Originate IPv4/IPv6 CIDR prefix"),
-            PathOption::new("neighbor", "BGP peer IP address"),
+            PathOption::new("network", "Originate IPv4 CIDR prefix"),
+            PathOption::new("ipv6-network", "Originate IPv6 unicast CIDR prefix (MP-BGP)"),
+            PathOption::new("neighbor", "BGP peer IPv4/IPv6 address"),
         ],
         ["routing", "bgp", _, "neighbor", _] => vec![
             PathOption::new("remote-as", "Peer autonomous system number"),
             PathOption::new("description", "Neighbor description"),
             PathOption::new("ebgp-multihop", "eBGP multihop TTL"),
             PathOption::new("bfd", "Enable BFD fast failover for this neighbor"),
+            PathOption::new("ipv6-unicast", "Enable MP-BGP IPv6 unicast address family"),
             PathOption::new("route-map-in", "Inbound BGP route-map"),
             PathOption::new("route-map-out", "Outbound BGP route-map"),
             PathOption::new("disable", "Administratively shut down neighbor"),
@@ -4791,6 +4884,12 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("area", "OSPF area ID (e.g. 0.0.0.0)"),
             PathOption::new("passive-interface", "Suppress OSPF Hellos on interface"),
             PathOption::new("default-information", "Originate default route"),
+        ],
+        ["routing", "ospfv3"] => vec![
+            PathOption::new("router-id", "OSPFv3 32-bit router-id (e.g. 1.1.1.1)"),
+            PathOption::new("area", "OSPFv3 area ID (e.g. 0.0.0.0)"),
+            PathOption::new("passive-interface", "Suppress OSPFv3 Hellos on interface"),
+            PathOption::new("default-information", "Originate IPv6 default route ::/0"),
         ],
         ["routing", "rip"] => vec![
             PathOption::new("network", "Advertise/enable RIP on CIDR network"),
@@ -5383,5 +5482,34 @@ mod tunnel_tests {
         apply_delete(&mut cfg, &["service".into(), "api".into(), "acme".into()]).unwrap();
         assert!(!cfg.service.api.acme.enable);
         assert!(cfg.service.api.acme.domain.is_empty());
+    }
+
+    #[test]
+    fn ospfv3_and_mpbgp_v6_set_validate_render_and_delete() {
+        let mut cfg = Config::default();
+        let sets: &[&[&str]] = &[
+            &["routing", "ospfv3", "router-id", "1.1.1.1"],
+            &["routing", "ospfv3", "area", "0.0.0.0", "interface", "eth0"],
+            &["routing", "ospfv3", "passive-interface", "eth1"],
+            &["routing", "ospfv3", "default-information", "originate"],
+            &["routing", "bgp", "65001", "ipv6-network", "2001:db8:1::/48"],
+            &["routing", "bgp", "65001", "neighbor", "2001:db8::2", "remote-as", "65002"],
+            &["routing", "bgp", "65001", "neighbor", "2001:db8::2", "ipv6-unicast", "true"],
+        ];
+        for path in sets {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        cfg.validate().unwrap();
+
+        let curly = render_curly(&cfg);
+        assert!(curly.contains("ospfv3 {"));
+        assert!(curly.contains("ipv6-network 2001:db8:1::/48"));
+        assert!(curly.contains("ipv6-unicast"));
+        let cmds = render_commands(&cfg);
+        assert!(cmds.contains("set routing ospfv3 area 0.0.0.0 interface eth0"));
+
+        apply_delete(&mut cfg, &["routing".into(), "ospfv3".into()]).unwrap();
+        assert!(cfg.routing.ospfv3.area.is_empty());
     }
 }

@@ -16,6 +16,7 @@ pub mod metrics;
 pub mod netflow;
 pub mod netwatch;
 pub mod ntp;
+pub mod ospfv3;
 pub mod pppoe;
 pub mod reflector;
 pub mod routing_proto;

@@ -849,7 +849,12 @@ async function renderTab() {
       const ospf = rt.ospf || {};
       const rip = rt.rip || {};
       window._bgps = Object.fromEntries(bgps);
-      window._ospf = ospf;
+      const ospfv3 = rt.ospfv3 || {};
+      const ospfv3Ifs = [];
+      for (const [aid, a] of Object.entries(ospfv3.area || {})) {
+        for (const ifn of (a.interface || [])) ospfv3Ifs.push({ aid, ifn });
+      }
+      window._ospfv3 = ospfv3;
       window._rip = rip;
 
       const bgpNeighbors = [];
@@ -901,6 +906,16 @@ async function renderTab() {
           <table><thead><tr><th>Area ID</th><th>Network CIDR</th><th class="act-col"></th></tr></thead>
           <tbody>${ospfNets.map(x => `<tr><td>${esc(x.aid)}</td><td>${esc(x.net)}</td>${rowActs(`openOspfAreaModal('${esc(x.aid)}','${esc(x.net)}')`, `confirmDelPath('Delete OSPF network ${esc(x.net)} from area ${esc(x.aid)}?', ['routing','ospf','area','${esc(x.aid)}','network','${esc(x.net)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No OSPF area networks configured</td></tr>'}</tbody></table>
           <pre style="margin-top:8px">${esc(dyn.ospf)}</pre>
+        </div>
+        <div class="card">
+          ${cardHdr('OSPFv3 (IPv6 - RFC 5340)', `<button class="sm" onclick="openOspfv3Modal()">Edit OSPFv3 Settings</button><button class="icon-btn primary" title="Add OSPFv3 Area Interface" onclick="openOspfv3AreaModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            Router ID: <b>${esc(ospfv3.router_id||'-')}</b> |
+            Default Originate: <b>${ospfv3.default_information_originate ? 'on' : 'off'}</b> |
+            Passive Interfaces: <b>${esc((ospfv3.passive_interface||[]).join(', ')||'none')}</b>
+          </div>
+          <table><thead><tr><th>Area ID</th><th>Interface</th><th class="act-col"></th></tr></thead>
+          <tbody>${ospfv3Ifs.map(x => `<tr><td>${esc(x.aid)}</td><td>${esc(x.ifn)}</td>${rowActs(null, `confirmDelPath('Remove ${esc(x.ifn)} from OSPFv3 area ${esc(x.aid)}?', ['routing','ospfv3','area','${esc(x.aid)}','interface','${esc(x.ifn)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No OSPFv3 interfaces configured</td></tr>'}</tbody></table>
         </div>
         <div class="card">
           ${cardHdr('RIPv2', `<button class="icon-btn primary" title="Configure / Add RIPv2" onclick="openRipModal()">+</button>`)}
@@ -1842,6 +1857,38 @@ function openOspfModal() {
       await stageSetPath(['routing', 'ospf', 'passive-interface', np], true);
     }
     toast('Staged OSPF settings');
+    await renderTab();
+  });
+}
+
+function openOspfv3Modal() {
+  const o = window._ospfv3 || {};
+  const body = fld('Router ID (32-bit)', 'm-o3-rid', o.router_id || '', '10.0.0.1')
+    + selFld('Default Info Originate (::/0)', 'm-o3-def', o.default_information_originate ? 'true' : 'false', [['false', 'Off'], ['true', 'On']])
+    + fld('Passive Interfaces (comma-sep)', 'm-o3-pass', (o.passive_interface || []).join(', '), 'eth1', 'full');
+  openFormModal('Edit OSPFv3 Settings', body, async () => {
+    const rid = val('m-o3-rid'), def = val('m-o3-def'), passStr = val('m-o3-pass');
+    if (rid) await stageSetPath(['routing', 'ospfv3', 'router-id', rid], true);
+    else if (o.router_id) await stageDelPath(['routing', 'ospfv3', 'router-id'], true);
+    if (def === 'true') await stageSetPath(['routing', 'ospfv3', 'default-information', 'originate'], true);
+    else if (o.default_information_originate) await stageDelPath(['routing', 'ospfv3', 'default-information'], true);
+    const oldP = o.passive_interface || [];
+    const newP = passStr.split(',').map(s => s.trim()).filter(Boolean);
+    for (const op of oldP) if (!newP.includes(op)) await stageDelPath(['routing', 'ospfv3', 'passive-interface', op], true);
+    for (const np of newP) await stageSetPath(['routing', 'ospfv3', 'passive-interface', np], true);
+    toast('Staged OSPFv3 settings');
+    await renderTab();
+  });
+}
+
+function openOspfv3AreaModal(area = '0.0.0.0') {
+  const body = fld('Area ID', 'm-o3a-area', area, '0.0.0.0')
+    + selFld('Interface', 'm-o3a-if', (window._allIfs||[])[0] || '', window._allIfs);
+  openFormModal('Add OSPFv3 Area Interface', body, async () => {
+    const a = val('m-o3a-area'), ifn = val('m-o3a-if');
+    if (!a || !ifn) throw new Error('Area ID and Interface required');
+    await stageSetPath(['routing', 'ospfv3', 'area', a, 'interface', ifn], true);
+    toast(`Staged OSPFv3 area ${a} interface ${ifn}`);
     await renderTab();
   });
 }

@@ -863,6 +863,10 @@ pub fn render_curly(config: &Config) -> String {
     let wf = &config.routing.wan_failover;
     let has_wf = wf.enable || !wf.flush_conntrack || !wf.interface.is_empty();
     let has_dyn = !config.routing.bgp.is_empty()
+        || config.routing.ospfv3.router_id.is_some()
+        || !config.routing.ospfv3.area.is_empty()
+        || !config.routing.ospfv3.passive_interface.is_empty()
+        || config.routing.ospfv3.default_information_originate
         || config.routing.ospf.router_id.is_some()
         || !config.routing.ospf.area.is_empty()
         || !config.routing.rip.network.is_empty()
@@ -972,6 +976,9 @@ pub fn render_curly(config: &Config) -> String {
             for net in &bgp.network {
                 writeln!(out, "        network {}", quote(net)).ok();
             }
+            for net in &bgp.ipv6_network {
+                writeln!(out, "        ipv6-network {}", quote(net)).ok();
+            }
             for (nip, nbr) in &bgp.neighbor {
                 writeln!(out, "        neighbor {nip} {{").ok();
                 if let Some(ras) = nbr.remote_as {
@@ -985,6 +992,9 @@ pub fn render_curly(config: &Config) -> String {
                 }
                 if nbr.bfd {
                     writeln!(out, "            bfd").ok();
+                }
+                if nbr.ipv6_unicast {
+                    writeln!(out, "            ipv6-unicast").ok();
                 }
                 if let Some(rm) = &nbr.route_map_in {
                     writeln!(out, "            route-map-in {}", quote(rm)).ok();
@@ -1020,6 +1030,31 @@ pub fn render_curly(config: &Config) -> String {
                 writeln!(out, "        passive-interface {}", quote(iface)).ok();
             }
             if ospf.default_information_originate {
+                writeln!(out, "        default-information originate").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let ospfv3 = &config.routing.ospfv3;
+        if ospfv3.router_id.is_some()
+            || !ospfv3.area.is_empty()
+            || !ospfv3.passive_interface.is_empty()
+            || ospfv3.default_information_originate
+        {
+            writeln!(out, "    ospfv3 {{").ok();
+            if let Some(rid) = &ospfv3.router_id {
+                writeln!(out, "        router-id {}", quote(rid)).ok();
+            }
+            for (aid, area) in &ospfv3.area {
+                writeln!(out, "        area {aid} {{").ok();
+                for iface in &area.interface {
+                    writeln!(out, "            interface {}", quote(iface)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            for iface in &ospfv3.passive_interface {
+                writeln!(out, "        passive-interface {}", quote(iface)).ok();
+            }
+            if ospfv3.default_information_originate {
                 writeln!(out, "        default-information originate").ok();
             }
             writeln!(out, "    }}").ok();
@@ -2383,6 +2418,9 @@ pub fn render_commands(config: &Config) -> String {
         for net in &bgp.network {
             writeln!(out, "set routing bgp {asn} network {}", quote(net)).ok();
         }
+        for net in &bgp.ipv6_network {
+            writeln!(out, "set routing bgp {asn} ipv6-network {}", quote(net)).ok();
+        }
         for (nip, nbr) in &bgp.neighbor {
             if let Some(ras) = nbr.remote_as {
                 writeln!(out, "set routing bgp {asn} neighbor {nip} remote-as {ras}").ok();
@@ -2395,6 +2433,9 @@ pub fn render_commands(config: &Config) -> String {
             }
             if nbr.bfd {
                 writeln!(out, "set routing bgp {asn} neighbor {nip} bfd").ok();
+            }
+            if nbr.ipv6_unicast {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} ipv6-unicast").ok();
             }
             if let Some(rm) = &nbr.route_map_in {
                 writeln!(out, "set routing bgp {asn} neighbor {nip} route-map-in {}", quote(rm)).ok();
@@ -2421,6 +2462,21 @@ pub fn render_commands(config: &Config) -> String {
     }
     if ospf.default_information_originate {
         writeln!(out, "set routing ospf default-information originate").ok();
+    }
+    let ospfv3 = &config.routing.ospfv3;
+    if let Some(rid) = &ospfv3.router_id {
+        writeln!(out, "set routing ospfv3 router-id {}", quote(rid)).ok();
+    }
+    for (aid, area) in &ospfv3.area {
+        for iface in &area.interface {
+            writeln!(out, "set routing ospfv3 area {aid} interface {}", quote(iface)).ok();
+        }
+    }
+    for iface in &ospfv3.passive_interface {
+        writeln!(out, "set routing ospfv3 passive-interface {}", quote(iface)).ok();
+    }
+    if ospfv3.default_information_originate {
+        writeln!(out, "set routing ospfv3 default-information originate").ok();
     }
     let rip = &config.routing.rip;
     for net in &rip.network {

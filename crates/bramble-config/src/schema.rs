@@ -697,6 +697,21 @@ impl Config {
             if asn == 0 {
                 return Err(ConfigError::Validation("routing bgp ASN cannot be 0".into()));
             }
+            for net in &bgp.ipv6_network {
+                let valid = net
+                    .split_once('/')
+                    .and_then(|(ip, pfx)| {
+                        let ip = ip.parse::<std::net::Ipv6Addr>().ok()?;
+                        let pfx = pfx.parse::<u8>().ok()?;
+                        Some((ip, pfx <= 128))
+                    })
+                    .is_some_and(|(_, ok)| ok);
+                if !valid {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bgp {asn} ipv6-network `{net}` is not a valid IPv6 CIDR"
+                    )));
+                }
+            }
             for (nbr_ip, nbr) in &bgp.neighbor {
                 if !nbr.disable && nbr.remote_as.is_none() {
                     return Err(ConfigError::Validation(format!(
@@ -717,6 +732,20 @@ impl Config {
                         "routing bgp {asn} neighbor `{nbr_ip}` route-map-out references unknown route-map `{rm}`"
                     )));
                 }
+            }
+        }
+        if let Some(rid) = &self.routing.ospfv3.router_id
+            && rid.parse::<std::net::Ipv4Addr>().is_err()
+        {
+            return Err(ConfigError::Validation(format!(
+                "routing ospfv3 router-id `{rid}` must be a 32-bit IPv4-formatted ID"
+            )));
+        }
+        for (aid, _) in &self.routing.ospfv3.area {
+            if aid.parse::<std::net::Ipv4Addr>().is_err() && aid.parse::<u32>().is_err() {
+                return Err(ConfigError::Validation(format!(
+                    "routing ospfv3 area `{aid}` must be an IPv4-formatted area ID or u32"
+                )));
             }
         }
         for (peer_ip, bfd) in &self.routing.bfd.peer {
@@ -1664,6 +1693,7 @@ pub struct RoutingConfig {
     pub wan_failover: WanFailoverConfig,
     pub bgp: BTreeMap<u32, BgpAsConfig>,
     pub ospf: OspfConfig,
+    pub ospfv3: Ospfv3Config,
     pub rip: RipConfig,
     pub ecmp: EcmpConfig,
     pub ipv6: Ipv6RoutingConfig,
@@ -2343,6 +2373,7 @@ pub struct BgpAsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub router_id: Option<String>,
     pub network: Vec<String>,
+    pub ipv6_network: Vec<String>,
     pub neighbor: BTreeMap<String, BgpNeighborConfig>,
 }
 
@@ -2357,6 +2388,8 @@ pub struct BgpNeighborConfig {
     pub ebgp_multihop: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bfd: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ipv6_unicast: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route_map_in: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2478,6 +2511,24 @@ pub struct OspfConfig {
 #[serde(default)]
 pub struct OspfAreaConfig {
     pub network: Vec<String>,
+}
+
+/// OSPFv3 (RFC 5340) IPv6 dynamic routing configuration (`routing ospfv3`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ospfv3Config {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_id: Option<String>,
+    pub area: BTreeMap<String, Ospfv3AreaConfig>,
+    pub passive_interface: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_information_originate: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ospfv3AreaConfig {
+    pub interface: Vec<String>,
 }
 
 /// RIPv2 dynamic routing configuration (`routing rip`).

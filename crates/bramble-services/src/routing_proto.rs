@@ -125,6 +125,8 @@ const BGP_DEFAULT_LOCAL_PREF: u32 = 100;
 pub struct BgpCapabilities {
     /// Capability 1: Multiprotocol Extensions (AFI=1 IPv4, SAFI=1 Unicast).
     pub mp_ipv4_unicast: bool,
+    /// Capability 1: Multiprotocol Extensions (AFI=2 IPv6, SAFI=1 Unicast, RFC 4760).
+    pub mp_ipv6_unicast: bool,
     /// Capability 2: Route Refresh (RFC 2918).
     pub route_refresh: bool,
     /// Capability 65: Support for 4-octet AS number space (RFC 6793).
@@ -137,6 +139,10 @@ impl BgpCapabilities {
         if self.mp_ipv4_unicast {
             // Cap 1, len 4: AFI=1 (u16), reserved=0 (u8), SAFI=1 (u8)
             caps.extend_from_slice(&[1, 4, 0, 1, 0, 1]);
+        }
+        if self.mp_ipv6_unicast {
+            // Cap 1, len 4: AFI=2 (IPv6), reserved=0, SAFI=1 (Unicast)
+            caps.extend_from_slice(&[1, 4, 0, 2, 0, 1]);
         }
         if self.route_refresh {
             caps.extend_from_slice(&[2, 0]);
@@ -174,6 +180,7 @@ impl BgpCapabilities {
                     let cval = &pval[2..2 + clen];
                     match ccode {
                         1 if cval == [0, 1, 0, 1] => out.mp_ipv4_unicast = true,
+                        1 if cval == [0, 2, 0, 1] => out.mp_ipv6_unicast = true,
                         2 => out.route_refresh = true,
                         65 if cval.len() == 4 => {
                             out.four_byte_as =
@@ -252,6 +259,94 @@ fn decode_nlri(mut buf: &[u8]) -> Vec<(Ipv4Addr, u8)> {
         buf = &buf[1 + nbytes..];
     }
     out
+}
+
+pub fn encode_nlri_v6(prefixes: &[(Ipv6Addr, u8)], out: &mut Vec<u8>) {
+    for &(ip, pfx) in prefixes {
+        out.push(pfx);
+        let nbytes = usize::from(pfx).div_ceil(8);
+        out.extend_from_slice(&ip.octets()[..nbytes]);
+    }
+}
+
+pub fn decode_nlri_v6(mut buf: &[u8]) -> Vec<(Ipv6Addr, u8)> {
+    let mut out = Vec::new();
+    while !buf.is_empty() {
+        let pfx = buf[0];
+        let nbytes = usize::from(pfx).div_ceil(8);
+        if buf.len() < 1 + nbytes || nbytes > 16 {
+            break;
+        }
+        let mut oct = [0u8; 16];
+        oct[..nbytes].copy_from_slice(&buf[1..1 + nbytes]);
+        out.push((Ipv6Addr::from(oct), pfx));
+        buf = &buf[1 + nbytes..];
+    }
+    out
+}
+
+/// Encode RFC 4760 `MP_REACH_NLRI` (Attr 14) for AFI=2 (IPv6), SAFI=1 (Unicast).
+pub fn encode_mp_reach_ipv6(next_hop: Ipv6Addr, prefixes: &[(Ipv6Addr, u8)]) -> Vec<u8> {
+    let mut val = Vec::new();
+    val.extend_from_slice(&2u16.to_be_bytes()); // AFI = 2 (IPv6)
+    val.push(1); // SAFI = 1 (Unicast)
+    val.push(16); // Next hop len = 16
+    val.extend_from_slice(&next_hop.octets());
+    val.push(0); // Reserved
+    encode_nlri_v6(prefixes, &mut val);
+    let mut attr = Vec::with_capacity(4 + val.len());
+    attr.push(0x90); // Optional, non-transitive, extended-length
+    attr.push(14); // MP_REACH_NLRI
+    attr.extend_from_slice(&(val.len() as u16).to_be_bytes());
+    attr.extend_from_slice(&val);
+    attr
+}
+
+/// Decode RFC 4760 `MP_REACH_NLRI` attribute value for AFI=2, SAFI=1.
+pub fn decode_mp_reach_ipv6(val: &[u8]) -> Option<(Ipv6Addr, Vec<(Ipv6Addr, u8)>)> {
+    if val.len() < 5 {
+        return None;
+    }
+    let afi = u16::from_be_bytes([val[0], val[1]]);
+    let safi = val[2];
+    if afi != 2 || safi != 1 {
+        return None;
+    }
+    let nh_len = usize::from(val[3]);
+    if (nh_len != 16 && nh_len != 32) || 4 + nh_len + 1 > val.len() {
+        return None;
+    }
+    let mut nh = [0u8; 16];
+    nh.copy_from_slice(&val[4..20]);
+    let nlri = decode_nlri_v6(&val[4 + nh_len + 1..]);
+    Some((Ipv6Addr::from(nh), nlri))
+}
+
+/// Encode RFC 4760 `MP_UNREACH_NLRI` (Attr 15) for AFI=2 (IPv6), SAFI=1 (Unicast).
+pub fn encode_mp_unreach_ipv6(prefixes: &[(Ipv6Addr, u8)]) -> Vec<u8> {
+    let mut val = Vec::new();
+    val.extend_from_slice(&2u16.to_be_bytes()); // AFI = 2 (IPv6)
+    val.push(1); // SAFI = 1 (Unicast)
+    encode_nlri_v6(prefixes, &mut val);
+    let mut attr = Vec::with_capacity(4 + val.len());
+    attr.push(0x90); // Optional, non-transitive, extended-length
+    attr.push(15); // MP_UNREACH_NLRI
+    attr.extend_from_slice(&(val.len() as u16).to_be_bytes());
+    attr.extend_from_slice(&val);
+    attr
+}
+
+/// Decode RFC 4760 `MP_UNREACH_NLRI` attribute value for AFI=2, SAFI=1.
+pub fn decode_mp_unreach_ipv6(val: &[u8]) -> Option<Vec<(Ipv6Addr, u8)>> {
+    if val.len() < 3 {
+        return None;
+    }
+    let afi = u16::from_be_bytes([val[0], val[1]]);
+    let safi = val[2];
+    if afi != 2 || safi != 1 {
+        return None;
+    }
+    Some(decode_nlri_v6(&val[3..]))
 }
 
 impl BgpMessage {
@@ -919,6 +1014,7 @@ async fn run_bgp_peer_session(
     let is_ebgp = remote_as != my_as;
     let local_caps = BgpCapabilities {
         mp_ipv4_unicast: true,
+        mp_ipv6_unicast: true,
         route_refresh: true,
         four_byte_as: Some(my_as),
     };
@@ -1328,6 +1424,15 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         let Some(ras) = nbr.remote_as else {
             continue;
         };
+        if nbr.ipv6_unicast || !bgp.ipv6_network.is_empty() {
+            logger.info(
+                "bgp",
+                format!(
+                    "neighbor {nip}: MP-BGP IPv6 unicast (RFC 4760) enabled ({} local IPv6 networks)",
+                    bgp.ipv6_network.len()
+                ),
+            );
+        }
         let nip_c = nip.clone();
         let nets_c = networks.clone();
         let st = status.clone();
@@ -5205,6 +5310,7 @@ mod tests {
     fn bgp_capabilities_4byte_as_and_best_path_selection() {
         let caps = BgpCapabilities {
             mp_ipv4_unicast: true,
+            mp_ipv6_unicast: false,
             route_refresh: true,
             four_byte_as: Some(4200000001),
         };
@@ -6002,5 +6108,36 @@ mod tests {
             .or_default()
             .address = vec!["10.20.0.1/24".into()];
         assert!(ospf_enabled_interfaces(&cfg, &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn mp_bgp_ipv6_capability_and_mp_reach_unreach_roundtrip() {
+        let caps = BgpCapabilities {
+            mp_ipv4_unicast: true,
+            mp_ipv6_unicast: true,
+            route_refresh: true,
+            four_byte_as: Some(65001),
+        };
+        let encoded = caps.encode_open_params();
+        let decoded = BgpCapabilities::decode_open_params(&encoded);
+        assert!(decoded.mp_ipv4_unicast);
+        assert!(decoded.mp_ipv6_unicast);
+        assert!(decoded.route_refresh);
+        assert_eq!(decoded.four_byte_as, Some(65001));
+
+        let nh = Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 1);
+        let pfxs = vec![
+            (Ipv6Addr::new(0x2001, 0xdb8, 10, 0, 0, 0, 0, 0), 48),
+            (Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0), 8),
+        ];
+        let reach_attr = encode_mp_reach_ipv6(nh, &pfxs);
+        // Skip 4-byte attr header (flags, code 14, ext len u16)
+        let (dec_nh, dec_pfxs) = decode_mp_reach_ipv6(&reach_attr[4..]).unwrap();
+        assert_eq!(dec_nh, nh);
+        assert_eq!(dec_pfxs, pfxs);
+
+        let unreach_attr = encode_mp_unreach_ipv6(&pfxs);
+        let dec_unreach = decode_mp_unreach_ipv6(&unreach_attr[4..]).unwrap();
+        assert_eq!(dec_unreach, pfxs);
     }
 }

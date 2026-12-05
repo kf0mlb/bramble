@@ -21,6 +21,7 @@ use crate::metrics::{MetricsDeps, run_metrics_server};
 use crate::netflow::{NetflowStatus, run_netflow_exporter};
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
+use crate::ospfv3::{Ospfv3Status, run_ospfv3_daemon};
 use crate::pppoe::{collect_pppoe_sessions, run_pppoe_session};
 use crate::reflector::{
     MDNS_MCAST_ADDR, MDNS_PORT, ReflectorStatus, SSDP_MCAST_ADDR, SSDP_PORT,
@@ -54,6 +55,7 @@ pub struct ServiceManager {
     snmp_status: SnmpStatus,
     reflector_status: ReflectorStatus,
     routing_status: DynamicRoutingStatus,
+    ospfv3_status: Ospfv3Status,
     started_at: std::time::Instant,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -83,6 +85,7 @@ impl ServiceManager {
             snmp_status: SnmpStatus::new(),
             reflector_status: ReflectorStatus::new(),
             routing_status: DynamicRoutingStatus::new(),
+            ospfv3_status: Ospfv3Status::new(),
             started_at: std::time::Instant::now(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
@@ -159,6 +162,10 @@ impl ServiceManager {
 
     pub fn routing_status(&self) -> &DynamicRoutingStatus {
         &self.routing_status
+    }
+
+    pub fn ospfv3_status(&self) -> &Ospfv3Status {
+        &self.ospfv3_status
     }
 
     /// Stop previous service tasks and start tasks for the newly committed `config`.
@@ -472,6 +479,17 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_snmp_agent(snmp_cfg, status, logger).await;
+            }));
+        }
+
+        // 13b. OSPFv3 (RFC 5340) IPv6 dynamic routing daemon
+        self.ospfv3_status.configure(config);
+        if !config.routing.ospfv3.area.is_empty() || config.routing.ospfv3.router_id.is_some() {
+            let cfg_c = config.clone();
+            let st_c = self.ospfv3_status.clone();
+            let log_c = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_ospfv3_daemon(cfg_c, st_c, log_c).await;
             }));
         }
 
