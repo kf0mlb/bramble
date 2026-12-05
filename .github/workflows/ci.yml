@@ -18,8 +18,26 @@ jobs:
           sudo apt-get install -y libmnl-dev libnftnl-dev pkg-config
       - name: Run workspace unit tests
         run: cargo test --workspace
+      - name: Verify every config schema leaf has a runtime reader
+        run: python3 scripts/check_schema_readers.py
       - name: Check brambled release build (gnu)
         run: cargo build --release -p brambled
+
+  netns-kernel-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux netfilter and netns tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmnl-dev libnftnl-dev pkg-config iproute2 nftables iputils-ping
+      - name: Build brambled (debug)
+        run: cargo build -p brambled
+      - name: Run isolated ip netns dataplane smoke test
+        run: |
+          chmod +x tests/netns/smoke_test.sh
+          sudo ./tests/netns/smoke_test.sh ./target/debug/brambled
 
   musl-cross-check:
     runs-on: ubuntu-latest

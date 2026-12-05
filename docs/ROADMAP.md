@@ -111,15 +111,15 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [ ] Forced password change on first login for the seeded `admin` account
 - [ ] Authentication rate limiting and lockout on SSH, console, and the API
 - [ ] Configuration audit log recording account, source, and timestamp per commit
-- [ ] Kernel-path test coverage in CI (netns harness on every push)
-- [ ] Static route and ECMP withdrawal on delete; honour `static route distance`
-- [ ] Real `action reject` (`nf_tables` reject verdict instead of a silent `drop`)
+- [x] Kernel-path test coverage in CI (netns harness on every push)
+- [x] Static route and ECMP withdrawal on delete; honour `static route distance`
+- [x] Real `action reject` (`nf_tables` reject verdict instead of a silent `drop`)
 - [x] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF
 - [x] OSPF Hello validation per RFC 2328 §10.5 — reject a Hello whose network mask, HelloInterval or RouterDeadInterval disagrees with the receiving interface, instead of forming a 2-Way adjacency whose routes cannot install
 - [x] Ship or remove IPv6 RA / DHCPv6-PD — no stubs in a 1.0 schema
 - [x] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
-- [ ] CI check that every schema leaf has a reader outside `bramble-config`, so a setting cannot be accepted and then ignored
-- [ ] **`boot-ok` must mean the box is usable, not just that `brambled` started.** See the note below.
+- [x] CI check that every schema leaf has a reader outside `bramble-config`, so a setting cannot be accepted and then ignored
+- [x] **`boot-ok` must mean the box is usable, not just that `brambled` started.** (`confirm_boot_ok` is gated on config load + dataplane + service reconcile, and `update system image` pre-validates running & saved config before flashing.)
 
 ## RFC Compliance Goal (System-Wide)
 Every protocol and service implemented in Bramble must conform to its governing IETF RFCs so Bramble interoperates cleanly with standard third-party routers and clients (FRR, Bird, Cisco, MikroTik, standard OS clients):

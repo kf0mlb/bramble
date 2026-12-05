@@ -38,6 +38,7 @@ fn main() {
     }
 
     let args = parse_args();
+    let mut config_loaded_ok = true;
     let mut store = if args.config_path.exists() {
         match ConfigStore::load_json_file(&args.config_path) {
             Ok(s) => {
@@ -45,6 +46,7 @@ fn main() {
                 s
             }
             Err(err) => {
+                config_loaded_ok = false;
                 eprintln!(
                     "warning: failed to load {}: {err}; starting with default config",
                     args.config_path.display()
@@ -56,6 +58,7 @@ fn main() {
         ConfigStore::default()
     };
 
+    let mut dataplane_ok = true;
     if bramble_dataplane::is_supported() {
         let mut discovered = store.running().clone();
         match bramble_dataplane::discover_hardware_macs(&mut discovered) {
@@ -67,6 +70,7 @@ fn main() {
         }
 
         if let Err(err) = bramble_dataplane::reconcile_all(store.running()) {
+            dataplane_ok = false;
             eprintln!("warning: initial dataplane reconcile failed: {err}");
             if args.apply_once {
                 std::process::exit(1);
@@ -83,9 +87,11 @@ fn main() {
 
     let services = match ServiceManager::new() {
         Ok(mgr) => {
+            let mut services_ok = true;
             {
                 let guard = store.lock().expect("config store lock");
                 if let Err(err) = mgr.reconcile(guard.running()) {
+                    services_ok = false;
                     eprintln!("warning: initial service reconcile failed: {err}");
                 }
             }
@@ -96,9 +102,17 @@ fn main() {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .to_path_buf();
-            if let Some(msg) = bramble_services::upgrade::confirm_boot_ok(&key_dir) {
-                eprintln!("{msg}");
-                mgr.logger().notice("upgrade", msg);
+            if config_loaded_ok && dataplane_ok && services_ok {
+                if let Some(msg) = bramble_services::upgrade::confirm_boot_ok(&key_dir) {
+                    eprintln!("{msg}");
+                    mgr.logger().notice("upgrade", msg);
+                }
+            } else {
+                let reason = format!(
+                    "upgrade: NOT confirming boot-ok (config_loaded_ok={config_loaded_ok}, dataplane_ok={dataplane_ok}, services_ok={services_ok}); A/B watchdog rollback remains armed"
+                );
+                eprintln!("{reason}");
+                mgr.logger().error("upgrade", reason);
             }
             let ssh_store = Arc::clone(&store);
             let ssh_cfg_path = Some(args.config_path.clone());

@@ -874,6 +874,25 @@ impl ShellState {
             }
         }
 
+        // Pre-flight check: refuse to flash an A/B upgrade if the running or saved
+        // configuration fails validation, so the next boot cannot fall back to defaults.
+        {
+            let guard = self.store.lock().expect("config store lock");
+            guard.running().validate().map_err(|e| {
+                format!("Pre-flight configuration validation failed; fix before upgrading: {e}")
+            })?;
+        }
+        if let Some(cfg_path) = &self.config_path
+            && cfg_path.exists()
+        {
+            ConfigStore::load_json_file(cfg_path).map_err(|e| {
+                format!(
+                    "Pre-flight saved configuration check failed ({}): {e}",
+                    cfg_path.display()
+                )
+            })?;
+        }
+
         if opts.expected_bundle_sha256.is_none() {
             if let Some(svc) = &self.services {
                 svc.logger().warn(

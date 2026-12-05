@@ -556,6 +556,9 @@ fn community_allowed(snmp: &SnmpConfig, comm: &str, src_ip: IpAddr) -> bool {
     let Some(cfg) = snmp.community.get(comm) else {
         return false;
     };
+    if cfg.authorization.is_empty() || cfg.authorization.eq_ignore_ascii_case("none") {
+        return false;
+    }
     match &cfg.network {
         Some(cidr) => ip_in_cidr(src_ip, cidr),
         None => true,

@@ -730,7 +730,8 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
         }
     }
 
-    // 4. Reconcile static routes (main table) and custom routing tables (PBR).
+    // 4. Withdraw stale Bramble-managed static/ECMP routes, then reconcile static routes & ECMP.
+    withdraw_stale_static_and_ecmp_routes(&handle, config).await?;
     for (prefix_str, route_cfg) in &config.routing.r#static {
         apply_static_route(&handle, prefix_str, route_cfg, None).await?;
     }
@@ -745,6 +746,87 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
         apply_ecmp_default_route(&handle, config).await?;
     }
 
+    Ok(())
+}
+
+async fn withdraw_stale_static_and_ecmp_routes(
+    handle: &Handle,
+    config: &Config,
+) -> Result<(), DataplaneError> {
+    use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteProtocol};
+    use std::collections::HashSet;
+
+    // Build expected `(table_id, normalized_prefix_str, priority_opt)` set.
+    let mut desired: HashSet<(u32, IpNetwork, Option<u32>)> = HashSet::new();
+    for (prefix_str, route_cfg) in &config.routing.r#static {
+        if route_cfg.next_hop.is_some()
+            && let Ok(net) = prefix_str.parse::<IpNetwork>()
+        {
+            desired.insert((254, net, route_cfg.distance.map(u32::from)));
+        }
+    }
+    for (&table_id, tbl) in &config.routing.table {
+        for (prefix_str, route_cfg) in &tbl.route {
+            if route_cfg.next_hop.is_some()
+                && let Ok(net) = prefix_str.parse::<IpNetwork>()
+            {
+                desired.insert((table_id, net, route_cfg.distance.map(u32::from)));
+            }
+        }
+    }
+    let ecmp_active = config.routing.ecmp.enable && !config.routing.ecmp.nexthop.is_empty();
+
+    for version in [rtnetlink::IpVersion::V4, rtnetlink::IpVersion::V6] {
+        let msgs: Vec<_> = handle
+            .route()
+            .get(version.clone())
+            .execute()
+            .try_collect()
+            .await
+            .map_err(|e| DataplaneError::Netlink(e.to_string()))?;
+
+        for msg in msgs {
+            if msg.header.protocol != RouteProtocol::Static {
+                continue;
+            }
+            let dst_len = msg.header.destination_prefix_length;
+            let mut table_id = u32::from(msg.header.table);
+            let mut dst: Option<IpAddr> = None;
+            let mut priority: Option<u32> = None;
+            let mut has_multipath = false;
+            for attr in &msg.attributes {
+                match attr {
+                    RouteAttribute::Table(t) => table_id = *t,
+                    RouteAttribute::Destination(RouteAddress::Inet(ip)) => dst = Some(IpAddr::V4(*ip)),
+                    RouteAttribute::Destination(RouteAddress::Inet6(ip)) => {
+                        dst = Some(IpAddr::V6(*ip))
+                    }
+                    RouteAttribute::Priority(p) => priority = Some(*p),
+                    RouteAttribute::MultiPath(_) => has_multipath = true,
+                    _ => {}
+                }
+            }
+            let msg_prefix_str = match dst {
+                Some(ip) => format!("{ip}/{dst_len}"),
+                None => match version {
+                    rtnetlink::IpVersion::V4 => format!("{}/0", Ipv4Addr::UNSPECIFIED),
+                    rtnetlink::IpVersion::V6 => format!("{}/0", Ipv6Addr::UNSPECIFIED),
+                },
+            };
+            let Ok(msg_prefix) = msg_prefix_str.parse::<IpNetwork>() else {
+                continue;
+            };
+
+            let keep_ecmp = ecmp_active
+                && table_id == 254
+                && msg_prefix == IpNetwork::V4("0.0.0.0/0".parse().expect("valid default"))
+                && has_multipath;
+            let keep_static = desired.contains(&(table_id, msg_prefix, priority));
+            if !keep_ecmp && !keep_static {
+                let _ = handle.route().del(msg).execute().await;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -788,6 +870,7 @@ async fn apply_ecmp_default_route(
         .v4()
         .destination_prefix(std::net::Ipv4Addr::UNSPECIFIED, 0)
         .replace();
+    req.message_mut().header.protocol = netlink_packet_route::route::RouteProtocol::Static;
     req.message_mut()
         .attributes
         .push(RouteAttribute::MultiPath(hops));
@@ -822,8 +905,14 @@ async fn apply_static_route(
                 .destination_prefix(net.ip(), net.prefix())
                 .gateway(gw)
                 .replace();
+            req.message_mut().header.protocol = netlink_packet_route::route::RouteProtocol::Static;
             if let Some(tid) = table_id {
                 req = req.table_id(tid);
+            }
+            if let Some(dist) = route_cfg.distance {
+                req.message_mut()
+                    .attributes
+                    .push(netlink_packet_route::route::RouteAttribute::Priority(u32::from(dist)));
             }
             req.execute()
                 .await
@@ -837,8 +926,14 @@ async fn apply_static_route(
                 .destination_prefix(net.ip(), net.prefix())
                 .gateway(gw)
                 .replace();
+            req.message_mut().header.protocol = netlink_packet_route::route::RouteProtocol::Static;
             if let Some(tid) = table_id {
                 req = req.table_id(tid);
+            }
+            if let Some(dist) = route_cfg.distance {
+                req.message_mut()
+                    .attributes
+                    .push(netlink_packet_route::route::RouteAttribute::Priority(u32::from(dist)));
             }
             req.execute()
                 .await

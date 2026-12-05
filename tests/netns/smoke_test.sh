@@ -53,6 +53,11 @@ cat > "$TMP_CFG" <<'EOF'
       "eth1": { "address": ["10.10.1.1/24"] }
     }
   },
+  "routing": {
+    "static": {
+      "198.51.100.0/24": { "next_hop": "192.0.2.2", "distance": 50 }
+    }
+  },
   "firewall": {
     "zones": {
       "wan": { "interfaces": ["eth0"] },
@@ -60,7 +65,12 @@ cat > "$TMP_CFG" <<'EOF'
     },
     "policies": {
       "lan": {
-        "wan": { "default_action": "accept", "rules": {} }
+        "wan": {
+          "default_action": "accept",
+          "rules": {
+            "10": { "action": "reject", "protocol": "icmp", "destination_address": "198.51.100.1/32" }
+          }
+        }
       }
     }
   },
@@ -76,20 +86,33 @@ cat > "$TMP_CFG" <<'EOF'
 }
 EOF
 
-echo "[1/4] Applying Bramble config inside bramble_rtr..."
+echo "[1/6] Applying Bramble config inside bramble_rtr..."
 ip netns exec bramble_rtr "$BIN" --config "$TMP_CFG" --apply-once
 
-echo "[2/4] Verifying LAN -> WAN forwarding + masquerade NAT..."
+echo "[2/6] Verifying LAN -> WAN forwarding + masquerade NAT..."
 ip netns exec bramble_lan ping -c 2 -W 1 192.0.2.2
 
-echo "[3/4] Verifying WAN -> local default-drop..."
+echo "[3/6] Verifying WAN -> local default-drop..."
 if ip netns exec bramble_wan ping -c 1 -W 1 192.0.2.1 >/dev/null 2>&1; then
     echo "FAIL: WAN -> local ping should have been dropped!" >&2
     exit 1
 fi
 echo "OK: WAN -> local ping was dropped as expected."
 
-echo "[4/4] Inspecting nftables table inet bramble..."
+echo "[4/6] Verifying static route distance (metric 50) & nftables reject verdict..."
+ip netns exec bramble_rtr ip route show 198.51.100.0/24 | grep -q "metric 50"
+ip netns exec bramble_rtr nft list table inet bramble | grep -q "reject"
+
+echo "[5/6] Verifying static route withdrawal on delete..."
+sed -i '/198.51.100.0\/24/d' "$TMP_CFG"
+ip netns exec bramble_rtr "$BIN" --config "$TMP_CFG" --apply-once
+if ip netns exec bramble_rtr ip route show 198.51.100.0/24 | grep -q "198.51.100.0/24"; then
+    echo "FAIL: deleted static route was not withdrawn!" >&2
+    exit 1
+fi
+echo "OK: deleted static route was withdrawn."
+
+echo "[6/6] Inspecting nftables table inet bramble..."
 ip netns exec bramble_rtr nft list table inet bramble
 
 echo "PASS: all netns dataplane checks succeeded."

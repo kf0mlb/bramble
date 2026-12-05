@@ -7,8 +7,9 @@ use bramble_config::FirewallAction;
 use bramble_config::schema::FirewallRule;
 use ipnetwork::IpNetwork;
 use nftnl::expr::{
-    Bitwise, Cmp, CmpOp, ConntrackStatus, Counter, Expression, Immediate, Lookup, Masquerade, Nat,
-    NatType, Payload, Register, States, TransportHeaderField, Verdict,
+    Bitwise, Cmp, CmpOp, ConntrackStatus, Counter, Expression, IcmpCode, Immediate, Lookup,
+    Masquerade, Nat, NatType, Payload, Register, RejectionType, States, TransportHeaderField,
+    Verdict,
 };
 use nftnl::set::Set;
 use nftnl::{
@@ -85,7 +86,8 @@ fn send_batch(batch: FinalizedBatch) -> Result<(), DataplaneError> {
 fn action_to_verdict(action: FirewallAction) -> Verdict {
     match action {
         FirewallAction::Accept => Verdict::Accept,
-        FirewallAction::Drop | FirewallAction::Reject => Verdict::Drop,
+        FirewallAction::Drop => Verdict::Drop,
+        FirewallAction::Reject => Verdict::Reject(RejectionType::Icmp(IcmpCode::AdminProhibited)),
     }
 }
 
