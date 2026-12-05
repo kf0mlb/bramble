@@ -3,7 +3,6 @@
 # Run as root on the Debian VM: sudo ./tests/netns/smoke_test.sh
 
 set -euo pipefail
-set -x
 
 BIN="${1:-./target/debug/brambled}"
 if [[ ! -x "$BIN" ]]; then
@@ -75,7 +74,7 @@ cat > "$TMP_CFG" <<'EOF'
         "wan": {
           "default_action": "accept",
           "rules": {
-            "10": { "action": "reject", "protocol": "icmp", "destination_address": "198.51.100.1/32" }
+            "10": { "action": "reject", "protocol": "icmp", "destination": { "address": "198.51.100.1/32" } }
           }
         }
       }
