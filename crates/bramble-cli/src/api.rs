@@ -49,6 +49,14 @@ struct CompleteReq {
 }
 
 #[derive(Deserialize)]
+struct PcapReq {
+    interface: String,
+    filter: Option<String>,
+    max_packets: Option<usize>,
+    duration_secs: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct HostReq {
     host: String,
 }
@@ -114,7 +122,8 @@ pub fn required_api_level(method: &str, path: &str) -> UserLevel {
         ("POST", "/api/v1/dhcp/clear")
         | ("POST", "/api/v1/tools/wg-keygen")
         | ("POST", "/api/v1/tools/ping")
-        | ("POST", "/api/v1/tools/traceroute") => UserLevel::Operator,
+        | ("POST", "/api/v1/tools/traceroute")
+        | ("POST", "/api/v1/diag/pcap") => UserLevel::Operator,
         // Tab completion over the config tree reveals no values.
         ("POST", "/api/v1/cli/complete") => UserLevel::ReadOnly,
         ("GET", _) => UserLevel::ReadOnly,
@@ -165,6 +174,25 @@ fn err_resp(status: &str, msg: &str, cors: Option<&str>) -> Vec<u8> {
     })
     .unwrap_or_else(|_| "{\"error\":\"internal error\"}".into());
     json_resp(status, &body, cors)
+}
+
+fn bin_resp(
+    status: &str,
+    content_type: &str,
+    filename: &str,
+    body: &[u8],
+    cors: Option<&str>,
+) -> Vec<u8> {
+    let cors_hdr = cors
+        .map(|origin| format!("Access-Control-Allow-Origin: {origin}\r\n"))
+        .unwrap_or_default();
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\nContent-Length: {}\r\n{cors_hdr}Connection: close\r\n\r\n",
+        body.len()
+    );
+    let mut out = head.into_bytes();
+    out.extend_from_slice(body);
+    out
 }
 
 fn split_tokens(line: &str) -> Vec<String> {
@@ -369,6 +397,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     config_path: Option<PathBuf>,
     services: Option<Arc<ServiceManager>>,
     cors: Option<String>,
+    traffic_history: crate::sysmon::TrafficHistory,
 ) {
     let mut buf = vec![0u8; 65536];
     let Ok(n) = stream.read(&mut buf).await else {
@@ -906,6 +935,40 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             },
             Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
         },
+        ("GET", "/api/v1/traffic/history") => {
+            let iface = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("interface="))
+                .filter(|s| !s.is_empty());
+            let snap = traffic_history.snapshot(iface);
+            json_resp("200 OK", &snap.to_string(), cors_ref)
+        }
+        ("POST", "/api/v1/diag/pcap") => match serde_json::from_str::<PcapReq>(body) {
+            Ok(req) => {
+                let ifn = req.interface.clone();
+                let flt = req.filter.unwrap_or_default();
+                let max_p = req.max_packets.unwrap_or(200);
+                let dur = req.duration_secs.unwrap_or(5);
+                match tokio::task::spawn_blocking(move || {
+                    crate::traffic::capture_pcap_bytes(&ifn, &flt, max_p, dur)
+                })
+                .await
+                {
+                    Ok(Ok((pcap_bytes, _count))) => {
+                        let safe_if: String = req
+                            .interface
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+                            .collect();
+                        let fname = format!("bramble-{}.pcap", if safe_if.is_empty() { "capture" } else { &safe_if });
+                        bin_resp("200 OK", "application/vnd.tcpdump.pcap", &fname, &pcap_bytes, cors_ref)
+                    }
+                    Ok(Err(e)) => err_resp("400 Bad Request", &e, cors_ref),
+                    Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+                }
+            }
+            Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+        },
         ("GET", "/api/v1/routing") => {
             let guard = store.lock().expect("config store lock");
             let running = guard.running();
@@ -956,6 +1019,15 @@ pub async fn run_api_server(
 ) {
     let mut secret = [0u8; 32];
     OsRng.fill_bytes(&mut secret);
+
+    let traffic_history = crate::sysmon::TrafficHistory::new();
+    let th_bg = traffic_history.clone();
+    tokio::spawn(async move {
+        loop {
+            th_bg.sample_proc_net_dev();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
 
     let mut current_bind: Option<SocketAddr> = None;
     let mut listener: Option<TcpListener> = None;
@@ -1036,14 +1108,15 @@ pub async fn run_api_server(
                     let cp = config_path.clone();
                     let sv = services.clone();
                     let cr = cors.clone();
+                    let th = traffic_history.clone();
                     if let Some(tls_cfg) = cached_tls.clone() {
                         tokio::spawn(async move {
                             if let Ok(tls) = TlsStream::new(stream, tls_cfg) {
-                                handle_http_client(tls, secret, st, cp, sv, cr).await;
+                                handle_http_client(tls, secret, st, cp, sv, cr, th).await;
                             }
                         });
                     } else {
-                        tokio::spawn(handle_http_client(stream, secret, st, cp, sv, cr));
+                        tokio::spawn(handle_http_client(stream, secret, st, cp, sv, cr, th));
                     }
                 }
                 Ok(Err(_)) | Err(_) => {}

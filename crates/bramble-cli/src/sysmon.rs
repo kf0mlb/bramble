@@ -496,6 +496,93 @@ pub fn run_console_monitor(hostname: &str) -> Result<(), String> {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TrafficSample {
+    pub ts: u64,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+}
+
+#[derive(Default)]
+struct TrafficHistoryInner {
+    prev: BTreeMap<String, (u64, u64, u64)>, // (ts, rx_bytes, tx_bytes)
+    series: BTreeMap<String, std::collections::VecDeque<TrafficSample>>,
+}
+
+/// Ring-buffered per-interface RX/TX bits-per-second time-series history (last 180 samples).
+#[derive(Clone, Default)]
+pub struct TrafficHistory {
+    inner: std::sync::Arc<std::sync::Mutex<TrafficHistoryInner>>,
+}
+
+impl TrafficHistory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record_net_dev(&self, net_dev_contents: &str, now_secs: u64) {
+        let parsed = parse_proc_net_dev(net_dev_contents);
+        let mut g = self.inner.lock().expect("traffic history lock");
+        for (ifname, st) in parsed {
+            if ifname.starts_with("ifb") {
+                continue;
+            }
+            if let Some(&(prev_ts, prev_rx, prev_tx)) = g.prev.get(&ifname)
+                && now_secs > prev_ts
+            {
+                let dt = now_secs - prev_ts;
+                let rx_bps = st.rx_bytes.saturating_sub(prev_rx).saturating_mul(8) / dt;
+                let tx_bps = st.tx_bytes.saturating_sub(prev_tx).saturating_mul(8) / dt;
+                let q = g.series.entry(ifname.clone()).or_default();
+                q.push_back(TrafficSample {
+                    ts: now_secs,
+                    rx_bps,
+                    tx_bps,
+                });
+                while q.len() > 180 {
+                    q.pop_front();
+                }
+            }
+            g.prev.insert(ifname, (now_secs, st.rx_bytes, st.tx_bytes));
+        }
+    }
+
+    pub fn sample_proc_net_dev(&self) {
+        if let Ok(contents) = std::fs::read_to_string("/proc/net/dev") {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            self.record_net_dev(&contents, now);
+        }
+    }
+
+    pub fn snapshot(&self, iface: Option<&str>) -> serde_json::Value {
+        let g = self.inner.lock().expect("traffic history lock");
+        let interfaces: Vec<String> = g.prev.keys().cloned().collect();
+        let series: BTreeMap<String, Vec<TrafficSample>> = match iface {
+            Some(name) if !name.is_empty() => g
+                .series
+                .get(name)
+                .map(|q| {
+                    let mut m = BTreeMap::new();
+                    m.insert(name.to_owned(), q.iter().cloned().collect());
+                    m
+                })
+                .unwrap_or_default(),
+            _ => g
+                .series
+                .iter()
+                .map(|(k, q)| (k.clone(), q.iter().cloned().collect()))
+                .collect(),
+        };
+        serde_json::json!({
+            "interfaces": interfaces,
+            "series": series,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +646,20 @@ mod tests {
         assert!(tui.contains("1d 01h 01m 01s"));
         assert!(tui.contains("100.00 Mbps"));
         assert!(tui.contains("eth0"));
+    }
+
+    #[test]
+    fn traffic_history_computes_rx_tx_bps_and_bounds_samples() {
+        let hist = TrafficHistory::new();
+        let sample1 = "Inter-|   Receive |  Transmit\n face |bytes packets\n eth0: 1000 1 0 0 0 0 0 0 2000 1 0 0 0 0 0 0\n";
+        let sample2 = "Inter-|   Receive |  Transmit\n face |bytes packets\n eth0: 11000 10 0 0 0 0 0 0 7000 5 0 0 0 0 0 0\n";
+        hist.record_net_dev(sample1, 100);
+        hist.record_net_dev(sample2, 105);
+
+        let snap = hist.snapshot(Some("eth0"));
+        let pts = snap["series"]["eth0"].as_array().unwrap();
+        assert_eq!(pts.len(), 1);
+        assert_eq!(pts[0]["rx_bps"].as_u64(), Some(16_000)); // (10_000 * 8) / 5
+        assert_eq!(pts[0]["tx_bps"].as_u64(), Some(8_000)); // (5_000 * 8) / 5
     }
 }

@@ -383,6 +383,76 @@ pub fn run_console_traffic_monitor(iface: &str, filter_tokens: &[String]) -> Res
     }
 }
 
+/// Standard 24-byte libpcap global header (little-endian, LINKTYPE_ETHERNET = 1).
+pub fn build_pcap_header() -> [u8; 24] {
+    let mut hdr = [0u8; 24];
+    hdr[0..4].copy_from_slice(&0xa1b2_c3d4u32.to_le_bytes());
+    hdr[4..6].copy_from_slice(&2u16.to_le_bytes()); // major
+    hdr[6..8].copy_from_slice(&4u16.to_le_bytes()); // minor
+    hdr[16..20].copy_from_slice(&65535u32.to_le_bytes()); // snaplen
+    hdr[20..24].copy_from_slice(&1u32.to_le_bytes()); // LINKTYPE_ETHERNET
+    hdr
+}
+
+/// Append one 16-byte libpcap packet record header + raw Ethernet frame.
+pub fn append_pcap_packet(out: &mut Vec<u8>, ts_sec: u32, ts_usec: u32, raw_frame: &[u8]) {
+    let len = raw_frame.len() as u32;
+    out.extend_from_slice(&ts_sec.to_le_bytes());
+    out.extend_from_slice(&ts_usec.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes()); // incl_len
+    out.extend_from_slice(&len.to_le_bytes()); // orig_len
+    out.extend_from_slice(raw_frame);
+}
+
+/// Capture up to `max_packets` matching `filter_expr` on `iface` for up to `duration_secs` and return `.pcap` bytes.
+pub fn capture_pcap_bytes(
+    iface: &str,
+    filter_expr: &str,
+    max_packets: usize,
+    duration_secs: u64,
+) -> Result<(Vec<u8>, usize), String> {
+    let tokens: Vec<String> = filter_expr.split_whitespace().map(str::to_owned).collect();
+    let filter = TrafficFilter::parse(&tokens)?;
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (iface, filter, max_packets, duration_secs);
+        Err("live .pcap packet capture requires Linux".into())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        let cap = RawPacketCapture::open(iface)?;
+        let limit = max_packets.clamp(1, 2000);
+        let deadline = Instant::now() + Duration::from_secs(duration_secs.clamp(1, 30));
+        let mut out = Vec::with_capacity(4096);
+        out.extend_from_slice(&build_pcap_header());
+        let mut buf = [0u8; 65535];
+        let mut captured = 0usize;
+
+        while captured < limit && Instant::now() < deadline {
+            if let Some(len) = cap.next_packet(&mut buf)
+                && let Some(pkt) = decode_ethernet_frame(&buf[..len])
+                && filter.matches(&pkt)
+            {
+                let d = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                append_pcap_packet(
+                    &mut out,
+                    d.as_secs() as u32,
+                    d.subsec_micros(),
+                    &buf[..len],
+                );
+                captured += 1;
+            }
+        }
+        Ok((out, captured))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,5 +481,21 @@ mod tests {
 
         let f_miss = TrafficFilter::parse(&["tcp".into()]).unwrap();
         assert!(!f_miss.matches(&pkt));
+    }
+
+    #[test]
+    fn pcap_writer_emits_valid_libpcap_header_and_packet_records() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&build_pcap_header());
+        let frame = [0xffu8; 42];
+        append_pcap_packet(&mut buf, 1_700_000_000, 123_456, &frame);
+
+        assert_eq!(buf.len(), 24 + 16 + 42);
+        assert_eq!(&buf[0..4], &0xa1b2_c3d4u32.to_le_bytes());
+        assert_eq!(&buf[20..24], &1u32.to_le_bytes()); // Ethernet
+        assert_eq!(&buf[24..28], &1_700_000_000u32.to_le_bytes());
+        assert_eq!(&buf[28..32], &123_456u32.to_le_bytes());
+        assert_eq!(&buf[32..36], &42u32.to_le_bytes());
+        assert_eq!(&buf[40..], &frame);
     }
 }

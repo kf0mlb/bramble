@@ -524,19 +524,29 @@ async function renderTab() {
   window._allPools = Object.keys((cfg && cfg.service && cfg.service.dhcp_server && cfg.service.dhcp_server.network) || {}).sort();
   try {
     if (activeTab === 'dashboard') {
-      const [status, ifaces, logs] = await Promise.all([
+      const [status, ifaces, logs, thist] = await Promise.all([
         api('/api/v1/system/status'),
         api('/api/v1/interfaces'),
         api('/api/v1/logs'),
+        api('/api/v1/traffic/history').catch(() => ({ interfaces: [], series: {} })),
       ]);
       window._liveIfNames = ifaces.map(i => i.name);
+      window._trafficHist = thist;
       liveSnap = status;
+      const trIfs = (thist.interfaces && thist.interfaces.length) ? thist.interfaces : (window._liveIfNames || []);
+      const selTrIf = window._selTrIf && trIfs.includes(window._selTrIf) ? window._selTrIf : (trIfs[0] || '');
+      window._selTrIf = selTrIf;
       document.getElementById('host-pill').textContent = `${status.hostname} v${status.version} (rev ${status.revision})`;
       c.innerHTML = `<div class="grid" id="dash-kpis"></div>
+        <div class="card">
+          ${cardHdr('Interface Traffic History (RX / TX)', `<select id="dash-tr-if" style="width:auto;min-width:120px" onchange="window._selTrIf=this.value;renderTrafficChart()">${trIfs.map(n => `<option value="${esc(n)}" ${n===selTrIf?'selected':''}>${esc(n)}</option>`).join('') || '<option value="">none</option>'}</select>`)}
+          <div id="dash-tr-chart"></div>
+        </div>
         <div class="card"><div class="card-title">Interfaces</div><table><thead><tr><th>Name</th><th>State</th><th>MAC</th><th>Addresses</th></tr></thead>
         <tbody>${ifaces.map(i => `<tr><td>${i.name}</td><td class="${i.up?'badge-up':'badge-down'}">${i.up?'UP':'DOWN'}</td><td>${i.mac}</td><td>${(i.addresses||[]).join(', ')}</td></tr>`).join('')}</tbody></table></div>
         <div class="card"><div class="card-title">Recent Logs</div><pre>${logs.slice(-15).map(l => `[${l.level}] ${l.facility}: ${l.message}`).join('\n') || 'No logs yet.'}</pre></div>`;
       updateDashboardCards();
+      renderTrafficChart();
     } else if (activeTab === 'interfaces') {
       const ifaces = await api('/api/v1/interfaces');
       window._liveIfNames = ifaces.map(i => i.name);
@@ -1065,9 +1075,19 @@ async function renderTab() {
           <tbody>${syslogHosts.map(([h, s]) => `<tr><td>${esc(h)}</td><td>${s.port||514}</td><td>${esc(s.level||'info')}</td>${rowActs(null, `confirmDelPath('Delete syslog host ${esc(h)}?', ['system','syslog','host','${esc(h)}'])`)}</tr>`).join('') || '<tr><td colspan="4">No remote syslog hosts</td></tr>'}</tbody></table>
         </div>`;
     } else if (activeTab === 'diag') {
+      const ifOpts = (window._allIfs && window._allIfs.length) ? window._allIfs : ['eth0'];
       c.innerHTML = `<div class="card"><div class="card-title">Network Diagnostics</div>
         <div class="form-row"><input id="diag-host" placeholder="Host or IP (e.g. 1.1.1.1)" value="1.1.1.1" /><button class="primary" onclick="runDiag('ping')">Ping</button><button onclick="runDiag('traceroute')">Traceroute</button></div>
-        <pre id="diag-out" style="margin-top:10px">Ready.</pre></div>`;
+        <pre id="diag-out" style="margin-top:10px">Ready.</pre></div>
+        <div class="card"><div class="card-title">Packet Capture (.pcap Export)</div>
+        <div class="form-row">
+          <select id="pcap-if" style="max-width:140px">${ifOpts.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>
+          <input id="pcap-flt" placeholder="Filter (e.g. tcp port 443 or icmp)" />
+          <input id="pcap-max" type="number" value="200" min="1" max="2000" style="max-width:95px" title="Max packets" />
+          <input id="pcap-dur" type="number" value="5" min="1" max="30" style="max-width:85px" title="Duration (seconds)" />
+          <button class="primary" onclick="downloadPcap()">Capture &amp; Download .pcap</button>
+        </div>
+        <pre id="pcap-out" style="margin-top:10px">Select an interface and click Capture &amp; Download .pcap.</pre></div>`;
     } else if (activeTab === 'config') {
       const run = await api('/api/v1/config');
       c.innerHTML = `<div class="card"><div class="card-title">Uncommitted Diff</div><pre>${(cand && cand.diff) || '(no uncommitted changes)'}</pre></div>
@@ -2215,6 +2235,71 @@ async function runDiag(tool) {
   try {
     const res = await api(`/api/v1/tools/${tool}`, { method: 'POST', body: JSON.stringify({ host }) });
     out.textContent = res.output || '(no output)';
+  } catch (e) { out.textContent = 'Error: ' + e.message; }
+}
+
+function fmtBps(bps) {
+  if (bps >= 1e9) return (bps / 1e9).toFixed(2) + ' Gbps';
+  if (bps >= 1e6) return (bps / 1e6).toFixed(2) + ' Mbps';
+  if (bps >= 1e3) return (bps / 1e3).toFixed(1) + ' kbps';
+  return bps + ' bps';
+}
+
+function renderTrafficChart() {
+  const el = document.getElementById('dash-tr-chart');
+  if (!el) return;
+  const th = window._trafficHist || {};
+  const ifn = window._selTrIf || '';
+  const pts = ((th.series || {})[ifn]) || [];
+  if (pts.length < 2) {
+    el.innerHTML = `<div style="color:var(--muted);padding:14px 0">Collecting 5s traffic samples for ${esc(ifn || 'interfaces')}...</div>`;
+    return;
+  }
+  const W = 720, H = 140, P = 10;
+  const maxV = Math.max(1000, ...pts.map(p => Math.max(p.rx_bps, p.tx_bps)));
+  const poly = key => pts.map((p, i) => {
+    const x = P + (i / (pts.length - 1)) * (W - 2 * P);
+    const y = H - P - (p[key] / maxV) * (H - 2 * P);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  const last = pts[pts.length - 1];
+  const peakRx = Math.max(...pts.map(p => p.rx_bps));
+  const peakTx = Math.max(...pts.map(p => p.tx_bps));
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:140px;background:rgba(15,20,27,.45);border-radius:6px;border:1px solid var(--border)">
+    <polyline fill="none" stroke="#22c55e" stroke-width="2" points="${poly('rx_bps')}" />
+    <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${poly('tx_bps')}" />
+  </svg>
+  <div style="display:flex;gap:18px;margin-top:6px;font-size:12px;color:var(--muted)">
+    <span><b style="color:#22c55e">RX:</b> ${fmtBps(last.rx_bps)} (peak ${fmtBps(peakRx)})</span>
+    <span><b style="color:#38bdf8">TX:</b> ${fmtBps(last.tx_bps)} (peak ${fmtBps(peakTx)})</span>
+    <span><b>Samples:</b> ${pts.length} (5s interval)</span>
+  </div>`;
+}
+
+async function downloadPcap() {
+  const ifn = val('pcap-if'), flt = val('pcap-flt');
+  const maxP = parseInt(val('pcap-max') || '200', 10);
+  const dur = parseInt(val('pcap-dur') || '5', 10);
+  const out = document.getElementById('pcap-out');
+  out.textContent = `Capturing on ${ifn} (up to ${maxP} pkts / ${dur}s)...`;
+  try {
+    const res = await fetch('/api/v1/diag/pcap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+      body: JSON.stringify({ interface: ifn, filter: flt, max_packets: maxP, duration_secs: dur }),
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(txt || res.statusText);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bramble-${ifn}.pcap`;
+    a.click();
+    URL.revokeObjectURL(url);
+    out.textContent = `Downloaded bramble-${ifn}.pcap (${blob.size} bytes).`;
   } catch (e) { out.textContent = 'Error: ' + e.message; }
 }
 
