@@ -585,7 +585,7 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
             }
         }
 
-        let program_mfc = |fd: libc::RawFd, grp: Ipv4Addr, add: bool, vifs: &BTreeMap<String, u16>| {
+        let program_mfc = |fd: std::os::unix::io::RawFd, grp: Ipv4Addr, add: bool, vifs: &BTreeMap<String, u16>| {
             let mut ttls = [0u8; MAXVIFS];
             if add {
                 for &vifi in vifs.values() {
