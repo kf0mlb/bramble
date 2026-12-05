@@ -12,6 +12,7 @@ fi
 
 TMP_CFG="$(mktemp /tmp/bramble-netns-XXXXXX.json)"
 cleanup() {
+    ip netns del bramble_probe 2>/dev/null || true
     ip netns del bramble_lan 2>/dev/null || true
     ip netns del bramble_rtr 2>/dev/null || true
     ip netns del bramble_wan 2>/dev/null || true
@@ -20,6 +21,12 @@ cleanup() {
 trap cleanup EXIT
 
 cleanup
+
+if ! ip netns add bramble_probe 2>/dev/null; then
+    echo "SKIP: ip netns is not permitted in this container/runner (mount --make-shared /run/netns denied); run on a VM or privileged runner." >&2
+    exit 0
+fi
+ip netns del bramble_probe 2>/dev/null || true
 
 # Create namespaces: lan <-> rtr <-> wan
 ip netns add bramble_lan
