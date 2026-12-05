@@ -187,12 +187,12 @@ On the local console, long output automatically pauses at `-- More -- (Space: pa
 | `show vrrp` | — | VRRP group states: `Group \| Interface \| VRID \| Prio \| State \| Master IP \| Trans \| VIPs`. |
 | `show wireguard` | — | WireGuard interface public keys, listen ports, peer endpoints, handshakes, and transfer bytes. |
 | `show vpn ipsec [sa \| status]` | — | IPsec IKE/ESP Security Associations and tunnel state. |
-| `show bgp` / `show ospf` / `show rip` / `show ecmp` | — | Dynamic routing neighbor tables, learned routes, and ECMP weighted next-hops. |
+| `show bgp` / `show ospf` / `show ospfv3` / `show rip` / `show bfd` / `show ecmp` / `show multicast` | — | Dynamic routing neighbor tables, learned routes, BFD sessions, ECMP weighted next-hops, and IGMP/PIM multicast state. |
 | `show netwatch` | — | Link watchdog targets: `Target \| Mode \| State \| RTT \| Up/Down \| Description`. |
 | `show ddns` | — | Dynamic DNS profiles: `Profile \| Provider \| Hostname \| Last IP \| Last Update`. |
 | `show netflow` | — | NetFlow/IPFIX exporter stats (`Version`, `Collectors`, `Flows exported`, `Packets sent`). |
 | `show mdns` / `show ssdp` | — | Reflector interfaces and relayed packet counts. |
-| `show snmp` / `show metrics` / `show api` | — | SNMPv2c/v3 counters, Prometheus `/metrics` URL, and REST/WebSocket API URL. |
+| `show snmp` / `show metrics` / `show api` / `show acme` | — | SNMPv2c/v3 counters, Prometheus `/metrics` URL, REST/WebSocket API URL, and ACME TLS certificate status. |
 | `show configuration [commands \| json]` | `config` / `conf` | Running config in curly-brace format (default), flat `set` commands, or canonical JSON. |
 
 ### Diagnostics (`ping`, `traceroute`, `speedtest`, `monitor`)

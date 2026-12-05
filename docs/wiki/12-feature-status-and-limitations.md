@@ -115,9 +115,9 @@ Consequences: Bramble will form adjacencies with another Bramble and exchange re
 
 One part of that gap bites earlier than the rest. RFC 2328 §10.5 requires a received Hello to be rejected when its network mask, HelloInterval or RouterDeadInterval disagree with the receiving interface's; Bramble checks only the area ID. Two routers on one wire in different subnets will therefore reach 2-Way and then fail to install each other's routes, because the next hop is not on a connected subnet — a more confusing failure than refusing the adjacency outright would be. Keep every router on a segment in the same subnet.
 
-### BGP-4
+### BGP-4 / MP-BGP
 
-Sessions, OPEN/UPDATE/KEEPALIVE/NOTIFICATION, and route installation (tagged `RTPROT_BGP`, 186) with withdrawal on teardown all work. There is no route-map or policy engine: no prefix lists, no AS-path filtering, no local-pref or MED manipulation. Everything received is accepted; everything configured as a network is advertised.
+Sessions, OPEN/UPDATE/KEEPALIVE/NOTIFICATION, 4-byte ASNs, Route Refresh, prefix-lists, route-maps (local-pref, MED, AS-path prepend, communities), BFD peer integration, and IPv4 route installation (tagged `RTPROT_BGP`, 186) with withdrawal on teardown work. MP-BGP IPv6 unicast (`AFI=2, SAFI=1`, `MP_REACH_NLRI` / `MP_UNREACH_NLRI`) codecs and capability negotiation are implemented; end-to-end IPv6 NLRI session installation is tracked for runtime completion.
 
 ### RIPv2
 

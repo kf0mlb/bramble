@@ -1943,6 +1943,76 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             }
             other => return Err(ConfigError::InvalidPath(format!("ospfv3 {other}"))),
         },
+        "igmp-proxy" => match need(path, 1, "igmp-proxy field")? {
+            "enable" => config.routing.igmp_proxy.enable = parse_bool_flag(path, 2, "igmp-proxy enable")?,
+            "interface" => {
+                let ifname = need(path, 2, "interface name")?.to_owned();
+                let icfg = config.routing.igmp_proxy.interface.entry(ifname).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "interface field")? {
+                        "role" => {
+                            icfg.role = match need(path, 4, "role")?.to_lowercase().as_str() {
+                                "upstream" => crate::schema::IgmpProxyRole::Upstream,
+                                "downstream" => crate::schema::IgmpProxyRole::Downstream,
+                                "disabled" => crate::schema::IgmpProxyRole::Disabled,
+                                other => {
+                                    return Err(ConfigError::InvalidValue {
+                                        field: "igmp-proxy role".into(),
+                                        value: other.into(),
+                                        reason: "must be `upstream`, `downstream`, or `disabled`".into(),
+                                    });
+                                }
+                            };
+                        }
+                        "alt-subnet" => {
+                            let sub = need(path, 4, "alt-subnet")?;
+                            validate_cidr("igmp-proxy alt-subnet", sub)?;
+                            push_unique(&mut icfg.alt_subnet, sub);
+                        }
+                        "threshold" => {
+                            let raw = need(path, 4, "threshold")?;
+                            let t: u8 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                                field: "igmp-proxy threshold".into(),
+                                value: raw.into(),
+                                reason: "expected TTL threshold 0-255".into(),
+                            })?;
+                            icfg.threshold = Some(t);
+                        }
+                        other => return Err(ConfigError::InvalidPath(format!("igmp-proxy interface {other}"))),
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("igmp-proxy {other}"))),
+        },
+        "pim" => match need(path, 1, "pim field")? {
+            "enable" => config.routing.pim.enable = parse_bool_flag(path, 2, "pim enable")?,
+            "interface" => {
+                let iface = need(path, 2, "interface")?;
+                push_unique(&mut config.routing.pim.interface, iface);
+            }
+            "rp" => {
+                let rp_ip = need(path, 2, "rp address")?;
+                rp_ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "pim rp".into(),
+                    value: rp_ip.into(),
+                    reason: "expected IPv4 RP address".into(),
+                })?;
+                let rp = config.routing.pim.rp.entry(rp_ip.to_owned()).or_default();
+                if path.len() > 3 {
+                    if need(path, 3, "rp field")? != "group" {
+                        return Err(ConfigError::InvalidPath(format!("pim rp {}", path[3])));
+                    }
+                    let grp = need(path, 4, "group")?;
+                    validate_cidr("pim rp group", grp)?;
+                    push_unique(&mut rp.group, grp);
+                }
+            }
+            "spt-threshold" => {
+                let raw = need(path, 2, "spt-threshold")?;
+                config.routing.pim.spt_threshold = Some(parse_u32("pim spt-threshold", raw)?);
+            }
+            other => return Err(ConfigError::InvalidPath(format!("pim {other}"))),
+        },
         "rip" => match need(path, 1, "rip field")? {
             "network" => {
                 let cidr = need(path, 2, "network")?;
@@ -2444,6 +2514,73 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     }
                     "default-information" => config.routing.ospfv3.default_information_originate = false,
                     other => return Err(ConfigError::InvalidPath(format!("ospfv3 {other}"))),
+                }
+            }
+        }
+        "igmp-proxy" => {
+            if path.len() == 1 {
+                config.routing.igmp_proxy = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.igmp_proxy.enable = false,
+                    "interface" => {
+                        if let Some(ifn) = path.get(2) {
+                            if path.len() == 3 {
+                                config.routing.igmp_proxy.interface.remove(ifn);
+                            } else if let Some(icfg) = config.routing.igmp_proxy.interface.get_mut(ifn) {
+                                match path[3].as_str() {
+                                    "role" => icfg.role = crate::schema::IgmpProxyRole::Downstream,
+                                    "alt-subnet" => {
+                                        if let Some(s) = path.get(4) {
+                                            icfg.alt_subnet.retain(|x| x != s);
+                                        } else {
+                                            icfg.alt_subnet.clear();
+                                        }
+                                    }
+                                    "threshold" => icfg.threshold = None,
+                                    other => return Err(ConfigError::InvalidPath(format!("igmp-proxy interface {other}"))),
+                                }
+                            }
+                        } else {
+                            config.routing.igmp_proxy.interface.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("igmp-proxy {other}"))),
+                }
+            }
+        }
+        "pim" => {
+            if path.len() == 1 {
+                config.routing.pim = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.pim.enable = false,
+                    "interface" => {
+                        if let Some(ifn) = path.get(2) {
+                            config.routing.pim.interface.retain(|x| x != ifn);
+                        } else {
+                            config.routing.pim.interface.clear();
+                        }
+                    }
+                    "rp" => {
+                        if let Some(rp) = path.get(2) {
+                            if path.get(3).map(String::as_str) == Some("group") {
+                                if let Some(rcfg) = config.routing.pim.rp.get_mut(rp) {
+                                    if let Some(g) = path.get(4) {
+                                        rcfg.group.retain(|x| x != g);
+                                    } else {
+                                        rcfg.group.clear();
+                                    }
+                                }
+                            } else {
+                                config.routing.pim.rp.remove(rp);
+                            }
+                        } else {
+                            config.routing.pim.rp.clear();
+                        }
+                    }
+                    "spt-threshold" => config.routing.pim.spt_threshold = None,
+                    other => return Err(ConfigError::InvalidPath(format!("pim {other}"))),
                 }
             }
         }
@@ -4822,6 +4959,8 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("bfd", "BFD (RFC 5880) fast failover peers"),
             PathOption::new("prefix-list", "IP prefix-list for BGP route filtering"),
             PathOption::new("route-map", "BGP route-map policy (match/set)"),
+            PathOption::new("igmp-proxy", "IGMPv2/v3 multicast proxy across VLANs/zones"),
+            PathOption::new("pim", "PIM-SM (RFC 7761) multicast routing"),
         ],
         ["routing", "bgp", _] => vec![
             PathOption::new("router-id", "BGP IPv4 router-id"),
@@ -4838,6 +4977,10 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("route-map-in", "Inbound BGP route-map"),
             PathOption::new("route-map-out", "Outbound BGP route-map"),
             PathOption::new("disable", "Administratively shut down neighbor"),
+        ],
+        ["routing", "bgp", _, "neighbor", _, "bfd" | "ipv6-unicast" | "disable"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
         ],
         ["routing", "bfd"] => vec![PathOption::new("peer", "BFD peer IP address")],
         ["routing", "bfd", "peer"] => config
@@ -4890,6 +5033,57 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("area", "OSPFv3 area ID (e.g. 0.0.0.0)"),
             PathOption::new("passive-interface", "Suppress OSPFv3 Hellos on interface"),
             PathOption::new("default-information", "Originate IPv6 default route ::/0"),
+        ],
+        ["routing", "ospfv3", "area"] => config
+            .routing
+            .ospfv3
+            .area
+            .keys()
+            .map(|a| PathOption::new(a, "Configured OSPFv3 area"))
+            .collect(),
+        ["routing", "ospfv3", "area", _] => vec![
+            PathOption::new("interface", "Bind interface to OSPFv3 area"),
+        ],
+        ["routing", "ospfv3", "default-information"] => vec![
+            PathOption::new("originate", "Originate default route ::/0"),
+        ],
+        ["routing", "igmp-proxy"] => vec![
+            PathOption::new("enable", "Enable IGMPv2/v3 proxy"),
+            PathOption::new("interface", "Configure upstream/downstream interface"),
+        ],
+        ["routing", "igmp-proxy", "enable"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "igmp-proxy", "interface"] => config
+            .routing
+            .igmp_proxy
+            .interface
+            .keys()
+            .map(|i| PathOption::new(i, "Configured IGMP proxy interface"))
+            .collect(),
+        ["routing", "igmp-proxy", "interface", _] => vec![
+            PathOption::new("role", "upstream | downstream | disabled"),
+            PathOption::new("alt-subnet", "Allowed multicast source CIDR"),
+            PathOption::new("threshold", "Minimum IP TTL threshold (0-255)"),
+        ],
+        ["routing", "igmp-proxy", "interface", _, "role"] => vec![
+            PathOption::new("upstream", "Upstream interface toward multicast source/ISP"),
+            PathOption::new("downstream", "Downstream LAN/VLAN interface with receivers"),
+            PathOption::new("disabled", "Ignore IGMP on this interface"),
+        ],
+        ["routing", "pim"] => vec![
+            PathOption::new("enable", "Enable PIM-SM multicast routing"),
+            PathOption::new("interface", "Enable PIM-SM on interface"),
+            PathOption::new("rp", "Static Rendezvous Point (RP) IPv4 address"),
+            PathOption::new("spt-threshold", "Shortest-path tree switchover threshold (kbps)"),
+        ],
+        ["routing", "pim", "enable"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "pim", "rp", _] => vec![
+            PathOption::new("group", "Multicast group CIDR (e.g. 224.0.0.0/4)"),
         ],
         ["routing", "rip"] => vec![
             PathOption::new("network", "Advertise/enable RIP on CIDR network"),
@@ -4996,6 +5190,10 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("staging", "Use Let's Encrypt staging directory"),
             PathOption::new("http-port", "HTTP-01 challenge listener port (default 80)"),
             PathOption::new("state-dir", "Directory for ACME account & cert PEM files"),
+        ],
+        ["service", "api", "acme", "enable" | "staging"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
         ],
         ["service", "mdns"] => vec![PathOption::new("repeater", "mDNS multicast repeater")],
         ["service", "mdns", "repeater"] => vec![
@@ -5511,5 +5709,35 @@ mod tunnel_tests {
 
         apply_delete(&mut cfg, &["routing".into(), "ospfv3".into()]).unwrap();
         assert!(cfg.routing.ospfv3.area.is_empty());
+    }
+
+    #[test]
+    fn multicast_set_validate_render_and_delete() {
+        let mut cfg = Config::default();
+        let sets: &[&[&str]] = &[
+            &["routing", "igmp-proxy", "enable", "true"],
+            &["routing", "igmp-proxy", "interface", "eth0", "role", "upstream"],
+            &["routing", "igmp-proxy", "interface", "eth1.10", "role", "downstream"],
+            &["routing", "igmp-proxy", "interface", "eth1.10", "threshold", "1"],
+            &["routing", "pim", "enable", "true"],
+            &["routing", "pim", "interface", "eth0"],
+            &["routing", "pim", "rp", "10.0.0.1", "group", "239.0.0.0/8"],
+            &["routing", "pim", "spt-threshold", "100"],
+        ];
+        for path in sets {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        cfg.validate().unwrap();
+
+        let curly = render_curly(&cfg);
+        assert!(curly.contains("igmp-proxy {"));
+        assert!(curly.contains("pim {"));
+        let cmds = render_commands(&cfg);
+        assert!(cmds.contains("set routing igmp-proxy interface eth0 role upstream"));
+        assert!(cmds.contains("set routing pim rp 10.0.0.1 group 239.0.0.0/8"));
+
+        apply_delete(&mut cfg, &["routing".into(), "pim".into()]).unwrap();
+        assert!(!cfg.routing.pim.enable);
     }
 }

@@ -178,3 +178,15 @@ through a counting reader.
   - [ ] Upload against a slow uplink: on a link slower than ~10 Mbps, the reported upload must not collapse toward zero the way it did when the server's response was inside the window
   - [ ] Memory: `speedtest wan size 1520 parallel 16` must not grow RSS by hundreds of MB — the payload is now a 64 KB chunk a stream, not the whole body
   - [ ] `tcpdump`/counter cross-check: bytes on the WAN interface during the download phase must be close to the reported MB, not ~1000× smaller (which would mean a compressed body was being counted after decompression)
+
+## 17. Milestone 12 — Enterprise Routing, HA & Observability
+- **Unit Tests:** `[x]` `tunnel_set_validate_render_and_delete`, `acme_set_validate_render_and_delete`, `jwk_thumbprint_and_jws_es256_sign_verify`, `csr_der_encodes_san_domains_and_verifies_signature`, `pcap_writer_emits_valid_libpcap_header_and_packet_records`, `traffic_history_computes_rx_tx_bps_and_bounds_samples`, `ospfv3_and_mpbgp_v6_set_validate_render_and_delete`, `ospfv3_hello_codec_and_ipv6_pseudo_checksum`, `ospfv3_intra_area_prefix_and_spf_computes_v6_routes`, `mp_bgp_ipv6_capability_and_mp_reach_unreach_roundtrip`, `multicast_set_validate_render_and_delete`, `igmp_v2_v3_codec_and_checksum`, `pim_sm_hello_and_join_prune_codec`, `multicast_table_tracks_downstream_groups_and_upstream_vif`
+- **Hardware / Live Commands:**
+  - [ ] Conntrack sync (`set service conntrack-sync ...`, `show conntrack-sync`)
+  - [ ] ACME TLS (`set service api acme enable true`, `set service api acme domain ...`, `show acme`, `GET /api/v1/acme`, `POST /api/v1/acme/renew`)
+  - [ ] FQDN & Schedule firewall objects (`set firewall group fqdn-group ...`, `set firewall schedule ...`)
+  - [ ] BFD & BGP policy (`set routing bfd peer ...`, `set routing prefix-list ...`, `set routing route-map ...`, `show bfd`)
+  - [ ] Overlay tunnels (`set interfaces tunnel tun0 encapsulation gre|vti|vxlan ...`)
+  - [ ] Web UI `.pcap` export & time-series graphs (`GET /api/v1/traffic/history`, `POST /api/v1/diag/pcap`)
+  - [ ] IPv6 dynamic routing (`set routing ospfv3 ...`, `set routing bgp <asn> ipv6-network ...`, `show ospfv3`)
+  - [ ] Multicast routing (`set routing igmp-proxy ...`, `set routing pim ...`, `show multicast`)

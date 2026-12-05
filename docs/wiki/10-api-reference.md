@@ -25,8 +25,8 @@ bramble# commit
 | `listen-address` | all addresses | Bind to a management address to keep the API off other zones |
 | `cors-allow-origin` | unset | Sent as `Access-Control-Allow-Origin`. `*` disables origin isolation — use a specific origin. |
 
-> [!CAUTION]
-> The listener speaks **plain HTTP**. There is no TLS, so bearer tokens and the login password cross the network in the clear. Bind it to a management interface and reach it over WireGuard or an SSH tunnel; do not expose it to an untrusted zone. Reaching it at all still requires a firewall rule permitting the port from the zone in question.
+> [!NOTE]
+> Without ACME configured, the listener speaks **plain HTTP** — bind it to a management interface and reach it over WireGuard or an SSH tunnel. To terminate **HTTPS** automatically via Let's Encrypt / ACMEv2 (RFC 8555), configure `set service api acme enable true` and `domain <fqdn>`.
 
 ---
 
@@ -134,6 +134,8 @@ All `read-only`, all `GET`.
 | `/api/v1/vpn/ipsec` | IPsec SAs and tunnel state |
 | `/api/v1/vpn/wireguard` | WireGuard peers, handshakes, transfer counters |
 | `/api/v1/qos` | Shaper state per interface |
+| `/api/v1/acme` | ACME / Let's Encrypt TLS certificate status |
+| `/api/v1/traffic/history` | Historical 5-second interface RX/TX bps time-series |
 | `/api/v1/logs` | Syslog ring buffer |
 
 ---
@@ -145,6 +147,8 @@ All `read-only`, all `GET`.
 | `POST` | `/api/v1/dhcp/clear` | operator | `{ "target": "all" \| "<ip>" \| "<mac>" }` |
 | `POST` | `/api/v1/tools/ping` | operator | `{ "host": "1.1.1.1" }` |
 | `POST` | `/api/v1/tools/traceroute` | operator | `{ "host": "1.1.1.1" }` |
+| `POST` | `/api/v1/diag/pcap` | operator | `{ "interface": "eth0", "filter": "tcp port 443", "max_packets": 200, "duration_secs": 5 }` (returns `.pcap`) |
+| `POST` | `/api/v1/acme/renew` | admin | none — triggers immediate ACME certificate renewal |
 | `POST` | `/api/v1/tools/wg-keygen` | operator | none — returns a fresh X25519 keypair |
 | `POST` | `/api/v1/cli/complete` | read-only | `{ "prefix": ["interfaces", "ethernet"] }` |
 

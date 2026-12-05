@@ -18,6 +18,7 @@ use crate::failover::{WanFailoverStatus, run_wan_failover};
 use crate::ipsec::{IpsecStatus, run_ipsec_daemon};
 use crate::lease::LeaseTable;
 use crate::metrics::{MetricsDeps, run_metrics_server};
+use crate::multicast::{MulticastStatus, run_multicast_daemon};
 use crate::netflow::{NetflowStatus, run_netflow_exporter};
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
@@ -56,6 +57,7 @@ pub struct ServiceManager {
     reflector_status: ReflectorStatus,
     routing_status: DynamicRoutingStatus,
     ospfv3_status: Ospfv3Status,
+    multicast_status: MulticastStatus,
     started_at: std::time::Instant,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -86,6 +88,7 @@ impl ServiceManager {
             reflector_status: ReflectorStatus::new(),
             routing_status: DynamicRoutingStatus::new(),
             ospfv3_status: Ospfv3Status::new(),
+            multicast_status: MulticastStatus::new(),
             started_at: std::time::Instant::now(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
@@ -166,6 +169,10 @@ impl ServiceManager {
 
     pub fn ospfv3_status(&self) -> &Ospfv3Status {
         &self.ospfv3_status
+    }
+
+    pub fn multicast_status(&self) -> &MulticastStatus {
+        &self.multicast_status
     }
 
     /// Stop previous service tasks and start tasks for the newly committed `config`.
@@ -490,6 +497,17 @@ impl ServiceManager {
             let log_c = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_ospfv3_daemon(cfg_c, st_c, log_c).await;
+            }));
+        }
+
+        // 13c. IGMP proxy & PIM-SM multicast routing supervisor
+        self.multicast_status.configure(config);
+        if config.routing.igmp_proxy.enable || config.routing.pim.enable {
+            let cfg_c = config.clone();
+            let st_c = self.multicast_status.clone();
+            let log_c = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_multicast_daemon(cfg_c, st_c, log_c).await;
             }));
         }
 

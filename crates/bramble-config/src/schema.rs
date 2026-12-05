@@ -748,6 +748,59 @@ impl Config {
                 )));
             }
         }
+        if self.routing.igmp_proxy.enable {
+            let upstream_count = self
+                .routing
+                .igmp_proxy
+                .interface
+                .values()
+                .filter(|i| i.role == IgmpProxyRole::Upstream)
+                .count();
+            if upstream_count > 1 {
+                return Err(ConfigError::Validation(
+                    "routing igmp-proxy allows at most one `upstream` interface".into(),
+                ));
+            }
+        }
+        for (ifn, icfg) in &self.routing.igmp_proxy.interface {
+            for sub in &icfg.alt_subnet {
+                let valid = sub
+                    .split_once('/')
+                    .and_then(|(ip, pfx)| {
+                        let _ip = ip.parse::<std::net::Ipv4Addr>().ok()?;
+                        let p = pfx.parse::<u8>().ok()?;
+                        Some(p <= 32)
+                    })
+                    .unwrap_or(false);
+                if !valid {
+                    return Err(ConfigError::Validation(format!(
+                        "routing igmp-proxy interface `{ifn}` alt-subnet `{sub}` must be an IPv4 CIDR"
+                    )));
+                }
+            }
+        }
+        for (rp_ip, rp_cfg) in &self.routing.pim.rp {
+            rp_ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                field: "routing pim rp".into(),
+                value: rp_ip.clone(),
+                reason: "expected IPv4 RP address".into(),
+            })?;
+            for grp in &rp_cfg.group {
+                let valid = grp
+                    .split_once('/')
+                    .and_then(|(ip, pfx)| {
+                        let ip = ip.parse::<std::net::Ipv4Addr>().ok()?;
+                        let p = pfx.parse::<u8>().ok()?;
+                        Some(ip.is_multicast() && (4..=32).contains(&p))
+                    })
+                    .unwrap_or(false);
+                if !valid {
+                    return Err(ConfigError::Validation(format!(
+                        "routing pim rp `{rp_ip}` group `{grp}` must be an IPv4 multicast CIDR (224.0.0.0/4)"
+                    )));
+                }
+            }
+        }
         for (peer_ip, bfd) in &self.routing.bfd.peer {
             peer_ip.parse::<IpAddr>().map_err(|_| ConfigError::InvalidValue {
                 field: "routing bfd peer".into(),
@@ -1700,6 +1753,8 @@ pub struct RoutingConfig {
     pub bfd: BfdConfig,
     pub prefix_list: BTreeMap<String, PrefixListConfig>,
     pub route_map: BTreeMap<String, RouteMapConfig>,
+    pub igmp_proxy: IgmpProxyConfig,
+    pub pim: PimConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2529,6 +2584,62 @@ pub struct Ospfv3Config {
 #[serde(default)]
 pub struct Ospfv3AreaConfig {
     pub interface: Vec<String>,
+}
+
+/// Interface role in IGMP proxy (`upstream` toward ISP/source, `downstream` toward LAN/VLANs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IgmpProxyRole {
+    #[default]
+    Downstream,
+    Upstream,
+    Disabled,
+}
+
+impl IgmpProxyRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Downstream => "downstream",
+            Self::Upstream => "upstream",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+/// IGMPv2/v3 multicast proxy configuration (`routing igmp-proxy`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IgmpProxyConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub interface: BTreeMap<String, IgmpProxyInterfaceConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IgmpProxyInterfaceConfig {
+    pub role: IgmpProxyRole,
+    pub alt_subnet: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<u8>,
+}
+
+/// PIM-SM (RFC 7761) multicast routing configuration (`routing pim`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PimConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub rp: BTreeMap<String, PimRpConfig>,
+    pub interface: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spt_threshold: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PimRpConfig {
+    pub group: Vec<String>,
 }
 
 /// RIPv2 dynamic routing configuration (`routing rip`).

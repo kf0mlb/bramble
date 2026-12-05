@@ -867,6 +867,11 @@ pub fn render_curly(config: &Config) -> String {
         || !config.routing.ospfv3.area.is_empty()
         || !config.routing.ospfv3.passive_interface.is_empty()
         || config.routing.ospfv3.default_information_originate
+        || config.routing.igmp_proxy.enable
+        || !config.routing.igmp_proxy.interface.is_empty()
+        || config.routing.pim.enable
+        || !config.routing.pim.rp.is_empty()
+        || !config.routing.pim.interface.is_empty()
         || config.routing.ospf.router_id.is_some()
         || !config.routing.ospf.area.is_empty()
         || !config.routing.rip.network.is_empty()
@@ -1056,6 +1061,46 @@ pub fn render_curly(config: &Config) -> String {
             }
             if ospfv3.default_information_originate {
                 writeln!(out, "        default-information originate").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let igmp = &config.routing.igmp_proxy;
+        if igmp.enable || !igmp.interface.is_empty() {
+            writeln!(out, "    igmp-proxy {{").ok();
+            if igmp.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            for (ifn, icfg) in &igmp.interface {
+                writeln!(out, "        interface {ifn} {{").ok();
+                writeln!(out, "            role {}", icfg.role.as_str()).ok();
+                for sub in &icfg.alt_subnet {
+                    writeln!(out, "            alt-subnet {}", quote(sub)).ok();
+                }
+                if let Some(t) = icfg.threshold {
+                    writeln!(out, "            threshold {t}").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let pim = &config.routing.pim;
+        if pim.enable || !pim.rp.is_empty() || !pim.interface.is_empty() || pim.spt_threshold.is_some() {
+            writeln!(out, "    pim {{").ok();
+            if pim.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            for ifn in &pim.interface {
+                writeln!(out, "        interface {}", quote(ifn)).ok();
+            }
+            for (rp, rcfg) in &pim.rp {
+                writeln!(out, "        rp {rp} {{").ok();
+                for grp in &rcfg.group {
+                    writeln!(out, "            group {}", quote(grp)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            if let Some(spt) = pim.spt_threshold {
+                writeln!(out, "        spt-threshold {spt}").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -2477,6 +2522,38 @@ pub fn render_commands(config: &Config) -> String {
     }
     if ospfv3.default_information_originate {
         writeln!(out, "set routing ospfv3 default-information originate").ok();
+    }
+    let igmp = &config.routing.igmp_proxy;
+    if igmp.enable {
+        writeln!(out, "set routing igmp-proxy enable true").ok();
+    }
+    for (ifn, icfg) in &igmp.interface {
+        writeln!(out, "set routing igmp-proxy interface {ifn} role {}", icfg.role.as_str()).ok();
+        for sub in &icfg.alt_subnet {
+            writeln!(out, "set routing igmp-proxy interface {ifn} alt-subnet {}", quote(sub)).ok();
+        }
+        if let Some(t) = icfg.threshold {
+            writeln!(out, "set routing igmp-proxy interface {ifn} threshold {t}").ok();
+        }
+    }
+    let pim = &config.routing.pim;
+    if pim.enable {
+        writeln!(out, "set routing pim enable true").ok();
+    }
+    for ifn in &pim.interface {
+        writeln!(out, "set routing pim interface {}", quote(ifn)).ok();
+    }
+    for (rp, rcfg) in &pim.rp {
+        if rcfg.group.is_empty() {
+            writeln!(out, "set routing pim rp {rp}").ok();
+        } else {
+            for grp in &rcfg.group {
+                writeln!(out, "set routing pim rp {rp} group {}", quote(grp)).ok();
+            }
+        }
+    }
+    if let Some(spt) = pim.spt_threshold {
+        writeln!(out, "set routing pim spt-threshold {spt}").ok();
     }
     let rip = &config.routing.rip;
     for net in &rip.network {

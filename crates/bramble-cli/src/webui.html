@@ -855,6 +855,11 @@ async function renderTab() {
         for (const ifn of (a.interface || [])) ospfv3Ifs.push({ aid, ifn });
       }
       window._ospfv3 = ospfv3;
+      const igmp = rt.igmp_proxy || {};
+      const igmpIfs = Object.entries(igmp.interface || {});
+      const pim = rt.pim || {};
+      const pimRps = Object.entries(pim.rp || {});
+      window._igmpProxy = igmp; window._pim = pim;
       window._rip = rip;
 
       const bgpNeighbors = [];
@@ -916,6 +921,20 @@ async function renderTab() {
           </div>
           <table><thead><tr><th>Area ID</th><th>Interface</th><th class="act-col"></th></tr></thead>
           <tbody>${ospfv3Ifs.map(x => `<tr><td>${esc(x.aid)}</td><td>${esc(x.ifn)}</td>${rowActs(null, `confirmDelPath('Remove ${esc(x.ifn)} from OSPFv3 area ${esc(x.aid)}?', ['routing','ospfv3','area','${esc(x.aid)}','interface','${esc(x.ifn)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No OSPFv3 interfaces configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('Multicast Routing (IGMP Proxy &amp; PIM-SM)', `<button class="sm primary" onclick="openIgmpProxyModal()">+ IGMP Interface</button><button class="sm primary" onclick="openPimModal()">+ PIM-SM RP</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            IGMP Proxy: <b>${igmp.enable?'enabled':'disabled'}</b> |
+            PIM-SM: <b>${pim.enable?'enabled':'disabled'}</b> |
+            PIM Interfaces: <b>${esc((pim.interface||[]).join(', ')||'none')}</b>
+          </div>
+          <table><thead><tr><th>Protocol</th><th>Interface / RP</th><th>Role / Groups</th><th class="act-col"></th></tr></thead>
+          <tbody>
+            ${igmpIfs.map(([ifn, ic]) => `<tr><td>IGMP Proxy</td><td>${esc(ifn)}</td><td>role=${esc(ic.role||'downstream')}</td>${rowActs(null, `confirmDelPath('Remove IGMP proxy interface ${esc(ifn)}?', ['routing','igmp-proxy','interface','${esc(ifn)}'])`)}</tr>`).join('')}
+            ${pimRps.map(([rp, rc]) => `<tr><td>PIM-SM RP</td><td>${esc(rp)}</td><td>${esc((rc.group||[]).join(', ')||'224.0.0.0/4')}</td>${rowActs(null, `confirmDelPath('Delete PIM RP ${esc(rp)}?', ['routing','pim','rp','${esc(rp)}'])`)}</tr>`).join('')}
+            ${(!igmpIfs.length && !pimRps.length) ? '<tr><td colspan="4">No IGMP proxy or PIM-SM entries configured</td></tr>' : ''}
+          </tbody></table>
         </div>
         <div class="card">
           ${cardHdr('RIPv2', `<button class="icon-btn primary" title="Configure / Add RIPv2" onclick="openRipModal()">+</button>`)}
@@ -1889,6 +1908,47 @@ function openOspfv3AreaModal(area = '0.0.0.0') {
     if (!a || !ifn) throw new Error('Area ID and Interface required');
     await stageSetPath(['routing', 'ospfv3', 'area', a, 'interface', ifn], true);
     toast(`Staged OSPFv3 area ${a} interface ${ifn}`);
+    await renderTab();
+  });
+}
+
+function openIgmpProxyModal() {
+  const ig = window._igmpProxy || {};
+  const body = selFld('Interface', 'm-ig-if', (window._allIfs||[])[0] || '', window._allIfs)
+    + selFld('Role', 'm-ig-role', 'downstream', ['upstream', 'downstream', 'disabled'])
+    + fld('Alt-Subnet CIDR (opt)', 'm-ig-sub', '', '10.0.0.0/8', 'full')
+    + chkFld('Enable IGMP Proxy', 'm-ig-en', ig.enable !== false);
+  openFormModal('Configure IGMP Proxy Interface', body, async () => {
+    const ifn = val('m-ig-if'), role = val('m-ig-role'), sub = val('m-ig-sub');
+    const en = document.getElementById('m-ig-en')?.checked;
+    await stageSetPath(['routing', 'igmp-proxy', 'enable', en ? 'true' : 'false'], true);
+    if (ifn) {
+      await stageSetPath(['routing', 'igmp-proxy', 'interface', ifn, 'role', role], true);
+      if (sub) await stageSetPath(['routing', 'igmp-proxy', 'interface', ifn, 'alt-subnet', sub], true);
+    }
+    toast(`Staged IGMP proxy ${ifn}`);
+    await renderTab();
+  });
+}
+
+function openPimModal() {
+  const pm = window._pim || {};
+  const body = fld('Rendezvous Point (RP) IP', 'm-pm-rp', '', '10.0.0.1')
+    + fld('Group CIDR (opt)', 'm-pm-grp', '224.0.0.0/4', '224.0.0.0/4')
+    + fld('PIM Interfaces (comma-sep)', 'm-pm-ifs', (pm.interface||[]).join(', '), 'eth0, eth1.10', 'full')
+    + chkFld('Enable PIM-SM', 'm-pm-en', pm.enable !== false);
+  openFormModal('Configure PIM-SM Multicast', body, async () => {
+    const rp = val('m-pm-rp'), grp = val('m-pm-grp'), ifs = val('m-pm-ifs');
+    const en = document.getElementById('m-pm-en')?.checked;
+    await stageSetPath(['routing', 'pim', 'enable', en ? 'true' : 'false'], true);
+    for (const ifn of ifs.split(',').map(x=>x.trim()).filter(Boolean)) {
+      await stageSetPath(['routing', 'pim', 'interface', ifn], true);
+    }
+    if (rp) {
+      if (grp) await stageSetPath(['routing', 'pim', 'rp', rp, 'group', grp], true);
+      else await stageSetPath(['routing', 'pim', 'rp', rp], true);
+    }
+    toast('Staged PIM-SM configuration');
     await renderTab();
   });
 }

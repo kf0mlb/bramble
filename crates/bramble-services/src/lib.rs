@@ -13,6 +13,7 @@ pub mod ipsec_crypto;
 pub mod lease;
 pub mod manager;
 pub mod metrics;
+pub mod multicast;
 pub mod netflow;
 pub mod netwatch;
 pub mod ntp;

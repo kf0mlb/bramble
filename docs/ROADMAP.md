@@ -129,7 +129,7 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [x] BFD (RFC 5880) fast failover & BGP route-maps / prefix-lists / community policies
 - [x] Overlay tunnel interfaces (`gre`, `vti`, `vxlan`) for route-based VPNs & dynamic routing
 - [x] Web UI `.pcap` packet capture export & historical time-series traffic graphs
-- [ ] IGMP proxy / PIM-SM multicast routing across VLANs/zones
+- [x] IGMP proxy / PIM-SM multicast routing across VLANs/zones
 
 ## RFC Compliance Goal (System-Wide)
 Every protocol and service implemented in Bramble must conform to its governing IETF RFCs so Bramble interoperates cleanly with standard third-party routers and clients (FRR, Bird, Cisco, MikroTik, standard OS clients):
