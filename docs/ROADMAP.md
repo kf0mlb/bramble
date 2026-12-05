@@ -79,7 +79,7 @@
 - [x] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
 - [~] IPsec site-to-site tunnels (kernel XFRM) — IKEv2 only, DH group 19 only, peer AUTH verified; no CREATE_CHILD_SA (no rekey, no PFS), one proposal per group
 - [x] ECMP / weighted multipath WAN load balancing
-- [~] Dynamic routing — BGP-4 sessions and route installation work; RIPv2 learns, installs, and withdraws; **OSPFv2 is Hello/adjacency plus a simplified flood, not RFC 2328** (no LSDB, DR/BDR election, DD exchange, or SPF). See [Feature Status](wiki/12-feature-status-and-limitations.md).
+- [x] Dynamic routing — BGP-4 (RFC 4271/5492/6793/2918), RIPv2 (RFC 2453), and OSPFv2 (RFC 2328: Hello validation, DR/BDR election, DD/LSR/LSU/LSAck, Router/Network/AS-External LSAs, LSDB, Dijkstra SPF). See [Feature Status](wiki/12-feature-status-and-limitations.md).
 - [ ] IPv6 RA / DHCPv6-PD — **stubs.** The schema, encoders, and CLI exist; nothing is transmitted.
 - [x] mDNS / SSDP reflector across VLANs/zones
 - [x] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint
@@ -114,12 +114,26 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [ ] Kernel-path test coverage in CI (netns harness on every push)
 - [ ] Static route and ECMP withdrawal on delete; honour `static route distance`
 - [ ] Real `action reject` (`nf_tables` reject verdict instead of a silent `drop`)
-- [ ] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF
-- [ ] OSPF Hello validation per RFC 2328 §10.5 — reject a Hello whose network mask, HelloInterval or RouterDeadInterval disagrees with the receiving interface, instead of forming a 2-Way adjacency whose routes cannot install
+- [x] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF
+- [x] OSPF Hello validation per RFC 2328 §10.5 — reject a Hello whose network mask, HelloInterval or RouterDeadInterval disagrees with the receiving interface, instead of forming a 2-Way adjacency whose routes cannot install
 - [ ] Ship or remove IPv6 RA / DHCPv6-PD — no stubs in a 1.0 schema
 - [ ] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
 - [ ] CI check that every schema leaf has a reader outside `bramble-config`, so a setting cannot be accepted and then ignored
 - [ ] **`boot-ok` must mean the box is usable, not just that `brambled` started.** See the note below.
+
+## RFC Compliance Goal (System-Wide)
+Every protocol and service implemented in Bramble must conform to its governing IETF RFCs so Bramble interoperates cleanly with standard third-party routers and clients (FRR, Bird, Cisco, MikroTik, standard OS clients):
+
+### Dynamic Routing
+- [x] **OSPFv2 (RFC 2328):** Header/Hello parameter validation (§10.5), DR/BDR election (§9.4), full neighbor FSM (`Down`→`Init`→`2-Way`→`ExStart`→`Exchange`→`Loading`→`Full`), DD/LSR/LSU/LSAck exchange, Router-LSA (Type 1), Network-LSA (Type 2), and AS-External-LSA (Type 5) with Fletcher-16 checksums, LSDB flooding, and Dijkstra SPF calculation (§16.1)
+- [x] **BGP-4 (RFC 4271, RFC 5492, RFC 6793, RFC 2918):** TCP stream reassembly, `OPEN` validation & Capabilities negotiation (Route Refresh, 4-byte ASN), Hold Timer enforcement, collision detection (§6.8), `AS_PATH` loop prevention & prepending, `Adj-RIB-In` / `Loc-RIB` best-path selection (§9.1.2), and iBGP split-horizon / eBGP re-advertisement
+- [x] **RIPv2 (RFC 2453):** Split Horizon with Poison Reverse (§3.4.3), best-metric route selection, triggered updates & 120s garbage-collection hold-down (§3.8/§3.9), 25-RTE packet chunking, and `interface` / `passive-interface` enforcement
+- [ ] **IPv6 RA & DHCPv6-PD (RFC 4861, RFC 8415):** Real Router Advertisement transmission and DHCPv6 Prefix Delegation client (or remove stubs)
+
+### Other Protocols (Tracked for Subsequent Passes)
+- [ ] **IKEv2 / IPsec (RFC 7296):** `CREATE_CHILD_SA` rekeying, PFS, and multi-proposal negotiation
+- [ ] **VRRP (RFC 5798 / RFC 3768):** Full state machine & gratuitous ARP / ND compliance audit
+- [ ] **DHCPv4 (RFC 2131), DNS (RFC 1035), SNMPv3 (RFC 3414), Syslog (RFC 5424):** Ongoing strict-conformance audit
 
 ### Known hazard: a failed config load still confirms an A/B upgrade
 

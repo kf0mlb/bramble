@@ -99,6 +99,80 @@ impl DynamicRoutingStatus {
 
 pub const BGP_PORT: u16 = 179;
 const BGP_MARKER: [u8; 16] = [0xff; 16];
+/// RFC 6793: 2-byte placeholder ASN when local ASN > 65535.
+const BGP_AS_TRANS: u16 = 23456;
+const BGP_LOCAL_HOLD_TIME: u16 = 90;
+const BGP_DEFAULT_LOCAL_PREF: u32 = 100;
+
+/// RFC 5492 BGP Capabilities negotiated in OPEN Optional Parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BgpCapabilities {
+    /// Capability 1: Multiprotocol Extensions (AFI=1 IPv4, SAFI=1 Unicast).
+    pub mp_ipv4_unicast: bool,
+    /// Capability 2: Route Refresh (RFC 2918).
+    pub route_refresh: bool,
+    /// Capability 65: Support for 4-octet AS number space (RFC 6793).
+    pub four_byte_as: Option<u32>,
+}
+
+impl BgpCapabilities {
+    pub fn encode_open_params(&self) -> Vec<u8> {
+        let mut caps = Vec::new();
+        if self.mp_ipv4_unicast {
+            // Cap 1, len 4: AFI=1 (u16), reserved=0 (u8), SAFI=1 (u8)
+            caps.extend_from_slice(&[1, 4, 0, 1, 0, 1]);
+        }
+        if self.route_refresh {
+            caps.extend_from_slice(&[2, 0]);
+        }
+        if let Some(asn) = self.four_byte_as {
+            caps.extend_from_slice(&[65, 4]);
+            caps.extend_from_slice(&asn.to_be_bytes());
+        }
+        if caps.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(2 + caps.len());
+        out.push(2); // Optional Parameter Type 2 = Capabilities
+        out.push(caps.len() as u8);
+        out.extend_from_slice(&caps);
+        out
+    }
+
+    pub fn decode_open_params(mut params: &[u8]) -> Self {
+        let mut out = Self::default();
+        while params.len() >= 2 {
+            let ptype = params[0];
+            let plen = usize::from(params[1]);
+            if 2 + plen > params.len() {
+                break;
+            }
+            let mut pval = &params[2..2 + plen];
+            if ptype == 2 {
+                while pval.len() >= 2 {
+                    let ccode = pval[0];
+                    let clen = usize::from(pval[1]);
+                    if 2 + clen > pval.len() {
+                        break;
+                    }
+                    let cval = &pval[2..2 + clen];
+                    match ccode {
+                        1 if cval == [0, 1, 0, 1] => out.mp_ipv4_unicast = true,
+                        2 => out.route_refresh = true,
+                        65 if cval.len() == 4 => {
+                            out.four_byte_as =
+                                Some(u32::from_be_bytes([cval[0], cval[1], cval[2], cval[3]]));
+                        }
+                        _ => {}
+                    }
+                    pval = &pval[2 + clen..];
+                }
+            }
+            params = &params[2 + plen..];
+        }
+        out
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BgpMessage {
@@ -120,6 +194,23 @@ pub enum BgpMessage {
         subcode: u8,
     },
     Keepalive,
+    /// RFC 2918 Route Refresh (type 5).
+    RouteRefresh {
+        afi: u16,
+        safi: u8,
+    },
+}
+
+/// Decoded UPDATE attributes with 4-byte AS_PATH, LOCAL_PREF, and MED (RFC 4271 / RFC 6793).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BgpUpdateFull {
+    withdrawn: Vec<(Ipv4Addr, u8)>,
+    origin: u8,
+    as_path: Vec<u32>,
+    next_hop: Option<Ipv4Addr>,
+    med: Option<u32>,
+    local_pref: Option<u32>,
+    nlri: Vec<(Ipv4Addr, u8)>,
 }
 
 fn encode_nlri(prefixes: &[(Ipv4Addr, u8)], out: &mut Vec<u8>) {
@@ -202,6 +293,12 @@ impl BgpMessage {
                 3u8
             }
             Self::Keepalive => 4u8,
+            Self::RouteRefresh { afi, safi } => {
+                body.extend_from_slice(&afi.to_be_bytes());
+                body.push(0); // reserved
+                body.push(*safi);
+                5u8
+            }
         };
         let total_len = (19 + body.len()) as u16;
         let mut out = Vec::with_capacity(total_len as usize);
@@ -210,6 +307,47 @@ impl BgpMessage {
         out.push(mtype);
         out.extend_from_slice(&body);
         out
+    }
+
+    pub fn encode_open_with_caps(
+        version: u8,
+        my_as: u32,
+        hold_time: u16,
+        bgp_id: Ipv4Addr,
+        caps: &BgpCapabilities,
+    ) -> Vec<u8> {
+        let opt_params = caps.encode_open_params();
+        let my_as_16 = u16::try_from(my_as).unwrap_or(BGP_AS_TRANS);
+        let mut body = Vec::with_capacity(10 + opt_params.len());
+        body.push(version);
+        body.extend_from_slice(&my_as_16.to_be_bytes());
+        body.extend_from_slice(&hold_time.to_be_bytes());
+        body.extend_from_slice(&bgp_id.octets());
+        body.push(opt_params.len() as u8);
+        body.extend_from_slice(&opt_params);
+        let total_len = (19 + body.len()) as u16;
+        let mut out = Vec::with_capacity(total_len as usize);
+        out.extend_from_slice(&BGP_MARKER);
+        out.extend_from_slice(&total_len.to_be_bytes());
+        out.push(1);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    pub fn decode_open_caps(raw: &[u8]) -> Option<BgpCapabilities> {
+        if raw.len() < 29 || raw[..16] != BGP_MARKER || raw[18] != 1 {
+            return None;
+        }
+        let total = usize::from(u16::from_be_bytes([raw[16], raw[17]]));
+        if total < 29 || raw.len() < total {
+            return None;
+        }
+        let body = &raw[19..total];
+        let opt_len = usize::from(body[9]);
+        if 10 + opt_len > body.len() {
+            return None;
+        }
+        Some(BgpCapabilities::decode_open_params(&body[10..10 + opt_len]))
     }
 
     pub fn decode(raw: &[u8]) -> Option<(Self, usize)> {
@@ -230,61 +368,13 @@ impl BgpMessage {
                 bgp_id: Ipv4Addr::new(body[5], body[6], body[7], body[8]),
             },
             2 if body.len() >= 4 => {
-                let w_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
-                if 2 + w_len + 2 > body.len() {
-                    return None;
-                }
-                let withdrawn = decode_nlri(&body[2..2 + w_len]);
-                let pa_off = 2 + w_len;
-                let pa_len = usize::from(u16::from_be_bytes([body[pa_off], body[pa_off + 1]]));
-                let nlri_off = pa_off + 2 + pa_len;
-                if nlri_off > body.len() {
-                    return None;
-                }
-                let mut origin = 0u8;
-                let mut as_path = Vec::new();
-                let mut next_hop = None;
-                let mut cur = &body[pa_off + 2..nlri_off];
-                while cur.len() >= 3 {
-                    let flags = cur[0];
-                    let tc = cur[1];
-                    let ext = (flags & 0x10) != 0;
-                    let (alen, hdr) = if ext && cur.len() >= 4 {
-                        (usize::from(u16::from_be_bytes([cur[2], cur[3]])), 4)
-                    } else {
-                        (usize::from(cur[2]), 3)
-                    };
-                    if hdr + alen > cur.len() {
-                        break;
-                    }
-                    let val = &cur[hdr..hdr + alen];
-                    match tc {
-                        1 if !val.is_empty() => origin = val[0],
-                        2 if val.len() >= 2 => {
-                            let count = usize::from(val[1]);
-                            for i in 0..count {
-                                if 2 + i * 2 + 2 <= val.len() {
-                                    as_path.push(u16::from_be_bytes([
-                                        val[2 + i * 2],
-                                        val[2 + i * 2 + 1],
-                                    ]));
-                                }
-                            }
-                        }
-                        3 if val.len() == 4 => {
-                            next_hop = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3]));
-                        }
-                        _ => {}
-                    }
-                    cur = &cur[hdr + alen..];
-                }
-                let nlri = decode_nlri(&body[nlri_off..]);
+                let upd = decode_bgp_update_body(body, false)?;
                 Self::Update {
-                    withdrawn,
-                    origin,
-                    as_path,
-                    next_hop,
-                    nlri,
+                    withdrawn: upd.withdrawn,
+                    origin: upd.origin,
+                    as_path: upd.as_path.into_iter().map(|a| a.min(65535) as u16).collect(),
+                    next_hop: upd.next_hop,
+                    nlri: upd.nlri,
                 }
             }
             3 if body.len() >= 2 => Self::Notification {
@@ -292,9 +382,327 @@ impl BgpMessage {
                 subcode: body[1],
             },
             4 => Self::Keepalive,
+            5 if body.len() >= 4 => Self::RouteRefresh {
+                afi: u16::from_be_bytes([body[0], body[1]]),
+                safi: body[3],
+            },
             _ => return None,
         };
         Some((msg, total))
+    }
+}
+
+fn decode_bgp_update_body(body: &[u8], four_byte_as: bool) -> Option<BgpUpdateFull> {
+    if body.len() < 4 {
+        return None;
+    }
+    let w_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+    if 2 + w_len + 2 > body.len() {
+        return None;
+    }
+    let withdrawn = decode_nlri(&body[2..2 + w_len]);
+    let pa_off = 2 + w_len;
+    let pa_len = usize::from(u16::from_be_bytes([body[pa_off], body[pa_off + 1]]));
+    let nlri_off = pa_off + 2 + pa_len;
+    if nlri_off > body.len() {
+        return None;
+    }
+    let mut origin = 0u8;
+    let mut as_path = Vec::new();
+    let mut next_hop = None;
+    let mut med = None;
+    let mut local_pref = None;
+    let mut cur = &body[pa_off + 2..nlri_off];
+    let as_width = if four_byte_as { 4 } else { 2 };
+    while cur.len() >= 3 {
+        let flags = cur[0];
+        let tc = cur[1];
+        let ext = (flags & 0x10) != 0;
+        let (alen, hdr) = if ext && cur.len() >= 4 {
+            (usize::from(u16::from_be_bytes([cur[2], cur[3]])), 4)
+        } else {
+            (usize::from(cur[2]), 3)
+        };
+        if hdr + alen > cur.len() {
+            break;
+        }
+        let val = &cur[hdr..hdr + alen];
+        match tc {
+            1 if !val.is_empty() => origin = val[0],
+            2 if val.len() >= 2 => {
+                let mut seg = val;
+                while seg.len() >= 2 {
+                    let count = usize::from(seg[1]);
+                    let need = 2 + count * as_width;
+                    if need > seg.len() {
+                        break;
+                    }
+                    for i in 0..count {
+                        let off = 2 + i * as_width;
+                        let asn = if four_byte_as {
+                            u32::from_be_bytes([seg[off], seg[off + 1], seg[off + 2], seg[off + 3]])
+                        } else {
+                            u32::from(u16::from_be_bytes([seg[off], seg[off + 1]]))
+                        };
+                        as_path.push(asn);
+                    }
+                    seg = &seg[need..];
+                }
+            }
+            3 if val.len() == 4 => {
+                next_hop = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3]));
+            }
+            4 if val.len() == 4 => {
+                med = Some(u32::from_be_bytes([val[0], val[1], val[2], val[3]]));
+            }
+            5 if val.len() == 4 => {
+                local_pref = Some(u32::from_be_bytes([val[0], val[1], val[2], val[3]]));
+            }
+            _ => {}
+        }
+        cur = &cur[hdr + alen..];
+    }
+    let nlri = decode_nlri(&body[nlri_off..]);
+    Some(BgpUpdateFull {
+        withdrawn,
+        origin,
+        as_path,
+        next_hop,
+        med,
+        local_pref,
+        nlri,
+    })
+}
+
+fn encode_bgp_update_full(upd: &BgpUpdateFull, four_byte_as: bool) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut w_buf = Vec::new();
+    encode_nlri(&upd.withdrawn, &mut w_buf);
+    body.extend_from_slice(&(w_buf.len() as u16).to_be_bytes());
+    body.extend_from_slice(&w_buf);
+
+    let mut pa = Vec::new();
+    if !upd.nlri.is_empty() {
+        pa.extend_from_slice(&[0x40, 1, 1, upd.origin]);
+        let as_width = if four_byte_as { 4 } else { 2 };
+        let seg_len = if upd.as_path.is_empty() {
+            0
+        } else {
+            2 + upd.as_path.len() * as_width
+        };
+        pa.extend_from_slice(&[0x40, 2, seg_len as u8]);
+        if !upd.as_path.is_empty() {
+            pa.push(2); // AS_SEQUENCE
+            pa.push(upd.as_path.len() as u8);
+            for &asn in &upd.as_path {
+                if four_byte_as {
+                    pa.extend_from_slice(&asn.to_be_bytes());
+                } else {
+                    let a16 = u16::try_from(asn).unwrap_or(BGP_AS_TRANS);
+                    pa.extend_from_slice(&a16.to_be_bytes());
+                }
+            }
+        }
+        if let Some(nh) = upd.next_hop {
+            pa.extend_from_slice(&[0x40, 3, 4]);
+            pa.extend_from_slice(&nh.octets());
+        }
+        if let Some(m) = upd.med {
+            pa.extend_from_slice(&[0x80, 4, 4]);
+            pa.extend_from_slice(&m.to_be_bytes());
+        }
+        if let Some(lp) = upd.local_pref {
+            pa.extend_from_slice(&[0x40, 5, 4]);
+            pa.extend_from_slice(&lp.to_be_bytes());
+        }
+    }
+    body.extend_from_slice(&(pa.len() as u16).to_be_bytes());
+    body.extend_from_slice(&pa);
+    encode_nlri(&upd.nlri, &mut body);
+
+    let total_len = (19 + body.len()) as u16;
+    let mut out = Vec::with_capacity(total_len as usize);
+    out.extend_from_slice(&BGP_MARKER);
+    out.extend_from_slice(&total_len.to_be_bytes());
+    out.push(2);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// A single BGP path entry in Adj-RIB-In / Loc-RIB.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BgpRoute {
+    prefix: (Ipv4Addr, u8),
+    origin: u8,
+    as_path: Vec<u32>,
+    next_hop: Ipv4Addr,
+    local_pref: u32,
+    med: Option<u32>,
+    is_ebgp: bool,
+    peer_ip: IpAddr,
+    peer_bgp_id: Ipv4Addr,
+}
+
+/// RFC 4271 §9.1.2.2 BGP best-path comparator: returns `Ordering::Less` if `a` is preferred over `b`.
+fn compare_bgp_paths(a: &BgpRoute, b: &BgpRoute) -> std::cmp::Ordering {
+    // 1. Highest LOCAL_PREF
+    b.local_pref
+        .cmp(&a.local_pref)
+        // 2. Shortest AS_PATH
+        .then_with(|| a.as_path.len().cmp(&b.as_path.len()))
+        // 3. Lowest ORIGIN (0=IGP < 1=EGP < 2=Incomplete)
+        .then_with(|| a.origin.cmp(&b.origin))
+        // 4. Lowest MED when both routes come from the same neighboring AS
+        .then_with(|| {
+            if a.as_path.first() == b.as_path.first() {
+                a.med.unwrap_or(0).cmp(&b.med.unwrap_or(0))
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        // 5. eBGP preferred over iBGP
+        .then_with(|| b.is_ebgp.cmp(&a.is_ebgp))
+        // 6. Lowest BGP Identifier, then lowest peer IP
+        .then_with(|| a.peer_bgp_id.cmp(&b.peer_bgp_id))
+        .then_with(|| a.peer_ip.cmp(&b.peer_ip))
+}
+
+/// Shared BGP Adj-RIB-In and Loc-RIB implementing RFC 4271 §9.1.2 decision process.
+#[derive(Debug, Default)]
+struct BgpRib {
+    adj_rib_in: HashMap<IpAddr, HashMap<(Ipv4Addr, u8), BgpRoute>>,
+    loc_rib: HashMap<(Ipv4Addr, u8), BgpRoute>,
+}
+
+impl BgpRib {
+    fn apply_update(
+        &mut self,
+        my_as: u32,
+        peer_ip: IpAddr,
+        peer_bgp_id: Ipv4Addr,
+        is_ebgp: bool,
+        upd: &BgpUpdateFull,
+    ) -> (Vec<((Ipv4Addr, u8), IpAddr)>, Vec<((Ipv4Addr, u8), IpAddr)>) {
+        let mut affected = std::collections::HashSet::new();
+        let peer_rib = self.adj_rib_in.entry(peer_ip).or_default();
+        for pfx in &upd.withdrawn {
+            if peer_rib.remove(pfx).is_some() {
+                affected.insert(*pfx);
+            }
+        }
+        // RFC 4271 §9.1.2.2: reject routes containing our own ASN in AS_PATH (loop prevention).
+        let has_loop = upd.as_path.contains(&my_as);
+        if !has_loop {
+            let nh = upd.next_hop.unwrap_or_else(|| match peer_ip {
+                IpAddr::V4(v4) => v4,
+                IpAddr::V6(_) => peer_bgp_id,
+            });
+            for &pfx in &upd.nlri {
+                let route = BgpRoute {
+                    prefix: pfx,
+                    origin: upd.origin,
+                    as_path: upd.as_path.clone(),
+                    next_hop: nh,
+                    local_pref: upd.local_pref.unwrap_or(BGP_DEFAULT_LOCAL_PREF),
+                    med: upd.med,
+                    is_ebgp,
+                    peer_ip,
+                    peer_bgp_id,
+                };
+                peer_rib.insert(pfx, route);
+                affected.insert(pfx);
+            }
+        }
+        self.recompute_prefixes(affected.into_iter())
+    }
+
+    fn drop_peer(
+        &mut self,
+        peer_ip: IpAddr,
+    ) -> (Vec<((Ipv4Addr, u8), IpAddr)>, Vec<((Ipv4Addr, u8), IpAddr)>) {
+        let Some(removed) = self.adj_rib_in.remove(&peer_ip) else {
+            return (Vec::new(), Vec::new());
+        };
+        self.recompute_prefixes(removed.into_keys())
+    }
+
+    fn recompute_prefixes(
+        &mut self,
+        prefixes: impl Iterator<Item = (Ipv4Addr, u8)>,
+    ) -> (Vec<((Ipv4Addr, u8), IpAddr)>, Vec<((Ipv4Addr, u8), IpAddr)>) {
+        let mut to_install = Vec::new();
+        let mut to_withdraw = Vec::new();
+        for pfx in prefixes {
+            let best = self
+                .adj_rib_in
+                .values()
+                .filter_map(|m| m.get(&pfx))
+                .min_by(|a, b| compare_bgp_paths(a, b))
+                .cloned();
+            let prev = self.loc_rib.remove(&pfx);
+            match (prev, best) {
+                (Some(old), Some(new)) => {
+                    let old_nh = IpAddr::V4(old.next_hop);
+                    let new_nh = IpAddr::V4(new.next_hop);
+                    if old_nh != new_nh {
+                        to_withdraw.push((pfx, old_nh));
+                        to_install.push((pfx, new_nh));
+                    }
+                    self.loc_rib.insert(pfx, new);
+                }
+                (None, Some(new)) => {
+                    to_install.push((pfx, IpAddr::V4(new.next_hop)));
+                    self.loc_rib.insert(pfx, new);
+                }
+                (Some(old), None) => {
+                    to_withdraw.push((pfx, IpAddr::V4(old.next_hop)));
+                }
+                (None, None) => {}
+            }
+        }
+        (to_install, to_withdraw)
+    }
+
+    /// Build outbound UPDATEs for `target_peer_ip` (`remote_as`), applying iBGP split-horizon
+    /// and eBGP AS_PATH prepending (RFC 4271 §9.2).
+    fn export_updates_for_peer(
+        &self,
+        my_as: u32,
+        local_nh: Ipv4Addr,
+        target_peer_ip: IpAddr,
+        target_remote_as: u32,
+    ) -> Vec<BgpUpdateFull> {
+        let target_is_ebgp = target_remote_as != my_as;
+        let mut out = Vec::new();
+        for route in self.loc_rib.values() {
+            if route.peer_ip == target_peer_ip {
+                continue;
+            }
+            if !target_is_ebgp && !route.is_ebgp {
+                // RFC 4271 §9.2: iBGP split-horizon — do not re-advertise iBGP routes to iBGP peers.
+                continue;
+            }
+            if route.as_path.contains(&target_remote_as) {
+                continue;
+            }
+            let mut as_path = route.as_path.clone();
+            let (next_hop, local_pref) = if target_is_ebgp {
+                as_path.insert(0, my_as);
+                (Some(local_nh), None)
+            } else {
+                (Some(route.next_hop), Some(route.local_pref))
+            };
+            out.push(BgpUpdateFull {
+                withdrawn: Vec::new(),
+                origin: route.origin,
+                as_path,
+                next_hop,
+                med: None,
+                local_pref,
+                nlri: vec![route.prefix],
+            });
+        }
+        out
     }
 }
 
@@ -303,71 +711,300 @@ fn parse_v4_cidr(cidr: &str) -> Option<(Ipv4Addr, u8)> {
     Some((ip_s.parse().ok()?, pfx_s.parse().ok()?))
 }
 
+async fn apply_bgp_fib_changes(
+    to_install: Vec<((Ipv4Addr, u8), IpAddr)>,
+    to_withdraw: Vec<((Ipv4Addr, u8), IpAddr)>,
+    logger: &LogRingBuffer,
+    peer_ip: &str,
+) {
+    for ((ip, pfx), gw) in to_withdraw {
+        if let Err(e) = bramble_dataplane::withdraw_dynamic_route_async(
+            &format!("{ip}/{pfx}"),
+            gw,
+            bramble_dataplane::RTPROT_BGP,
+        )
+        .await
+        {
+            logger.log(
+                SyslogLevel::Warning,
+                "bgp",
+                format!("peer {peer_ip}: failed to withdraw {ip}/{pfx} via {gw}: {e}"),
+            );
+        }
+    }
+    for ((ip, pfx), gw) in to_install {
+        if let Err(e) = bramble_dataplane::install_dynamic_route_async(
+            &format!("{ip}/{pfx}"),
+            gw,
+            bramble_dataplane::RTPROT_BGP,
+        )
+        .await
+        {
+            logger.log(
+                SyslogLevel::Warning,
+                "bgp",
+                format!("peer {peer_ip}: failed to install {ip}/{pfx} via {gw}: {e}"),
+            );
+        }
+    }
+}
+
+/// Active BGP peer session entry for RFC 4271 §6.8 collision detection.
+#[derive(Debug, Clone, Copy)]
+struct ActiveBgpSession {
+    session_id: u64,
+    remote_bgp_id: Option<Ipv4Addr>,
+}
+
+type BgpSessionRegistry = Arc<std::sync::Mutex<HashMap<IpAddr, ActiveBgpSession>>>;
+
+#[allow(clippy::too_many_arguments)]
 async fn run_bgp_peer_session(
     mut stream: TcpStream,
+    session_id: u64,
+    is_inbound: bool,
     my_as: u32,
     router_id: Ipv4Addr,
     remote_as: u32,
     networks: Vec<(Ipv4Addr, u8)>,
     peer_ip: String,
     peer_addr: IpAddr,
+    rib: Arc<tokio::sync::Mutex<BgpRib>>,
+    sessions: BgpSessionRegistry,
     status: DynamicRoutingStatus,
     logger: LogRingBuffer,
 ) {
-    // Prefixes learned from this peer and installed into the kernel table (RTPROT_BGP), so they
-    // can be withdrawn individually or all at once when the session drops.
-    let mut installed: std::collections::HashSet<(Ipv4Addr, u8)> = std::collections::HashSet::new();
-    let open = BgpMessage::Open {
-        version: 4,
-        my_as: my_as.min(65535) as u16,
-        hold_time: 90,
-        bgp_id: router_id,
-    }
-    .encode();
+    let local_nh = match stream.local_addr() {
+        Ok(SocketAddr::V4(v4)) => *v4.ip(),
+        _ => router_id,
+    };
+    let is_ebgp = remote_as != my_as;
+    let local_caps = BgpCapabilities {
+        mp_ipv4_unicast: true,
+        route_refresh: true,
+        four_byte_as: Some(my_as),
+    };
+    let open = BgpMessage::encode_open_with_caps(
+        4,
+        my_as,
+        BGP_LOCAL_HOLD_TIME,
+        router_id,
+        &local_caps,
+    );
     if stream.write_all(&open).await.is_err() {
         return;
     }
 
-    let mut rx_buf = [0u8; 4096];
+    let mut rx_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
     let mut established = false;
     let started = Instant::now();
     let mut rx_count = 0u32;
-    let tx_count = networks.len() as u32;
+    let mut tx_count = networks.len() as u32;
     let mut last_ka = Instant::now();
+    let mut last_rx = Instant::now();
+    let mut negotiated_hold = BGP_LOCAL_HOLD_TIME;
+    let mut peer_bgp_id = match peer_addr {
+        IpAddr::V4(v4) => v4,
+        IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+    };
+    let mut four_byte_as_negotiated = false;
+
+    let send_local_and_rib = |four_byte: bool, rib_snap: Vec<BgpUpdateFull>| {
+        let mut frames = Vec::new();
+        if !networks.is_empty() {
+            let upd = BgpUpdateFull {
+                withdrawn: Vec::new(),
+                origin: 0,
+                as_path: if is_ebgp { vec![my_as] } else { Vec::new() },
+                next_hop: Some(local_nh),
+                med: None,
+                local_pref: if is_ebgp {
+                    None
+                } else {
+                    Some(BGP_DEFAULT_LOCAL_PREF)
+                },
+                nlri: networks.clone(),
+            };
+            frames.push(encode_bgp_update_full(&upd, four_byte));
+        }
+        for u in rib_snap {
+            frames.push(encode_bgp_update_full(&u, four_byte));
+        }
+        frames
+    };
 
     loop {
-        if established && last_ka.elapsed() >= Duration::from_secs(30) {
+        if negotiated_hold > 0 && last_rx.elapsed() >= Duration::from_secs(u64::from(negotiated_hold))
+        {
+            let _ = stream
+                .write_all(&BgpMessage::Notification { code: 4, subcode: 0 }.encode())
+                .await;
+            logger.log(
+                SyslogLevel::Warning,
+                "bgp",
+                format!("BGP neighbor {peer_ip}: Hold Timer expired ({negotiated_hold}s)"),
+            );
+            break;
+        }
+        let ka_interval = if negotiated_hold == 0 {
+            u64::MAX
+        } else {
+            u64::from(negotiated_hold / 3).max(1)
+        };
+        if established && last_ka.elapsed() >= Duration::from_secs(ka_interval) {
             last_ka = Instant::now();
             if stream.write_all(&BgpMessage::Keepalive.encode()).await.is_err() {
                 break;
             }
         }
+
+        // Check if we lost a connection collision while running.
+        let lost_collision = {
+            let sguard = sessions.lock().expect("bgp session lock");
+            sguard
+                .get(&peer_addr)
+                .is_some_and(|a| a.session_id != session_id && a.remote_bgp_id.is_some())
+        };
+        if lost_collision {
+            let _ = stream
+                .write_all(&BgpMessage::Notification { code: 6, subcode: 7 }.encode())
+                .await;
+            break;
+        }
+
         let mut peer_notified = false;
-        match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut rx_buf)).await {
+        match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut tmp)).await {
             Ok(Ok(0)) | Ok(Err(_)) => break,
             Ok(Ok(n)) => {
+                last_rx = Instant::now();
+                rx_buf.extend_from_slice(&tmp[..n]);
                 let mut off = 0;
-                while let Some((msg, used)) = BgpMessage::decode(&rx_buf[off..n]) {
-                    off += used;
+                while off < rx_buf.len() {
+                    let slice = &rx_buf[off..];
+                    let Some((msg, used)) = BgpMessage::decode(slice) else {
+                        break;
+                    };
+                    let raw_frame = &slice[..used];
                     match msg {
-                        BgpMessage::Open { .. } => {
-                            let _ = stream.write_all(&BgpMessage::Keepalive.encode()).await;
-                            if !networks.is_empty() {
-                                let upd = BgpMessage::Update {
-                                    withdrawn: Vec::new(),
-                                    origin: 0,
-                                    as_path: vec![my_as.min(65535) as u16],
-                                    next_hop: Some(router_id),
-                                    nlri: networks.clone(),
+                        BgpMessage::Open {
+                            version,
+                            my_as: peer_as16,
+                            hold_time,
+                            bgp_id,
+                        } => {
+                            if version != 4 {
+                                let _ = stream
+                                    .write_all(
+                                        &BgpMessage::Notification { code: 2, subcode: 1 }.encode(),
+                                    )
+                                    .await;
+                                peer_notified = true;
+                                break;
+                            }
+                            if hold_time == 1 || hold_time == 2 {
+                                let _ = stream
+                                    .write_all(
+                                        &BgpMessage::Notification { code: 2, subcode: 6 }.encode(),
+                                    )
+                                    .await;
+                                peer_notified = true;
+                                break;
+                            }
+                            let peer_caps = BgpMessage::decode_open_caps(raw_frame)
+                                .unwrap_or_default();
+                            let peer_as32 = peer_caps
+                                .four_byte_as
+                                .unwrap_or_else(|| u32::from(peer_as16));
+                            if peer_as32 != remote_as {
+                                let _ = stream
+                                    .write_all(
+                                        &BgpMessage::Notification { code: 2, subcode: 2 }.encode(),
+                                    )
+                                    .await;
+                                logger.log(
+                                    SyslogLevel::Warning,
+                                    "bgp",
+                                    format!(
+                                        "BGP neighbor {peer_ip}: bad peer AS {peer_as32} (expected {remote_as})"
+                                    ),
+                                );
+                                peer_notified = true;
+                                break;
+                            }
+
+                            // RFC 4271 §6.8 Connection Collision Resolution.
+                            let collision_lost = {
+                                let mut sguard = sessions.lock().expect("bgp session lock");
+                                if let Some(existing) = sguard.get(&peer_addr)
+                                    && existing.session_id != session_id
+                                    && existing.remote_bgp_id.is_some()
+                                {
+                                    // Higher BGP ID keeps its outbound-initiated (or existing) connection.
+                                    let prefer_inbound = bgp_id > router_id;
+                                    let keep_this = is_inbound == prefer_inbound;
+                                    if keep_this {
+                                        sguard.insert(
+                                            peer_addr,
+                                            ActiveBgpSession {
+                                                session_id,
+                                                remote_bgp_id: Some(bgp_id),
+                                            },
+                                        );
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                } else {
+                                    sguard.insert(
+                                        peer_addr,
+                                        ActiveBgpSession {
+                                            session_id,
+                                            remote_bgp_id: Some(bgp_id),
+                                        },
+                                    );
+                                    false
                                 }
-                                .encode();
-                                let _ = stream.write_all(&upd).await;
+                            };
+                            if collision_lost {
+                                let _ = stream
+                                    .write_all(
+                                        &BgpMessage::Notification { code: 6, subcode: 7 }.encode(),
+                                    )
+                                    .await;
+                                peer_notified = true;
+                                break;
+                            }
+
+                            peer_bgp_id = bgp_id;
+                            negotiated_hold = if hold_time == 0 {
+                                0
+                            } else {
+                                BGP_LOCAL_HOLD_TIME.min(hold_time)
+                            };
+                            four_byte_as_negotiated = peer_caps.four_byte_as.is_some();
+
+                            let _ = stream.write_all(&BgpMessage::Keepalive.encode()).await;
+                            let exported = {
+                                let rguard = rib.lock().await;
+                                rguard.export_updates_for_peer(
+                                    my_as,
+                                    local_nh,
+                                    peer_addr,
+                                    remote_as,
+                                )
+                            };
+                            tx_count = (networks.len() + exported.len()) as u32;
+                            for frame in send_local_and_rib(four_byte_as_negotiated, exported) {
+                                let _ = stream.write_all(&frame).await;
                             }
                             established = true;
                             logger.log(
                                 LogLevelProxy::Notice,
                                 "bgp",
-                                format!("BGP neighbor {peer_ip} (AS {remote_as}) Established"),
+                                format!(
+                                    "BGP neighbor {peer_ip} (AS {remote_as}, id {peer_bgp_id}) Established (hold={negotiated_hold}s, 4byte-as={four_byte_as_negotiated})"
+                                ),
                             );
                         }
                         BgpMessage::Keepalive => {
@@ -375,44 +1012,50 @@ async fn run_bgp_peer_session(
                                 established = true;
                             }
                         }
-                        BgpMessage::Update { withdrawn, nlri, .. } => {
-                            rx_count += nlri.len() as u32;
-                            for (ip, pfx) in &withdrawn {
-                                if installed.remove(&(*ip, *pfx))
-                                    && let Err(e) = bramble_dataplane::withdraw_dynamic_route_async(
-                                        &format!("{ip}/{pfx}"),
+                        BgpMessage::Update { .. } => {
+                            let body = &raw_frame[19..];
+                            if let Some(upd) =
+                                decode_bgp_update_body(body, four_byte_as_negotiated)
+                            {
+                                rx_count += upd.nlri.len() as u32;
+                                let (to_install, to_withdraw) = {
+                                    let mut rguard = rib.lock().await;
+                                    rguard.apply_update(
+                                        my_as,
                                         peer_addr,
-                                        bramble_dataplane::RTPROT_BGP,
+                                        peer_bgp_id,
+                                        is_ebgp,
+                                        &upd,
                                     )
-                                    .await
-                                {
-                                    logger.log(
-                                        SyslogLevel::Warning,
-                                        "bgp",
-                                        format!("peer {peer_ip}: failed to withdraw {ip}/{pfx}: {e}"),
-                                    );
-                                }
-                            }
-                            for (ip, pfx) in &nlri {
-                                if let Err(e) = bramble_dataplane::install_dynamic_route_async(
-                                    &format!("{ip}/{pfx}"),
-                                    peer_addr,
-                                    bramble_dataplane::RTPROT_BGP,
-                                )
-                                .await
-                                {
-                                    logger.log(
-                                        SyslogLevel::Warning,
-                                        "bgp",
-                                        format!("peer {peer_ip}: failed to install {ip}/{pfx} via {peer_addr}: {e}"),
-                                    );
-                                } else {
-                                    installed.insert((*ip, *pfx));
-                                }
+                                };
+                                apply_bgp_fib_changes(to_install, to_withdraw, &logger, &peer_ip)
+                                    .await;
                             }
                         }
+                        BgpMessage::RouteRefresh { afi: 1, safi: 1 } if established => {
+                            let exported = {
+                                let rguard = rib.lock().await;
+                                rguard.export_updates_for_peer(
+                                    my_as,
+                                    local_nh,
+                                    peer_addr,
+                                    remote_as,
+                                )
+                            };
+                            for frame in send_local_and_rib(four_byte_as_negotiated, exported) {
+                                let _ = stream.write_all(&frame).await;
+                            }
+                        }
+                        BgpMessage::RouteRefresh { .. } => {}
                         BgpMessage::Notification { .. } => peer_notified = true,
                     }
+                    off += used;
+                }
+                if off > 0 {
+                    rx_buf.drain(..off);
+                }
+                if rx_buf.len() > 65536 {
+                    rx_buf.clear();
                 }
             }
             Err(_) => {}
@@ -442,22 +1085,21 @@ async fn run_bgp_peer_session(
         status.set_bgp(snap);
     }
 
-    // Session dropped: withdraw every route learned from this peer and drop it from the summary.
-    for (ip, pfx) in installed.drain() {
-        if let Err(e) = bramble_dataplane::withdraw_dynamic_route_async(
-            &format!("{ip}/{pfx}"),
-            peer_addr,
-            bramble_dataplane::RTPROT_BGP,
-        )
-        .await
-        {
-            logger.log(
-                SyslogLevel::Warning,
-                "bgp",
-                format!("peer {peer_ip}: failed to withdraw {ip}/{pfx} on session close: {e}"),
-            );
+    // Remove session registration if we are still the active session for this peer.
+    {
+        let mut sguard = sessions.lock().expect("bgp session lock");
+        if sguard.get(&peer_addr).is_some_and(|s| s.session_id == session_id) {
+            sguard.remove(&peer_addr);
         }
     }
+
+    // Session dropped: remove peer's Adj-RIB-In, recompute Loc-RIB, and apply FIB changes.
+    let (to_install, to_withdraw) = {
+        let mut rguard = rib.lock().await;
+        rguard.drop_peer(peer_addr)
+    };
+    apply_bgp_fib_changes(to_install, to_withdraw, &logger, &peer_ip).await;
+
     let mut snap = status.snapshot().bgp_peers;
     snap.retain(|p| p.neighbor != peer_ip);
     status.set_bgp(snap);
@@ -505,6 +1147,9 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
     let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), BGP_PORT))
         .await
         .ok();
+    let rib = Arc::new(tokio::sync::Mutex::new(BgpRib::default()));
+    let sessions: BgpSessionRegistry = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let next_sid = Arc::new(std::sync::atomic::AtomicU64::new(1));
 
     for (nip, nbr) in &bgp.neighbor {
         if nbr.disable {
@@ -517,6 +1162,9 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         let nets_c = networks.clone();
         let st = status.clone();
         let log = logger.clone();
+        let rib_c = rib.clone();
+        let sess_c = sessions.clone();
+        let sid_gen = next_sid.clone();
         // eBGP peers default to TTL 1, so a session to a neighbour that is not directly connected
         // needs the hop count raised. Without this `ebgp-multihop` was accepted and ignored, and
         // a multihop peer simply never came up.
@@ -524,6 +1172,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         tokio::spawn(async move {
             loop {
                 if let Ok(ip) = nip_c.parse::<IpAddr>()
+                    && !sess_c.lock().expect("bgp session lock").contains_key(&ip)
                     && let Ok(stream) = TcpStream::connect(SocketAddr::new(ip, BGP_PORT)).await
                 {
                     if let Some(ttl) = multihop_ttl
@@ -535,14 +1184,19 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                             format!("neighbor {nip_c}: could not set multihop TTL {ttl}: {e}"),
                         );
                     }
+                    let sid = sid_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     run_bgp_peer_session(
                         stream,
+                        sid,
+                        false,
                         my_as,
                         router_id,
                         ras,
                         nets_c.clone(),
                         nip_c.clone(),
                         ip,
+                        rib_c.clone(),
+                        sess_c.clone(),
                         st.clone(),
                         log.clone(),
                     )
@@ -568,14 +1222,19 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                 let nets_c = networks.clone();
                 let st = status.clone();
                 let log = logger.clone();
+                let sid = next_sid.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tokio::spawn(run_bgp_peer_session(
                     stream,
+                    sid,
+                    true,
                     my_as,
                     router_id,
                     ras,
                     nets_c,
                     ip_s,
                     addr.ip(),
+                    rib.clone(),
+                    sessions.clone(),
                     st,
                     log,
                 ));
@@ -590,8 +1249,14 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
 
 pub const OSPF_PROTO: i32 = 89;
 pub const OSPF_ALL_SPF: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 5);
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const OSPF_HELLO_INTERVAL: u64 = 10;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const OSPF_DEAD_INTERVAL: u64 = 40;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const OSPF_MAX_AGE: u16 = 3600;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const OSPF_INITIAL_SEQ: u32 = 0x8000_0001;
 /// How often the daemon re-reads interface addresses and reconsiders which to run on.
 ///
 /// An interface's address is not fixed at boot: a DHCP lease can arrive after the daemon has
@@ -617,6 +1282,101 @@ fn rfc1071_checksum(data: &[u8]) -> u16 {
     !(sum as u16)
 }
 
+/// RFC 2328 Annex B / RFC 905 Fletcher-16 checksum over an LSA (excluding `ls_age` bytes `0..2`,
+/// with checksum bytes `16..18` treated as zero). Returns the 2-byte checksum field `[c1, c2]`.
+pub fn ospf_fletcher16(lsa: &[u8]) -> [u8; 2] {
+    if lsa.len() < 20 {
+        return [0, 0];
+    }
+    let mut c0: i32 = 0;
+    let mut c1: i32 = 0;
+    for (idx, &b) in lsa.iter().enumerate().skip(2) {
+        let byte = if idx == 16 || idx == 17 { 0 } else { i32::from(b) };
+        c0 = (c0 + byte) % 255;
+        c1 = (c1 + c0) % 255;
+    }
+    // Checksum bytes sit at offset 16..17 (14..15 relative to the checksummed slice `[2..]`).
+    let n = lsa.len() as i32;
+    let x = ((n - 17) * c0 - c1).rem_euclid(255);
+    let y = (255 - ((c0 + x) % 255)).rem_euclid(255);
+    let b16 = if x == 0 { 255 } else { x } as u8;
+    let b17 = if y == 0 { 255 } else { y } as u8;
+    [b16, b17]
+}
+
+fn finalize_ospf_header(
+    pkt_type: u8,
+    router_id: Ipv4Addr,
+    area_id: Ipv4Addr,
+    body: &[u8],
+) -> Vec<u8> {
+    let len = (24 + body.len()) as u16;
+    let mut pkt = Vec::with_capacity(len as usize);
+    pkt.push(2); // Version 2
+    pkt.push(pkt_type);
+    pkt.extend_from_slice(&len.to_be_bytes());
+    pkt.extend_from_slice(&router_id.octets());
+    pkt.extend_from_slice(&area_id.octets());
+    pkt.extend_from_slice(&[0u8; 2]); // checksum placeholder
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // AuType = 0
+    pkt.extend_from_slice(&[0u8; 8]); // Auth
+    pkt.extend_from_slice(body);
+    let csum = rfc1071_checksum(&pkt);
+    pkt[12..14].copy_from_slice(&csum.to_be_bytes());
+    pkt
+}
+
+/// Validate an OSPFv2 packet header (RFC 2328 §8.2): version 2, length, checksum, and area.
+/// Returns `(pkt_type, router_id, area_id, body)` on success.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn validate_ospf_packet(pkt: &[u8], expected_area: Ipv4Addr) -> Option<(u8, Ipv4Addr, Ipv4Addr, &[u8])> {
+    if pkt.len() < 24 || pkt[0] != 2 {
+        return None;
+    }
+    let declared_len = usize::from(u16::from_be_bytes([pkt[2], pkt[3]]));
+    if declared_len < 24 || declared_len > pkt.len() {
+        return None;
+    }
+    let slice = &pkt[..declared_len];
+    let au_type = u16::from_be_bytes([slice[14], slice[15]]);
+    if au_type == 0 && rfc1071_checksum(slice) != 0 {
+        return None;
+    }
+    let rid = Ipv4Addr::new(slice[4], slice[5], slice[6], slice[7]);
+    let aid = Ipv4Addr::new(slice[8], slice[9], slice[10], slice[11]);
+    if aid != expected_area {
+        return None;
+    }
+    Some((slice[1], rid, aid, &slice[24..]))
+}
+
+/// Encode an OSPFv2 Hello packet with DR and BDR (RFC 2328 Section A.3.2).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_ospf_hello_full(
+    router_id: Ipv4Addr,
+    area_id: Ipv4Addr,
+    netmask: Ipv4Addr,
+    hello_interval: u16,
+    dead_interval: u32,
+    priority: u8,
+    dr: Ipv4Addr,
+    bdr: Ipv4Addr,
+    neighbors: &[Ipv4Addr],
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(20 + neighbors.len() * 4);
+    body.extend_from_slice(&netmask.octets());
+    body.extend_from_slice(&hello_interval.to_be_bytes());
+    body.push(0x02); // Options: E-bit
+    body.push(priority);
+    body.extend_from_slice(&dead_interval.to_be_bytes());
+    body.extend_from_slice(&dr.octets());
+    body.extend_from_slice(&bdr.octets());
+    for n in neighbors {
+        body.extend_from_slice(&n.octets());
+    }
+    finalize_ospf_header(1, router_id, area_id, &body)
+}
+
 /// Encode an OSPFv2 Hello packet (RFC 2328 Section A.3.2).
 pub fn encode_ospf_hello(
     router_id: Ipv4Addr,
@@ -626,85 +1386,677 @@ pub fn encode_ospf_hello(
     dead_interval: u32,
     neighbors: &[Ipv4Addr],
 ) -> Vec<u8> {
-    let len = (24 + 20 + neighbors.len() * 4) as u16;
-    let mut pkt = Vec::with_capacity(len as usize);
-    pkt.push(2); // Version 2
-    pkt.push(1); // Type 1 = Hello
-    pkt.extend_from_slice(&len.to_be_bytes());
-    pkt.extend_from_slice(&router_id.octets());
-    pkt.extend_from_slice(&area_id.octets());
-    pkt.extend_from_slice(&[0u8; 2]); // checksum placeholder
-    pkt.extend_from_slice(&0u16.to_be_bytes()); // AuType = 0
-    pkt.extend_from_slice(&[0u8; 8]); // Auth
-    pkt.extend_from_slice(&netmask.octets());
-    pkt.extend_from_slice(&hello_interval.to_be_bytes());
-    pkt.push(0x02); // Options: E-bit
-    pkt.push(1); // Router Priority
-    pkt.extend_from_slice(&dead_interval.to_be_bytes());
-    pkt.extend_from_slice(&[0u8; 4]); // DR
-    pkt.extend_from_slice(&[0u8; 4]); // BDR
-    for n in neighbors {
-        pkt.extend_from_slice(&n.octets());
+    encode_ospf_hello_full(
+        router_id,
+        area_id,
+        netmask,
+        hello_interval,
+        dead_interval,
+        1,
+        Ipv4Addr::UNSPECIFIED,
+        Ipv4Addr::UNSPECIFIED,
+        neighbors,
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OspfHelloParsed {
+    router_id: Ipv4Addr,
+    area_id: Ipv4Addr,
+    netmask: Ipv4Addr,
+    hello_interval: u16,
+    priority: u8,
+    dead_interval: u32,
+    dr: Ipv4Addr,
+    bdr: Ipv4Addr,
+    neighbors: Vec<Ipv4Addr>,
+}
+
+fn decode_ospf_hello_full(pkt: &[u8]) -> Option<OspfHelloParsed> {
+    if pkt.len() < 44 || pkt[0] != 2 || pkt[1] != 1 {
+        return None;
     }
-    let csum = rfc1071_checksum(&pkt);
-    pkt[12..14].copy_from_slice(&csum.to_be_bytes());
-    pkt
+    let router_id = Ipv4Addr::new(pkt[4], pkt[5], pkt[6], pkt[7]);
+    let area_id = Ipv4Addr::new(pkt[8], pkt[9], pkt[10], pkt[11]);
+    let body = &pkt[24..];
+    if body.len() < 20 {
+        return None;
+    }
+    Some(OspfHelloParsed {
+        router_id,
+        area_id,
+        netmask: Ipv4Addr::new(body[0], body[1], body[2], body[3]),
+        hello_interval: u16::from_be_bytes([body[4], body[5]]),
+        priority: body[7],
+        dead_interval: u32::from_be_bytes([body[8], body[9], body[10], body[11]]),
+        dr: Ipv4Addr::new(body[12], body[13], body[14], body[15]),
+        bdr: Ipv4Addr::new(body[16], body[17], body[18], body[19]),
+        neighbors: body[20..]
+            .chunks_exact(4)
+            .map(|c| Ipv4Addr::new(c[0], c[1], c[2], c[3]))
+            .collect(),
+    })
 }
 
 /// Decode an OSPFv2 header + Hello router_id & area_id.
 pub fn decode_ospf_hello(pkt: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr)> {
-    if pkt.len() < 44 || pkt[0] != 2 || pkt[1] != 1 {
-        return None;
-    }
-    let rid = Ipv4Addr::new(pkt[4], pkt[5], pkt[6], pkt[7]);
-    let aid = Ipv4Addr::new(pkt[8], pkt[9], pkt[10], pkt[11]);
-    Some((rid, aid))
+    let h = decode_ospf_hello_full(pkt)?;
+    Some((h.router_id, h.area_id))
 }
 
 /// Parse the trailing list of active-neighbor Router IDs out of an OSPFv2 Hello (RFC 2328 A.3.2).
 pub fn decode_ospf_hello_neighbors(pkt: &[u8]) -> Vec<Ipv4Addr> {
-    if pkt.len() < 44 || pkt[0] != 2 || pkt[1] != 1 {
-        return Vec::new();
+    decode_ospf_hello_full(pkt)
+        .map(|h| h.neighbors)
+        .unwrap_or_default()
+}
+
+/// RFC 2328 §A.4.1 20-byte LSA header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OspfLsaHeader {
+    pub ls_age: u16,
+    pub options: u8,
+    pub ls_type: u8,
+    pub ls_id: Ipv4Addr,
+    pub adv_router: Ipv4Addr,
+    pub ls_seq: u32,
+    pub ls_checksum: [u8; 2],
+    pub length: u16,
+}
+
+impl OspfLsaHeader {
+    pub fn key(&self) -> (u8, Ipv4Addr, Ipv4Addr) {
+        (self.ls_type, self.ls_id, self.adv_router)
     }
-    pkt[44..]
-        .chunks_exact(4)
-        .map(|c| Ipv4Addr::new(c[0], c[1], c[2], c[3]))
+
+    pub fn encode(&self) -> [u8; 20] {
+        let mut out = [0u8; 20];
+        out[0..2].copy_from_slice(&self.ls_age.to_be_bytes());
+        out[2] = self.options;
+        out[3] = self.ls_type;
+        out[4..8].copy_from_slice(&self.ls_id.octets());
+        out[8..12].copy_from_slice(&self.adv_router.octets());
+        out[12..16].copy_from_slice(&self.ls_seq.to_be_bytes());
+        out[16..18].copy_from_slice(&self.ls_checksum);
+        out[18..20].copy_from_slice(&self.length.to_be_bytes());
+        out
+    }
+
+    pub fn decode(raw: &[u8]) -> Option<Self> {
+        if raw.len() < 20 {
+            return None;
+        }
+        Some(Self {
+            ls_age: u16::from_be_bytes([raw[0], raw[1]]),
+            options: raw[2],
+            ls_type: raw[3],
+            ls_id: Ipv4Addr::new(raw[4], raw[5], raw[6], raw[7]),
+            adv_router: Ipv4Addr::new(raw[8], raw[9], raw[10], raw[11]),
+            ls_seq: u32::from_be_bytes([raw[12], raw[13], raw[14], raw[15]]),
+            ls_checksum: [raw[16], raw[17]],
+            length: u16::from_be_bytes([raw[18], raw[19]]),
+        })
+    }
+}
+
+/// RFC 2328 §A.4.2 Router-LSA link entry (`link_type`: 1=P2P, 2=Transit(DR), 3=Stub).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OspfRouterLink {
+    pub link_id: Ipv4Addr,
+    pub link_data: Ipv4Addr,
+    pub link_type: u8,
+    pub metric: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OspfLsaBody {
+    Router {
+        flags: u8,
+        links: Vec<OspfRouterLink>,
+    },
+    Network {
+        netmask: Ipv4Addr,
+        attached_routers: Vec<Ipv4Addr>,
+    },
+    AsExternal {
+        netmask: Ipv4Addr,
+        e_bit: bool,
+        metric: u32,
+        forwarding_addr: Ipv4Addr,
+        external_tag: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OspfLsa {
+    pub header: OspfLsaHeader,
+    pub body: OspfLsaBody,
+}
+
+impl OspfLsa {
+    pub fn build(
+        ls_id: Ipv4Addr,
+        adv_router: Ipv4Addr,
+        ls_seq: u32,
+        body: OspfLsaBody,
+    ) -> Self {
+        let ls_type = match &body {
+            OspfLsaBody::Router { .. } => 1,
+            OspfLsaBody::Network { .. } => 2,
+            OspfLsaBody::AsExternal { .. } => 5,
+        };
+        let mut lsa = Self {
+            header: OspfLsaHeader {
+                ls_age: 0,
+                options: 0x02,
+                ls_type,
+                ls_id,
+                adv_router,
+                ls_seq,
+                ls_checksum: [0, 0],
+                length: 0,
+            },
+            body,
+        };
+        let raw = lsa.encode();
+        lsa.header.length = raw.len() as u16;
+        lsa.header.ls_checksum = [raw[16], raw[17]];
+        lsa
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut body_bytes = Vec::new();
+        match &self.body {
+            OspfLsaBody::Router { flags, links } => {
+                body_bytes.push(*flags);
+                body_bytes.push(0);
+                body_bytes.extend_from_slice(&(links.len() as u16).to_be_bytes());
+                for l in links {
+                    body_bytes.extend_from_slice(&l.link_id.octets());
+                    body_bytes.extend_from_slice(&l.link_data.octets());
+                    body_bytes.push(l.link_type);
+                    body_bytes.push(0); // # TOS
+                    body_bytes.extend_from_slice(&l.metric.to_be_bytes());
+                }
+            }
+            OspfLsaBody::Network {
+                netmask,
+                attached_routers,
+            } => {
+                body_bytes.extend_from_slice(&netmask.octets());
+                for r in attached_routers {
+                    body_bytes.extend_from_slice(&r.octets());
+                }
+            }
+            OspfLsaBody::AsExternal {
+                netmask,
+                e_bit,
+                metric,
+                forwarding_addr,
+                external_tag,
+            } => {
+                body_bytes.extend_from_slice(&netmask.octets());
+                let m = (*metric & 0x00ff_ffff) | if *e_bit { 0x8000_0000 } else { 0 };
+                body_bytes.extend_from_slice(&m.to_be_bytes());
+                body_bytes.extend_from_slice(&forwarding_addr.octets());
+                body_bytes.extend_from_slice(&external_tag.to_be_bytes());
+            }
+        }
+        let mut hdr = self.header.clone();
+        hdr.length = (20 + body_bytes.len()) as u16;
+        hdr.ls_checksum = [0, 0];
+        let mut raw = Vec::with_capacity(hdr.length as usize);
+        raw.extend_from_slice(&hdr.encode());
+        raw.extend_from_slice(&body_bytes);
+        let csum = ospf_fletcher16(&raw);
+        raw[16..18].copy_from_slice(&csum);
+        raw
+    }
+
+    pub fn decode(raw: &[u8]) -> Option<(Self, usize)> {
+        let hdr = OspfLsaHeader::decode(raw)?;
+        let len = usize::from(hdr.length);
+        if len < 20 || len > raw.len() {
+            return None;
+        }
+        let body_raw = &raw[20..len];
+        let body = match hdr.ls_type {
+            1 if body_raw.len() >= 4 => {
+                let flags = body_raw[0];
+                let count = usize::from(u16::from_be_bytes([body_raw[2], body_raw[3]]));
+                let mut links = Vec::new();
+                let mut cur = &body_raw[4..];
+                for _ in 0..count {
+                    if cur.len() < 12 {
+                        break;
+                    }
+                    let link_id = Ipv4Addr::new(cur[0], cur[1], cur[2], cur[3]);
+                    let link_data = Ipv4Addr::new(cur[4], cur[5], cur[6], cur[7]);
+                    let link_type = cur[8];
+                    let tos_cnt = usize::from(cur[9]);
+                    let metric = u16::from_be_bytes([cur[10], cur[11]]);
+                    links.push(OspfRouterLink {
+                        link_id,
+                        link_data,
+                        link_type,
+                        metric,
+                    });
+                    let skip = 12 + tos_cnt * 4;
+                    if skip > cur.len() {
+                        break;
+                    }
+                    cur = &cur[skip..];
+                }
+                OspfLsaBody::Router { flags, links }
+            }
+            2 if body_raw.len() >= 4 => {
+                let netmask = Ipv4Addr::new(body_raw[0], body_raw[1], body_raw[2], body_raw[3]);
+                let attached_routers = body_raw[4..]
+                    .chunks_exact(4)
+                    .map(|c| Ipv4Addr::new(c[0], c[1], c[2], c[3]))
+                    .collect();
+                OspfLsaBody::Network {
+                    netmask,
+                    attached_routers,
+                }
+            }
+            5 if body_raw.len() >= 16 => {
+                let netmask = Ipv4Addr::new(body_raw[0], body_raw[1], body_raw[2], body_raw[3]);
+                let m = u32::from_be_bytes([body_raw[4], body_raw[5], body_raw[6], body_raw[7]]);
+                let e_bit = (m & 0x8000_0000) != 0;
+                let metric = m & 0x00ff_ffff;
+                let forwarding_addr =
+                    Ipv4Addr::new(body_raw[8], body_raw[9], body_raw[10], body_raw[11]);
+                let external_tag =
+                    u32::from_be_bytes([body_raw[12], body_raw[13], body_raw[14], body_raw[15]]);
+                OspfLsaBody::AsExternal {
+                    netmask,
+                    e_bit,
+                    metric,
+                    forwarding_addr,
+                    external_tag,
+                }
+            }
+            _ => return None,
+        };
+        Some((Self { header: hdr, body }, len))
+    }
+}
+
+/// Encode an OSPFv2 Database Description packet (Type 2, RFC 2328 §A.3.3).
+pub fn encode_ospf_dd(
+    router_id: Ipv4Addr,
+    area_id: Ipv4Addr,
+    mtu: u16,
+    flags: u8,
+    seq: u32,
+    headers: &[OspfLsaHeader],
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(8 + headers.len() * 20);
+    body.extend_from_slice(&mtu.to_be_bytes());
+    body.push(0x02); // Options: E-bit
+    body.push(flags); // I=0x04 | M=0x02 | MS=0x01
+    body.extend_from_slice(&seq.to_be_bytes());
+    for h in headers {
+        body.extend_from_slice(&h.encode());
+    }
+    finalize_ospf_header(2, router_id, area_id, &body)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct OspfDdParsed {
+    flags: u8,
+    seq: u32,
+    headers: Vec<OspfLsaHeader>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn decode_ospf_dd_body(body: &[u8]) -> Option<OspfDdParsed> {
+    if body.len() < 8 {
+        return None;
+    }
+    let flags = body[3];
+    let seq = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
+    let headers = body[8..]
+        .chunks_exact(20)
+        .filter_map(OspfLsaHeader::decode)
+        .collect();
+    Some(OspfDdParsed {
+        flags,
+        seq,
+        headers,
+    })
+}
+
+/// Encode an OSPFv2 Link State Request packet (Type 3, RFC 2328 §A.3.4).
+pub fn encode_ospf_lsr(
+    router_id: Ipv4Addr,
+    area_id: Ipv4Addr,
+    requests: &[(u8, Ipv4Addr, Ipv4Addr)],
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(requests.len() * 12);
+    for &(ls_type, ls_id, adv_router) in requests {
+        body.extend_from_slice(&u32::from(ls_type).to_be_bytes());
+        body.extend_from_slice(&ls_id.octets());
+        body.extend_from_slice(&adv_router.octets());
+    }
+    finalize_ospf_header(3, router_id, area_id, &body)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn decode_ospf_lsr_body(body: &[u8]) -> Vec<(u8, Ipv4Addr, Ipv4Addr)> {
+    body.chunks_exact(12)
+        .map(|c| {
+            let ls_type = u32::from_be_bytes([c[0], c[1], c[2], c[3]]) as u8;
+            let ls_id = Ipv4Addr::new(c[4], c[5], c[6], c[7]);
+            let adv = Ipv4Addr::new(c[8], c[9], c[10], c[11]);
+            (ls_type, ls_id, adv)
+        })
         .collect()
 }
 
-/// Encode a simplified OSPF "Link State Update" (repurposing Type 4) carrying a flat list of stub
-/// networks reachable via the sender. This is **not** an RFC 2328 Router-LSA / full link-state
-/// database sync: there is no LS age/sequence number, acknowledgment, or SPF computation. It is a
-/// small, self-contained reachability flood sufficient for a single-area network where every OSPF
-/// router shares one broadcast segment (as in a hub-and-spoke or full-mesh lab), where the
-/// shortest path to a neighbor's stub network is always directly via that neighbor.
-pub fn encode_ospf_lsu(router_id: Ipv4Addr, area_id: Ipv4Addr, networks: &[(Ipv4Addr, u8)]) -> Vec<u8> {
+/// Encode an OSPFv2 Link State Update packet (Type 4, RFC 2328 §A.3.5).
+pub fn encode_ospf_lsu_lsas(
+    router_id: Ipv4Addr,
+    area_id: Ipv4Addr,
+    lsas: &[OspfLsa],
+) -> Vec<u8> {
     let mut body = Vec::new();
-    encode_nlri(networks, &mut body);
-    let len = (24 + body.len()) as u16;
-    let mut pkt = Vec::with_capacity(len as usize);
-    pkt.push(2); // Version 2
-    pkt.push(4); // Type 4, repurposed here for the simplified stub-network flood
-    pkt.extend_from_slice(&len.to_be_bytes());
-    pkt.extend_from_slice(&router_id.octets());
-    pkt.extend_from_slice(&area_id.octets());
-    pkt.extend_from_slice(&[0u8; 2]); // checksum placeholder
-    pkt.extend_from_slice(&0u16.to_be_bytes()); // AuType = 0
-    pkt.extend_from_slice(&[0u8; 8]); // Auth
-    pkt.extend_from_slice(&body);
-    let csum = rfc1071_checksum(&pkt);
-    pkt[12..14].copy_from_slice(&csum.to_be_bytes());
-    pkt
+    body.extend_from_slice(&(lsas.len() as u32).to_be_bytes());
+    for lsa in lsas {
+        body.extend_from_slice(&lsa.encode());
+    }
+    finalize_ospf_header(4, router_id, area_id, &body)
 }
 
-/// Decode an `encode_ospf_lsu` packet.
-pub fn decode_ospf_lsu(pkt: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr, Vec<(Ipv4Addr, u8)>)> {
-    if pkt.len() < 24 || pkt[0] != 2 || pkt[1] != 4 {
+/// Decode an RFC 2328 Type 4 Link State Update packet.
+pub fn decode_ospf_lsu_lsas(pkt: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr, Vec<OspfLsa>)> {
+    if pkt.len() < 28 || pkt[0] != 2 || pkt[1] != 4 {
         return None;
     }
     let rid = Ipv4Addr::new(pkt[4], pkt[5], pkt[6], pkt[7]);
     let aid = Ipv4Addr::new(pkt[8], pkt[9], pkt[10], pkt[11]);
-    Some((rid, aid, decode_nlri(&pkt[24..])))
+    let count = u32::from_be_bytes([pkt[24], pkt[25], pkt[26], pkt[27]]) as usize;
+    let mut cur = &pkt[28..];
+    let mut lsas = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        let Some((lsa, used)) = OspfLsa::decode(cur) else {
+            break;
+        };
+        lsas.push(lsa);
+        cur = &cur[used..];
+    }
+    Some((rid, aid, lsas))
+}
+
+/// Encode an OSPFv2 Link State Acknowledgment packet (Type 5, RFC 2328 §A.3.6).
+pub fn encode_ospf_lsack(
+    router_id: Ipv4Addr,
+    area_id: Ipv4Addr,
+    headers: &[OspfLsaHeader],
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(headers.len() * 20);
+    for h in headers {
+        body.extend_from_slice(&h.encode());
+    }
+    finalize_ospf_header(5, router_id, area_id, &body)
+}
+
+/// RFC 2328 §9.4 DR / BDR election on a broadcast segment.
+/// `candidates` holds `(iface_ip, router_id, priority, claimed_dr, claimed_bdr)` including self.
+/// Returns `(dr_ip, bdr_ip)`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn elect_dr_bdr(candidates: &[(Ipv4Addr, Ipv4Addr, u8, Ipv4Addr, Ipv4Addr)]) -> (Ipv4Addr, Ipv4Addr) {
+    let eligible: Vec<_> = candidates.iter().filter(|c| c.2 > 0).collect();
+    if eligible.is_empty() {
+        return (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED);
+    }
+
+    // 1. Elect BDR: among eligible routers NOT claiming to be DR, prefer those claiming BDR;
+    // break ties by highest priority then highest Router ID.
+    let non_dr: Vec<_> = eligible.iter().copied().filter(|c| c.3 != c.0).collect();
+    let bdr = non_dr
+        .iter()
+        .copied()
+        .filter(|c| c.4 == c.0)
+        .max_by_key(|c| (c.2, c.1))
+        .or_else(|| non_dr.iter().copied().max_by_key(|c| (c.2, c.1)))
+        .map_or(Ipv4Addr::UNSPECIFIED, |c| c.0);
+
+    // 2. Elect DR: among eligible routers claiming DR, pick highest (priority, router_id);
+    // otherwise promote BDR.
+    let dr = eligible
+        .iter()
+        .copied()
+        .filter(|c| c.3 == c.0)
+        .max_by_key(|c| (c.2, c.1))
+        .map_or(bdr, |c| c.0);
+
+    (dr, bdr)
+}
+
+/// RFC 2328 §13.1 LSA recency comparison: returns `true` if `candidate` is strictly newer than
+/// `existing`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn lsa_is_newer(candidate: &OspfLsaHeader, existing: &OspfLsaHeader) -> bool {
+    let c_seq = candidate.ls_seq as i32;
+    let e_seq = existing.ls_seq as i32;
+    if c_seq != e_seq {
+        return c_seq > e_seq;
+    }
+    if candidate.ls_checksum != existing.ls_checksum {
+        return candidate.ls_checksum > existing.ls_checksum;
+    }
+    if candidate.ls_age == OSPF_MAX_AGE && existing.ls_age != OSPF_MAX_AGE {
+        return true;
+    }
+    false
+}
+
+/// Area Link State Database + RFC 2328 §16.1 Dijkstra SPF calculator.
+#[derive(Debug, Default)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct OspfLsdb {
+    lsas: HashMap<(u8, Ipv4Addr, Ipv4Addr), OspfLsa>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl OspfLsdb {
+    fn install(&mut self, lsa: OspfLsa) -> bool {
+        let key = lsa.header.key();
+        if let Some(existing) = self.lsas.get(&key)
+            && !lsa_is_newer(&lsa.header, &existing.header)
+        {
+            return false;
+        }
+        self.lsas.insert(key, lsa);
+        true
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn headers(&self) -> Vec<OspfLsaHeader> {
+        self.lsas.values().map(|l| l.header.clone()).collect()
+    }
+
+    /// Run Dijkstra SPF (RFC 2328 §16.1) rooted at `self_rid`.
+    /// `direct_nbrs` maps neighbor `router_id -> neighbor_iface_ip` for directly attached
+    /// segments, and `local_subnets` lists `(net, len)` directly connected to this router so we
+    /// never install an OSPF route over a local connected subnet.
+    /// Returns `(network, prefix_len, next_hop_ip)` for all reachable remote prefixes.
+    fn compute_spf(
+        &self,
+        self_rid: Ipv4Addr,
+        direct_nbrs: &HashMap<Ipv4Addr, Ipv4Addr>,
+        local_subnets: &[(Ipv4Addr, u8)],
+    ) -> Vec<(Ipv4Addr, u8, Ipv4Addr)> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        enum Vertex {
+            Router(Ipv4Addr),
+            Network(Ipv4Addr), // DR IP
+        }
+
+        let mut dist: HashMap<Vertex, u32> = HashMap::new();
+        let mut first_hop: HashMap<Vertex, Ipv4Addr> = HashMap::new();
+        let mut pq: BinaryHeap<(Reverse<u32>, Vertex)> = BinaryHeap::new();
+
+        let root = Vertex::Router(self_rid);
+        dist.insert(root, 0);
+        pq.push((Reverse(0), root));
+
+        while let Some((Reverse(cost), v)) = pq.pop() {
+            if cost > dist.get(&v).copied().unwrap_or(u32::MAX) {
+                continue;
+            }
+            match v {
+                Vertex::Router(rid) => {
+                    let Some(lsa) = self.lsas.get(&(1, rid, rid)) else {
+                        continue;
+                    };
+                    let OspfLsaBody::Router { links, .. } = &lsa.body else {
+                        continue;
+                    };
+                    for link in links {
+                        let next_v = match link.link_type {
+                            1 => Vertex::Router(link.link_id),
+                            2 => Vertex::Network(link.link_id),
+                            _ => continue,
+                        };
+                        let next_cost = cost.saturating_add(u32::from(link.metric));
+                        if next_cost < dist.get(&next_v).copied().unwrap_or(u32::MAX) {
+                            let hop = if v == root {
+                                match next_v {
+                                    Vertex::Router(nbr_rid) => direct_nbrs.get(&nbr_rid).copied(),
+                                    Vertex::Network(_) => None,
+                                }
+                            } else {
+                                first_hop.get(&v).copied()
+                            };
+                            dist.insert(next_v, next_cost);
+                            if let Some(h) = hop {
+                                first_hop.insert(next_v, h);
+                            }
+                            pq.push((Reverse(next_cost), next_v));
+                        }
+                    }
+                }
+                Vertex::Network(dr_ip) => {
+                    // Find Network-LSA with ls_id == dr_ip.
+                    let net_lsa = self
+                        .lsas
+                        .values()
+                        .find(|l| l.header.ls_type == 2 && l.header.ls_id == dr_ip);
+                    let Some(net_lsa) = net_lsa else {
+                        continue;
+                    };
+                    let OspfLsaBody::Network {
+                        attached_routers, ..
+                    } = &net_lsa.body
+                    else {
+                        continue;
+                    };
+                    for &nbr_rid in attached_routers {
+                        if nbr_rid == self_rid {
+                            continue;
+                        }
+                        let next_v = Vertex::Router(nbr_rid);
+                        if cost < dist.get(&next_v).copied().unwrap_or(u32::MAX) {
+                            let hop = first_hop
+                                .get(&v)
+                                .copied()
+                                .or_else(|| direct_nbrs.get(&nbr_rid).copied());
+                            if let Some(h) = hop {
+                                dist.insert(next_v, cost);
+                                first_hop.insert(next_v, h);
+                                pq.push((Reverse(cost), next_v));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Extract reachable stub networks from every Router-LSA in the SPF tree, plus any
+        // Type 5 AS-External LSAs (e.g. default-information originate).
+        let mut best_routes: HashMap<(Ipv4Addr, u8), (u32, Ipv4Addr)> = HashMap::new();
+        for (&v, &v_cost) in &dist {
+            let Vertex::Router(rid) = v else {
+                continue;
+            };
+            if rid == self_rid {
+                continue;
+            }
+            let Some(hop) = first_hop.get(&v).copied() else {
+                continue;
+            };
+            let Some(lsa) = self.lsas.get(&(1, rid, rid)) else {
+                continue;
+            };
+            let OspfLsaBody::Router { links, .. } = &lsa.body else {
+                continue;
+            };
+            for link in links {
+                if link.link_type == 3 {
+                    let pfx_len = mask_to_prefix_len(link.link_data);
+                    let net = v4_network(link.link_id, pfx_len);
+                    if local_subnets.contains(&(net, pfx_len)) {
+                        continue;
+                    }
+                    let total = v_cost.saturating_add(u32::from(link.metric));
+                    best_routes
+                        .entry((net, pfx_len))
+                        .and_modify(|cur| {
+                            if total < cur.0 {
+                                *cur = (total, hop);
+                            }
+                        })
+                        .or_insert((total, hop));
+                }
+            }
+        }
+
+        for lsa in self.lsas.values() {
+            if lsa.header.ls_type != 5 || lsa.header.adv_router == self_rid {
+                continue;
+            }
+            let OspfLsaBody::AsExternal {
+                netmask, metric, ..
+            } = &lsa.body
+            else {
+                continue;
+            };
+            let Some(&asbr_cost) = dist.get(&Vertex::Router(lsa.header.adv_router)) else {
+                continue;
+            };
+            let Some(hop) = first_hop.get(&Vertex::Router(lsa.header.adv_router)).copied() else {
+                continue;
+            };
+            let pfx_len = mask_to_prefix_len(*netmask);
+            let net = v4_network(lsa.header.ls_id, pfx_len);
+            if local_subnets.contains(&(net, pfx_len)) {
+                continue;
+            }
+            let total = asbr_cost.saturating_add(*metric);
+            best_routes
+                .entry((net, pfx_len))
+                .and_modify(|cur| {
+                    if total < cur.0 {
+                        *cur = (total, hop);
+                    }
+                })
+                .or_insert((total, hop));
+        }
+
+        let mut out: Vec<_> = best_routes
+            .into_iter()
+            .map(|((net, len), (_, hop))| (net, len, hop))
+            .collect();
+        out.sort();
+        out
+    }
 }
 
 fn v4_network(ip: Ipv4Addr, prefix_len: u8) -> Ipv4Addr {
@@ -870,9 +2222,13 @@ async fn runtime_interface_addrs(_logger: &LogRingBuffer) -> HashMap<String, Vec
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum OspfNbrState {
     Init,
     TwoWay,
+    ExStart,
+    Exchange,
+    Loading,
     Full,
 }
 
@@ -881,6 +2237,9 @@ impl OspfNbrState {
         match self {
             Self::Init => "Init",
             Self::TwoWay => "2-Way",
+            Self::ExStart => "ExStart",
+            Self::Exchange => "Exchange",
+            Self::Loading => "Loading",
             Self::Full => "Full",
         }
     }
@@ -891,7 +2250,30 @@ struct OspfNeighborEntry {
     router_id: Ipv4Addr,
     area: Ipv4Addr,
     state: OspfNbrState,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     last_seen: Instant,
+}
+
+#[derive(Debug, Clone)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct OspfNbrRfcState {
+    priority: u8,
+    claimed_dr: Ipv4Addr,
+    claimed_bdr: Ipv4Addr,
+    dd_seq: u32,
+    is_master: bool,
+}
+
+impl Default for OspfNbrRfcState {
+    fn default() -> Self {
+        Self {
+            priority: 1,
+            claimed_dr: Ipv4Addr::UNSPECIFIED,
+            claimed_bdr: Ipv4Addr::UNSPECIFIED,
+            dd_seq: 0,
+            is_master: false,
+        }
+    }
 }
 
 type OspfNeighborMap = Arc<Mutex<HashMap<(String, Ipv4Addr), OspfNeighborEntry>>>;
@@ -982,6 +2364,10 @@ pub async fn run_ospf_daemon(config: Config, status: DynamicRoutingStatus, logge
 
     let neighbors: OspfNeighborMap = Arc::new(Mutex::new(HashMap::new()));
     let learned: OspfLearnedRoutes = Arc::new(Mutex::new(HashMap::new()));
+    let lsdb: Arc<Mutex<OspfLsdb>> = Arc::new(Mutex::new(OspfLsdb::default()));
+    let installed_spf: Arc<tokio::sync::Mutex<HashMap<(Ipv4Addr, u8), Ipv4Addr>>> =
+        Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let default_orig = ospf.default_information_originate;
 
     let mut running: Vec<OspfIface> = Vec::new();
     let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
@@ -1061,20 +2447,39 @@ pub async fn run_ospf_daemon(config: Config, status: DynamicRoutingStatus, logge
                     let lr = learned.clone();
                     let st = status.clone();
                     let log = logger.clone();
+                    let db = lsdb.clone();
+                    let spf_fib = installed_spf.clone();
+                    let local_nets_c = local_networks.clone();
                     #[cfg(target_os = "linux")]
                     handles.push(tokio::spawn(run_ospf_interface_linux(
                         iface,
                         router_id,
                         is_passive,
+                        default_orig,
                         flood_networks,
+                        local_nets_c,
                         nb,
                         lr,
+                        db,
+                        spf_fib,
                         st,
                         log,
                     )));
                     #[cfg(not(target_os = "linux"))]
                     {
-                        let _ = (iface, is_passive, flood_networks, nb, lr, st, log);
+                        let _ = (
+                            iface,
+                            is_passive,
+                            default_orig,
+                            flood_networks,
+                            local_nets_c,
+                            nb,
+                            lr,
+                            db,
+                            spf_fib,
+                            st,
+                            log,
+                        );
                     }
                 }
             }
@@ -1087,14 +2492,19 @@ pub async fn run_ospf_daemon(config: Config, status: DynamicRoutingStatus, logge
     }
 }
 
-#[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 async fn run_ospf_interface_linux(
     iface: OspfIface,
     router_id: Ipv4Addr,
     passive: bool,
-    flood_networks: Vec<(Ipv4Addr, u8)>,
+    default_originate: bool,
+    _flood_networks: Vec<(Ipv4Addr, u8)>,
+    local_networks: Vec<(Ipv4Addr, u8)>,
     neighbors: OspfNeighborMap,
-    learned: OspfLearnedRoutes,
+    _learned: OspfLearnedRoutes,
+    lsdb: Arc<Mutex<OspfLsdb>>,
+    installed_spf: Arc<tokio::sync::Mutex<HashMap<(Ipv4Addr, u8), Ipv4Addr>>>,
     status: DynamicRoutingStatus,
     logger: LogRingBuffer,
 ) {
@@ -1186,49 +2596,166 @@ async fn run_ospf_interface_linux(
         sin_zero: [0; 8],
     };
 
-    let send_hello = |known: &[Ipv4Addr]| {
-        let pkt = encode_ospf_hello(
-            router_id,
-            iface.area_id,
-            netmask,
-            OSPF_HELLO_INTERVAL as u16,
-            OSPF_DEAD_INTERVAL as u32,
-            known,
-        );
+    let mut last_hello = Instant::now() - Duration::from_secs(OSPF_HELLO_INTERVAL);
+    let mut last_lsa_refresh = Instant::now() - Duration::from_secs(OSPF_HELLO_INTERVAL * 3);
+    let mut lsa_seq = OSPF_INITIAL_SEQ;
+    let mut dr_ip = Ipv4Addr::UNSPECIFIED;
+    let mut bdr_ip = Ipv4Addr::UNSPECIFIED;
+    let mut nbr_rfc: HashMap<Ipv4Addr, OspfNbrRfcState> = HashMap::new();
+    let mut buf = [0u8; 2048];
+
+    let send_pkt = |pkt: &[u8], dest_ip: Ipv4Addr| {
+        let to = libc::sockaddr_in {
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: 0,
+            sin_addr: libc::in_addr {
+                s_addr: u32::from_ne_bytes(dest_ip.octets()),
+            },
+            sin_zero: [0; 8],
+        };
         unsafe {
             libc::sendto(
                 sock,
                 pkt.as_ptr() as *const libc::c_void,
                 pkt.len(),
                 0,
-                &dst as *const _ as *const libc::sockaddr,
-                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-            );
-        }
-    };
-    let send_lsu = || {
-        if flood_networks.is_empty() {
-            return;
-        }
-        let pkt = encode_ospf_lsu(router_id, iface.area_id, &flood_networks);
-        unsafe {
-            libc::sendto(
-                sock,
-                pkt.as_ptr() as *const libc::c_void,
-                pkt.len(),
-                0,
-                &dst as *const _ as *const libc::sockaddr,
+                &to as *const _ as *const libc::sockaddr,
                 std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
             );
         }
     };
 
-    let mut last_hello = Instant::now() - Duration::from_secs(OSPF_HELLO_INTERVAL);
-    let mut last_lsu = Instant::now() - Duration::from_secs(OSPF_HELLO_INTERVAL * 3);
-    let mut buf = [0u8; 1500];
+    let sync_spf_fib = || async {
+        let direct_nbrs: HashMap<Ipv4Addr, Ipv4Addr> = {
+            let guard = neighbors.lock().expect("ospf neighbor lock");
+            guard
+                .iter()
+                .filter(|(_, e)| e.state == OspfNbrState::Full)
+                .map(|((_, nip), e)| (e.router_id, *nip))
+                .collect()
+        };
+        let desired_vec = {
+            let db = lsdb.lock().expect("ospf lsdb lock");
+            db.compute_spf(router_id, &direct_nbrs, &local_networks)
+        };
+        let desired: HashMap<(Ipv4Addr, u8), Ipv4Addr> = desired_vec
+            .into_iter()
+            .map(|(n, l, gw)| ((n, l), gw))
+            .collect();
+        let mut fib = installed_spf.lock().await;
+        let to_withdraw: Vec<_> = fib
+            .iter()
+            .filter(|(k, gw)| desired.get(k) != Some(*gw))
+            .map(|(k, gw)| (*k, *gw))
+            .collect();
+        for ((net, len), gw) in to_withdraw {
+            let _ = bramble_dataplane::withdraw_dynamic_route_async(
+                &format!("{net}/{len}"),
+                IpAddr::V4(gw),
+                bramble_dataplane::RTPROT_OSPF,
+            )
+            .await;
+            fib.remove(&(net, len));
+        }
+        for ((net, len), gw) in &desired {
+            if fib.get(&(*net, *len)) != Some(gw) {
+                if let Err(e) = bramble_dataplane::install_dynamic_route_async(
+                    &format!("{net}/{len}"),
+                    IpAddr::V4(*gw),
+                    bramble_dataplane::RTPROT_OSPF,
+                )
+                .await
+                {
+                    logger.log(
+                        SyslogLevel::Warning,
+                        "ospf",
+                        format!("SPF route {net}/{len} via {gw}: {e}"),
+                    );
+                } else {
+                    fib.insert((*net, *len), *gw);
+                }
+            }
+        }
+    };
+
+    let originate_self_lsas = |seq: &mut u32, cur_dr: Ipv4Addr| -> Vec<OspfLsa> {
+        let mut links = Vec::new();
+        for &(net, len) in &local_networks {
+            links.push(OspfRouterLink {
+                link_id: net,
+                link_data: prefix_len_to_mask(len),
+                link_type: 3, // Stub network
+                metric: 10,
+            });
+        }
+        let has_full_on_dr = !cur_dr.is_unspecified() && {
+            let guard = neighbors.lock().expect("ospf neighbor lock");
+            guard
+                .iter()
+                .any(|((ifn, _), e)| ifn == &iface.ifname && e.state == OspfNbrState::Full)
+        };
+        if has_full_on_dr {
+            links.push(OspfRouterLink {
+                link_id: cur_dr,
+                link_data: iface.local_ip,
+                link_type: 2, // Transit link to DR
+                metric: 10,
+            });
+        }
+        let mut out = vec![OspfLsa::build(
+            router_id,
+            router_id,
+            *seq,
+            OspfLsaBody::Router { flags: 0, links },
+        )];
+        if cur_dr == iface.local_ip {
+            let mut attached = vec![router_id];
+            {
+                let guard = neighbors.lock().expect("ospf neighbor lock");
+                for ((ifn, _), e) in guard.iter() {
+                    if ifn == &iface.ifname
+                        && e.state == OspfNbrState::Full
+                        && !attached.contains(&e.router_id)
+                    {
+                        attached.push(e.router_id);
+                    }
+                }
+            }
+            out.push(OspfLsa::build(
+                iface.local_ip,
+                router_id,
+                *seq,
+                OspfLsaBody::Network {
+                    netmask,
+                    attached_routers: attached,
+                },
+            ));
+        }
+        if default_originate {
+            out.push(OspfLsa::build(
+                Ipv4Addr::UNSPECIFIED,
+                router_id,
+                *seq,
+                OspfLsaBody::AsExternal {
+                    netmask: Ipv4Addr::UNSPECIFIED,
+                    e_bit: true,
+                    metric: 1,
+                    forwarding_addr: Ipv4Addr::UNSPECIFIED,
+                    external_tag: 0,
+                },
+            ));
+        }
+        *seq = seq.wrapping_add(1);
+        let mut db = lsdb.lock().expect("ospf lsdb lock");
+        for lsa in &out {
+            db.install(lsa.clone());
+        }
+        out
+    };
+
+    let _ = originate_self_lsas(&mut lsa_seq, dr_ip);
 
     loop {
-        // Age out dead neighbors on this interface and withdraw whatever routes they taught us.
         let mut dead: Vec<Ipv4Addr> = Vec::new();
         {
             let mut guard = neighbors.lock().expect("ospf neighbor lock");
@@ -1244,18 +2771,7 @@ async fn run_ospf_interface_linux(
             });
         }
         for nbr_ip in &dead {
-            let key = (iface.ifname.clone(), *nbr_ip);
-            let routes = learned.lock().expect("ospf learned-routes lock").remove(&key);
-            if let Some(routes) = routes {
-                for (net, len) in routes {
-                    let _ = bramble_dataplane::withdraw_dynamic_route_async(
-                        &format!("{net}/{len}"),
-                        IpAddr::V4(*nbr_ip),
-                        bramble_dataplane::RTPROT_OSPF,
-                    )
-                    .await;
-                }
-            }
+            nbr_rfc.remove(nbr_ip);
             logger.log(
                 SyslogLevel::Warning,
                 "ospf",
@@ -1267,32 +2783,69 @@ async fn run_ospf_interface_linux(
         }
         if !dead.is_empty() {
             rebuild_ospf_status(&neighbors, &status);
+            sync_spf_fib().await;
         }
 
         if !passive && last_hello.elapsed() >= Duration::from_secs(OSPF_HELLO_INTERVAL) {
+            let mut candidates = vec![(iface.local_ip, router_id, 1u8, dr_ip, bdr_ip)];
             let known: Vec<Ipv4Addr> = {
                 let guard = neighbors.lock().expect("ospf neighbor lock");
                 guard
                     .iter()
                     .filter(|(key, _)| key.0 == iface.ifname)
-                    .map(|(_, entry)| entry.router_id)
+                    .map(|((_, nip), entry)| {
+                        let st = nbr_rfc.get(nip).cloned().unwrap_or_default();
+                        if matches!(
+                            entry.state,
+                            OspfNbrState::TwoWay
+                                | OspfNbrState::ExStart
+                                | OspfNbrState::Exchange
+                                | OspfNbrState::Loading
+                                | OspfNbrState::Full
+                        ) {
+                            candidates.push((
+                                *nip,
+                                entry.router_id,
+                                st.priority,
+                                st.claimed_dr,
+                                st.claimed_bdr,
+                            ));
+                        }
+                        entry.router_id
+                    })
                     .collect()
             };
-            send_hello(&known);
+            let (new_dr, new_bdr) = elect_dr_bdr(&candidates);
+            dr_ip = new_dr;
+            bdr_ip = new_bdr;
+            let pkt = encode_ospf_hello_full(
+                router_id,
+                iface.area_id,
+                netmask,
+                OSPF_HELLO_INTERVAL as u16,
+                OSPF_DEAD_INTERVAL as u32,
+                1,
+                dr_ip,
+                bdr_ip,
+                &known,
+            );
+            send_pkt(&pkt, OSPF_ALL_SPF);
             last_hello = Instant::now();
         }
-        if !passive && last_lsu.elapsed() >= Duration::from_secs(OSPF_HELLO_INTERVAL * 3) {
-            let has_adjacent = {
+
+        if !passive && last_lsa_refresh.elapsed() >= Duration::from_secs(OSPF_HELLO_INTERVAL * 3) {
+            let has_full = {
                 let guard = neighbors.lock().expect("ospf neighbor lock");
-                guard.iter().any(|(key, entry)| {
-                    key.0 == iface.ifname
-                        && matches!(entry.state, OspfNbrState::TwoWay | OspfNbrState::Full)
-                })
+                guard
+                    .iter()
+                    .any(|(key, entry)| key.0 == iface.ifname && entry.state == OspfNbrState::Full)
             };
-            if has_adjacent {
-                send_lsu();
+            if has_full {
+                let lsas = originate_self_lsas(&mut lsa_seq, dr_ip);
+                let pkt = encode_ospf_lsu_lsas(router_id, iface.area_id, &lsas);
+                send_pkt(&pkt, OSPF_ALL_SPF);
             }
-            last_lsu = Instant::now();
+            last_lsa_refresh = Instant::now();
         }
 
         let mut src: libc::sockaddr_in = unsafe { std::mem::zeroed() };
@@ -1312,113 +2865,223 @@ async fn run_ospf_interface_linux(
             if (n as usize) > ihl {
                 let payload = &buf[ihl..n as usize];
                 let src_ip = Ipv4Addr::from(src.sin_addr.s_addr.to_ne_bytes());
-                if src_ip != iface.local_ip {
-                    if let Some((rid, aid)) = decode_ospf_hello(payload) {
-                        if aid == iface.area_id {
-                            let saw_us = decode_ospf_hello_neighbors(payload).contains(&router_id);
-                            let key = (iface.ifname.clone(), src_ip);
-                            let mut guard = neighbors.lock().expect("ospf neighbor lock");
-                            let prev_state = guard.get(&key).map(|e| e.state);
-                            // Full is only reached once we've exchanged an LSU with this neighbor
-                            // (see the Link State Update branch below); a bare mutual Hello only
-                            // proves 2-Way connectivity.
-                            let new_state = match (saw_us, prev_state) {
-                                (true, Some(OspfNbrState::Full)) => OspfNbrState::Full,
-                                (true, _) => OspfNbrState::TwoWay,
-                                (false, _) => OspfNbrState::Init,
-                            };
-                            guard.insert(
-                                key,
-                                OspfNeighborEntry {
-                                    router_id: rid,
-                                    area: aid,
-                                    state: new_state,
-                                    last_seen: Instant::now(),
-                                },
-                            );
-                            drop(guard);
-                            if prev_state != Some(new_state) {
-                                logger.log(
-                                    SyslogLevel::Notice,
-                                    "ospf",
-                                    format!(
-                                        "neighbor {rid} ({src_ip}) on `{}` -> {}",
-                                        iface.ifname,
-                                        new_state.as_str()
-                                    ),
-                                );
-                                rebuild_ospf_status(&neighbors, &status);
-                            }
-                        }
-                    } else if let Some((rid, aid, nets)) = decode_ospf_lsu(payload) {
-                        if aid == iface.area_id {
-                            let key = (iface.ifname.clone(), src_ip);
-                            let mut just_full = false;
-                            let mut is_adjacent = false;
+                if src_ip != iface.local_ip
+                    && let Some((ptype, rid, aid, body)) =
+                        validate_ospf_packet(payload, iface.area_id)
+                {
+                    let key = (iface.ifname.clone(), src_ip);
+                    match ptype {
+                        1 => {
+                            if let Some(h) = decode_ospf_hello_full(payload)
+                                && h.netmask == netmask
+                                && h.hello_interval == OSPF_HELLO_INTERVAL as u16
+                                && h.dead_interval == OSPF_DEAD_INTERVAL as u32
                             {
-                                let mut guard = neighbors.lock().expect("ospf neighbor lock");
-                                if let Some(e) = guard.get_mut(&key) {
-                                    match e.state {
-                                        OspfNbrState::TwoWay => {
-                                            e.state = OspfNbrState::Full;
-                                            e.last_seen = Instant::now();
-                                            just_full = true;
-                                            is_adjacent = true;
+                                let saw_us = h.neighbors.contains(&router_id);
+                                let rfc_st = nbr_rfc.entry(src_ip).or_default();
+                                rfc_st.priority = h.priority;
+                                rfc_st.claimed_dr = h.dr;
+                                rfc_st.claimed_bdr = h.bdr;
+                                if rfc_st.dd_seq == 0 {
+                                    rfc_st.dd_seq = 1;
+                                }
+
+                                let mut start_exstart = false;
+                                let prev_state = {
+                                    let mut guard = neighbors.lock().expect("ospf neighbor lock");
+                                    let prev = guard.get(&key).map(|e| e.state);
+                                    let new_state = match (saw_us, prev) {
+                                        (false, _) => OspfNbrState::Init,
+                                        (true, None | Some(OspfNbrState::Init)) => {
+                                            start_exstart = true;
+                                            OspfNbrState::ExStart
                                         }
-                                        OspfNbrState::Full => {
-                                            e.last_seen = Instant::now();
-                                            is_adjacent = true;
-                                        }
-                                        OspfNbrState::Init => {}
-                                    }
+                                        (true, Some(s)) => s,
+                                    };
+                                    guard.insert(
+                                        key.clone(),
+                                        OspfNeighborEntry {
+                                            router_id: rid,
+                                            area: aid,
+                                            state: new_state,
+                                            last_seen: Instant::now(),
+                                        },
+                                    );
+                                    (prev, new_state)
+                                };
+                                if prev_state.0 != Some(prev_state.1) {
+                                    logger.log(
+                                        SyslogLevel::Notice,
+                                        "ospf",
+                                        format!(
+                                            "neighbor {rid} ({src_ip}) on `{}` -> {}",
+                                            iface.ifname,
+                                            prev_state.1.as_str()
+                                        ),
+                                    );
+                                    rebuild_ospf_status(&neighbors, &status);
                                 }
-                            }
-                            if just_full {
-                                logger.log(
-                                    SyslogLevel::Notice,
-                                    "ospf",
-                                    format!(
-                                        "neighbor {rid} ({src_ip}) on `{}` -> Full",
-                                        iface.ifname
-                                    ),
-                                );
-                                rebuild_ospf_status(&neighbors, &status);
-                            }
-                            if is_adjacent {
-                                let prev = {
-                                    let mut lr = learned.lock().expect("ospf learned-routes lock");
-                                    lr.insert(key, nets.clone())
-                                }
-                                .unwrap_or_default();
-                                for (net, len) in &prev {
-                                    if !nets.contains(&(*net, *len)) {
-                                        let _ = bramble_dataplane::withdraw_dynamic_route_async(
-                                            &format!("{net}/{len}"),
-                                            IpAddr::V4(src_ip),
-                                            bramble_dataplane::RTPROT_OSPF,
-                                        )
-                                        .await;
-                                    }
-                                }
-                                for (net, len) in &nets {
-                                    if let Err(e) = bramble_dataplane::install_dynamic_route_async(
-                                        &format!("{net}/{len}"),
-                                        IpAddr::V4(src_ip),
-                                        bramble_dataplane::RTPROT_OSPF,
-                                    )
-                                    .await
-                                    {
-                                        logger.log(
-                                            SyslogLevel::Warning,
-                                            "ospf",
-                                            format!(
-                                                "failed to install {net}/{len} via {src_ip} (from router {rid}): {e}"
-                                            ),
-                                        );
-                                    }
+                                if start_exstart && !passive {
+                                    let dd = encode_ospf_dd(
+                                        router_id,
+                                        iface.area_id,
+                                        1500,
+                                        0x07,
+                                        rfc_st.dd_seq,
+                                        &[],
+                                    );
+                                    send_pkt(&dd, src_ip);
                                 }
                             }
                         }
+                        2 => {
+                            if let Some(dd) = decode_ospf_dd_body(body) {
+                                let mut need_lsr: Vec<(u8, Ipv4Addr, Ipv4Addr)> = Vec::new();
+                                let mut send_dd_ack: Option<(u8, u32, Vec<OspfLsaHeader>)> = None;
+                                let mut reached_full = false;
+                                {
+                                    let mut guard = neighbors.lock().expect("ospf neighbor lock");
+                                    if let Some(entry) = guard.get_mut(&key) {
+                                        entry.last_seen = Instant::now();
+                                        let rfc_st = nbr_rfc.entry(src_ip).or_default();
+                                        let db = lsdb.lock().expect("ospf lsdb lock");
+                                        if (dd.flags & 0x04) != 0 && (dd.flags & 0x01) != 0 {
+                                            if rid > router_id {
+                                                rfc_st.is_master = false;
+                                                rfc_st.dd_seq = dd.seq;
+                                                entry.state = OspfNbrState::Exchange;
+                                                send_dd_ack = Some((0x00, dd.seq, db.headers()));
+                                            } else {
+                                                rfc_st.is_master = true;
+                                                send_dd_ack = Some((0x07, rfc_st.dd_seq, Vec::new()));
+                                            }
+                                        } else {
+                                            for h in &dd.headers {
+                                                let need = db
+                                                    .lsas
+                                                    .get(&h.key())
+                                                    .is_none_or(|cur| lsa_is_newer(h, &cur.header));
+                                                if need {
+                                                    need_lsr.push(h.key());
+                                                }
+                                            }
+                                            if (dd.flags & 0x02) == 0 && need_lsr.is_empty() {
+                                                entry.state = OspfNbrState::Full;
+                                                reached_full = true;
+                                            } else if !need_lsr.is_empty() {
+                                                entry.state = OspfNbrState::Loading;
+                                            } else {
+                                                entry.state = OspfNbrState::Exchange;
+                                            }
+                                            if !rfc_st.is_master && (dd.flags & 0x02) != 0 {
+                                                send_dd_ack = Some((0x00, dd.seq, Vec::new()));
+                                            } else if rfc_st.is_master && (dd.flags & 0x02) != 0 {
+                                                rfc_st.dd_seq = rfc_st.dd_seq.wrapping_add(1);
+                                                send_dd_ack = Some((0x01, rfc_st.dd_seq, Vec::new()));
+                                            }
+                                        }
+                                    }
+                                }
+                                if !passive {
+                                    if let Some((flags, seq, hdrs)) = send_dd_ack {
+                                        let pkt = encode_ospf_dd(
+                                            router_id,
+                                            iface.area_id,
+                                            1500,
+                                            flags,
+                                            seq,
+                                            &hdrs,
+                                        );
+                                        send_pkt(&pkt, src_ip);
+                                    }
+                                    if !need_lsr.is_empty() {
+                                        let pkt = encode_ospf_lsr(router_id, iface.area_id, &need_lsr);
+                                        send_pkt(&pkt, src_ip);
+                                    }
+                                }
+                                if reached_full {
+                                    logger.log(
+                                        SyslogLevel::Notice,
+                                        "ospf",
+                                        format!("neighbor {rid} ({src_ip}) on `{}` -> Full", iface.ifname),
+                                    );
+                                    rebuild_ospf_status(&neighbors, &status);
+                                    let lsas = originate_self_lsas(&mut lsa_seq, dr_ip);
+                                    if !passive {
+                                        let pkt = encode_ospf_lsu_lsas(router_id, iface.area_id, &lsas);
+                                        send_pkt(&pkt, OSPF_ALL_SPF);
+                                    }
+                                    sync_spf_fib().await;
+                                }
+                            }
+                        }
+                        3 => {
+                            let reqs = decode_ospf_lsr_body(body);
+                            let lsas: Vec<OspfLsa> = {
+                                let db = lsdb.lock().expect("ospf lsdb lock");
+                                reqs.into_iter()
+                                    .filter_map(|k| db.lsas.get(&k).cloned())
+                                    .collect()
+                            };
+                            if !lsas.is_empty() && !passive {
+                                let pkt = encode_ospf_lsu_lsas(router_id, iface.area_id, &lsas);
+                                send_pkt(&pkt, src_ip);
+                            }
+                        }
+                        4 => {
+                            if let Some((_, _, lsas)) = decode_ospf_lsu_lsas(payload) {
+                                let mut ack_hdrs = Vec::new();
+                                let mut any_new = false;
+                                {
+                                    let mut db = lsdb.lock().expect("ospf lsdb lock");
+                                    for lsa in lsas {
+                                        ack_hdrs.push(lsa.header.clone());
+                                        if db.install(lsa) {
+                                            any_new = true;
+                                        }
+                                    }
+                                }
+                                if !ack_hdrs.is_empty() && !passive {
+                                    let ack = encode_ospf_lsack(router_id, iface.area_id, &ack_hdrs);
+                                    send_pkt(&ack, OSPF_ALL_SPF);
+                                }
+                                let mut reached_full = false;
+                                {
+                                    let mut guard = neighbors.lock().expect("ospf neighbor lock");
+                                    if let Some(e) = guard.get_mut(&key) {
+                                        e.last_seen = Instant::now();
+                                        if matches!(
+                                            e.state,
+                                            OspfNbrState::TwoWay
+                                                | OspfNbrState::ExStart
+                                                | OspfNbrState::Exchange
+                                                | OspfNbrState::Loading
+                                        ) {
+                                            e.state = OspfNbrState::Full;
+                                            reached_full = true;
+                                        }
+                                    }
+                                }
+                                if reached_full {
+                                    logger.log(
+                                        SyslogLevel::Notice,
+                                        "ospf",
+                                        format!("neighbor {rid} ({src_ip}) on `{}` -> Full", iface.ifname),
+                                    );
+                                    rebuild_ospf_status(&neighbors, &status);
+                                }
+                                if any_new || reached_full {
+                                    sync_spf_fib().await;
+                                }
+                            }
+                        }
+                        5 => {
+                            let mut guard = neighbors.lock().expect("ospf neighbor lock");
+                            if let Some(e) = guard.get_mut(&key) {
+                                e.last_seen = Instant::now();
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1758,6 +3421,203 @@ fn rip_metric_after_hop(advertised: u32) -> u32 {
     advertised.saturating_add(1).min(16)
 }
 
+/// RFC 2453 §3.8: hold a timed-out / poisoned route at metric 16 for 120 seconds before deleting.
+const RIP_GARBAGE_COLLECTION_SECS: u64 = 120;
+/// RFC 2453 §3.1: maximum RTEs per RIPv2 UDP packet (4-byte header + 25 * 20 = 504 bytes).
+const RIP_MAX_RTES_PER_PKT: usize = 25;
+
+#[derive(Debug, Clone)]
+struct RipRouteEntry {
+    prefix_ip: Ipv4Addr,
+    prefix_len: u8,
+    prefix: String,
+    next_hop: IpAddr,
+    metric: u32,
+    route_tag: u16,
+    learned_from: IpAddr,
+    last_updated: Instant,
+    garbage_since: Option<Instant>,
+    changed: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RipFibAction {
+    None,
+    Install { prefix: String, gateway: IpAddr },
+    Withdraw { prefix: String },
+}
+
+/// RFC 2453 RIPv2 routing table with best-metric selection, 120s garbage-collection hold-down,
+/// triggered-update tracking, and Split Horizon with Poison Reverse.
+#[derive(Debug, Default)]
+struct RipTable {
+    entries: HashMap<String, RipRouteEntry>,
+}
+
+impl RipTable {
+    fn process_rte(&mut self, rte: &RipRte, src_ip: IpAddr, now: Instant) -> RipFibAction {
+        if rte.metric > 16 || rte.prefix.is_multicast() || rte.prefix.is_loopback() {
+            return RipFibAction::None;
+        }
+        let pfx_len = mask_to_prefix_len(rte.mask);
+        if prefix_len_to_mask(pfx_len) != rte.mask {
+            return RipFibAction::None;
+        }
+        let net_ip = v4_network(rte.prefix, pfx_len);
+        let pfx = format!("{net_ip}/{pfx_len}");
+        let nh_addr = rip_next_hop(rte.next_hop, src_ip);
+        let new_metric = rip_metric_after_hop(rte.metric);
+
+        if let Some(entry) = self.entries.get_mut(&pfx) {
+            if entry.learned_from == src_ip {
+                entry.last_updated = now;
+                if new_metric < 16 {
+                    let was_poisoned = entry.garbage_since.is_some();
+                    entry.garbage_since = None;
+                    let moved = entry.next_hop != nh_addr || entry.metric != new_metric || was_poisoned;
+                    entry.metric = new_metric;
+                    entry.next_hop = nh_addr;
+                    entry.route_tag = rte.route_tag;
+                    if moved {
+                        entry.changed = true;
+                        return RipFibAction::Install {
+                            prefix: pfx,
+                            gateway: nh_addr,
+                        };
+                    }
+                    return RipFibAction::None;
+                } else if entry.garbage_since.is_none() {
+                    // Peer poisoned this prefix (metric 16): start 120s garbage collection.
+                    entry.metric = 16;
+                    entry.garbage_since = Some(now);
+                    entry.changed = true;
+                    return RipFibAction::Withdraw { prefix: pfx };
+                }
+                return RipFibAction::None;
+            }
+            // Different neighbor: RFC 2453 §3.9.2 — only adopt if strictly better metric.
+            if new_metric < entry.metric {
+                entry.next_hop = nh_addr;
+                entry.metric = new_metric;
+                entry.route_tag = rte.route_tag;
+                entry.learned_from = src_ip;
+                entry.last_updated = now;
+                entry.garbage_since = None;
+                entry.changed = true;
+                return RipFibAction::Install {
+                    prefix: pfx,
+                    gateway: nh_addr,
+                };
+            }
+            return RipFibAction::None;
+        }
+
+        if new_metric < 16 {
+            self.entries.insert(
+                pfx.clone(),
+                RipRouteEntry {
+                    prefix_ip: net_ip,
+                    prefix_len: pfx_len,
+                    prefix: pfx.clone(),
+                    next_hop: nh_addr,
+                    metric: new_metric,
+                    route_tag: rte.route_tag,
+                    learned_from: src_ip,
+                    last_updated: now,
+                    garbage_since: None,
+                    changed: true,
+                },
+            );
+            return RipFibAction::Install {
+                prefix: pfx,
+                gateway: nh_addr,
+            };
+        }
+        RipFibAction::None
+    }
+
+    /// Advance timeout and 120s garbage-collection timers.
+    /// Returns prefixes that just timed out and must be withdrawn from the kernel FIB.
+    fn tick_timers(&mut self, now: Instant, timeout_dur: Duration) -> Vec<String> {
+        let mut newly_expired = Vec::new();
+        let gc_dur = Duration::from_secs(RIP_GARBAGE_COLLECTION_SECS);
+        for entry in self.entries.values_mut() {
+            if entry.garbage_since.is_none() && now.duration_since(entry.last_updated) >= timeout_dur
+            {
+                entry.metric = 16;
+                entry.garbage_since = Some(now);
+                entry.changed = true;
+                newly_expired.push(entry.prefix.clone());
+            }
+        }
+        self.entries.retain(|_, entry| match entry.garbage_since {
+            Some(gc) => now.duration_since(gc) < gc_dur,
+            None => true,
+        });
+        newly_expired
+    }
+
+    fn has_changed(&self) -> bool {
+        self.entries.values().any(|e| e.changed)
+    }
+
+    fn clear_changed(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.changed = false;
+        }
+    }
+
+    /// Build outbound RTEs for a peer (or multicast when `peer_ip` is `None`),
+    /// applying Split Horizon with Poison Reverse (RFC 2453 §3.4.3).
+    fn build_response_rtes(
+        &self,
+        local_adv: &[RipRte],
+        peer_ip: Option<IpAddr>,
+        only_changed: bool,
+    ) -> Vec<RipRte> {
+        let mut out = Vec::new();
+        if !only_changed {
+            out.extend_from_slice(local_adv);
+        }
+        for entry in self.entries.values() {
+            if only_changed && !entry.changed {
+                continue;
+            }
+            // RFC 2453 §3.4.3 Split Horizon with Poison Reverse: if sending directly to the
+            // neighbor that taught us this route, advertise metric 16 (unreachable).
+            let metric = if peer_ip == Some(entry.learned_from) {
+                16
+            } else {
+                entry.metric
+            };
+            out.push(RipRte {
+                route_tag: entry.route_tag,
+                prefix: entry.prefix_ip,
+                mask: prefix_len_to_mask(entry.prefix_len),
+                next_hop: Ipv4Addr::UNSPECIFIED,
+                metric,
+            });
+        }
+        out
+    }
+
+    fn status_snapshot(&self) -> Vec<RipRouteStatus> {
+        let mut out: Vec<RipRouteStatus> = self
+            .entries
+            .values()
+            .filter(|e| e.garbage_since.is_none() && e.metric < 16)
+            .map(|e| RipRouteStatus {
+                prefix: e.prefix.clone(),
+                next_hop: e.next_hop.to_string(),
+                metric: e.metric,
+                learned_from: e.learned_from.to_string(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.prefix.cmp(&b.prefix));
+        out
+    }
+}
+
 /// Install a RIP-learned route into the kernel FIB, replacing it if the next-hop changed.
 ///
 /// `installed` maps prefix -> the next-hop it is currently installed via, so a later withdrawal
@@ -1819,7 +3679,64 @@ async fn rip_withdraw_route(
     }
 }
 
-/// Run the background RIPv2 daemon on UDP/520.
+async fn rip_send_chunked(
+    sock: &tokio::net::UdpSocket,
+    dest: SocketAddr,
+    rtes: &[RipRte],
+) {
+    if rtes.is_empty() {
+        return;
+    }
+    for chunk in rtes.chunks(RIP_MAX_RTES_PER_PKT) {
+        let pkt = RipPacket {
+            command: 2,
+            version: 2,
+            entries: chunk.to_vec(),
+        }
+        .encode();
+        let _ = sock.send_to(&pkt, dest).await;
+    }
+}
+
+/// Determine active (and non-passive) local IPv4 addresses for RIP based on `rip.interface`,
+/// `rip.network`, and `rip.passive_interface`.
+async fn rip_active_interface_ips(config: &Config, logger: &LogRingBuffer) -> (Vec<Ipv4Addr>, bool) {
+    let rip = &config.routing.rip;
+    let runtime = runtime_interface_addrs(logger).await;
+    let nets: Vec<(Ipv4Addr, u8)> = rip.network.iter().filter_map(|c| parse_v4_cidr(c)).collect();
+    let mut join_ips = Vec::new();
+    let mut any_non_passive = false;
+
+    for (ifname, cfg_addrs) in addressable_interfaces(config) {
+        let is_passive = rip.passive_interface.iter().any(|p| p == &ifname);
+        let iface_explicit = rip.interface.iter().any(|i| i == &ifname);
+        let mut addrs = parse_v4_addrs(cfg_addrs);
+        if let Some(rt) = runtime.get(&ifname) {
+            for a in parse_v4_addrs(rt) {
+                if !addrs.iter().any(|(ip, _)| *ip == a.0) {
+                    addrs.push(a);
+                }
+            }
+        }
+        for (ip, _) in addrs {
+            let in_network = nets.iter().any(|&(net, len)| v4_in_cidr(ip, net, len));
+            if iface_explicit || in_network {
+                join_ips.push(ip);
+                if !is_passive {
+                    any_non_passive = true;
+                }
+            }
+        }
+    }
+    // If no interface matched (e.g. neighbor-only unicast config), allow sending unless all
+    // configured interfaces were explicitly marked passive.
+    if join_ips.is_empty() && rip.passive_interface.is_empty() {
+        any_non_passive = true;
+    }
+    (join_ips, any_non_passive)
+}
+
+/// Run the background RIPv2 daemon on UDP/520 (RFC 2453).
 pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger: LogRingBuffer) {
     let rip = &config.routing.rip;
     if rip.network.is_empty() && rip.interface.is_empty() && rip.neighbor.is_empty() {
@@ -1842,14 +3759,22 @@ pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger
             return;
         }
     };
-    let _ = sock.join_multicast_v4(RIP_MCAST_ADDR, Ipv4Addr::UNSPECIFIED);
+
+    let (join_ips, can_multicast_tx) = rip_active_interface_ips(&config, &logger).await;
+    if join_ips.is_empty() {
+        let _ = sock.join_multicast_v4(RIP_MCAST_ADDR, Ipv4Addr::UNSPECIFIED);
+    } else {
+        for ip in &join_ips {
+            let _ = sock.join_multicast_v4(RIP_MCAST_ADDR, *ip);
+        }
+    }
 
     logger.log(
         SyslogLevel::Info,
         "rip",
         format!(
-            "RIPv2 daemon listening on UDP/{RIP_PORT} (update={}s, timeout={}s)",
-            rip.update_interval, rip.route_timeout
+            "RIPv2 daemon listening on UDP/{RIP_PORT} (update={}s, timeout={}s, gc={}s)",
+            rip.update_interval, rip.route_timeout, RIP_GARBAGE_COLLECTION_SECS
         ),
     );
 
@@ -1859,7 +3784,7 @@ pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger
         .filter_map(|c| parse_v4_cidr(c))
         .map(|(ip, pfx)| RipRte {
             route_tag: 0,
-            prefix: ip,
+            prefix: v4_network(ip, pfx),
             mask: prefix_len_to_mask(pfx),
             next_hop: Ipv4Addr::UNSPECIFIED,
             metric: 1,
@@ -1888,9 +3813,16 @@ pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger
     }
     .encode();
     let mcast_dest = SocketAddr::new(IpAddr::V4(RIP_MCAST_ADDR), RIP_PORT);
-    let _ = sock.send_to(&req_pkt, mcast_dest).await;
+    if can_multicast_tx {
+        let _ = sock.send_to(&req_pkt, mcast_dest).await;
+    }
+    for nbr in &rip.neighbor {
+        if let Ok(ip) = nbr.parse::<IpAddr>() {
+            let _ = sock.send_to(&req_pkt, SocketAddr::new(ip, RIP_PORT)).await;
+        }
+    }
 
-    let mut learned: Vec<(RipRouteStatus, Instant)> = Vec::new();
+    let mut table = RipTable::default();
     // Prefix -> next-hop for every route this daemon put in the kernel FIB (RTPROT_RIP).
     let mut installed: HashMap<String, IpAddr> = HashMap::new();
     let mut last_update = Instant::now() - Duration::from_secs(u64::from(rip.update_interval));
@@ -1899,69 +3831,51 @@ pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger
     let mut buf = [0u8; 1500];
 
     loop {
-        if last_update.elapsed() >= update_dur && !adv_entries.is_empty() {
-            last_update = Instant::now();
-            let resp = RipPacket {
-                command: 2,
-                version: 2,
-                entries: adv_entries.clone(),
+        let periodic_due = last_update.elapsed() >= update_dur;
+        let triggered_due = !periodic_due && table.has_changed();
+        if periodic_due || triggered_due {
+            if periodic_due {
+                last_update = Instant::now();
             }
-            .encode();
-            let _ = sock.send_to(&resp, mcast_dest).await;
+            let only_changed = !periodic_due;
+            if can_multicast_tx {
+                let mcast_rtes = table.build_response_rtes(&adv_entries, None, only_changed);
+                rip_send_chunked(&sock, mcast_dest, &mcast_rtes).await;
+            }
             for nbr in &rip.neighbor {
                 if let Ok(ip) = nbr.parse::<IpAddr>() {
-                    let _ = sock.send_to(&resp, SocketAddr::new(ip, RIP_PORT)).await;
+                    let peer_rtes = table.build_response_rtes(&adv_entries, Some(ip), only_changed);
+                    rip_send_chunked(&sock, SocketAddr::new(ip, RIP_PORT), &peer_rtes).await;
                 }
             }
+            table.clear_changed();
         }
 
         if let Ok(Ok((n, src))) =
             tokio::time::timeout(Duration::from_secs(1), sock.recv_from(&mut buf)).await
             && let Some(pkt) = RipPacket::decode(&buf[..n])
         {
-            if pkt.command == 1 && !adv_entries.is_empty() {
-                let resp = RipPacket {
-                    command: 2,
-                    version: 2,
-                    entries: adv_entries.clone(),
-                }
-                .encode();
-                let _ = sock.send_to(&resp, src).await;
+            if pkt.command == 1 {
+                let peer_rtes = table.build_response_rtes(&adv_entries, Some(src.ip()), false);
+                rip_send_chunked(&sock, src, &peer_rtes).await;
             } else if pkt.command == 2 {
                 let now = Instant::now();
-                for rte in pkt.entries {
-                    let pfx = format!("{}/{}", rte.prefix, mask_to_prefix_len(rte.mask));
-                    let nh_addr = rip_next_hop(rte.next_hop, src.ip());
-                    let metric = rip_metric_after_hop(rte.metric);
-                    learned.retain(|(r, _)| r.prefix != pfx);
-                    if metric < 16 {
-                        learned.push((
-                            RipRouteStatus {
-                                prefix: pfx.clone(),
-                                next_hop: nh_addr.to_string(),
-                                metric,
-                                learned_from: src.ip().to_string(),
-                            },
-                            now,
-                        ));
-                        rip_install_route(&mut installed, &pfx, nh_addr, &logger).await;
-                    } else {
-                        // Metric 16 is RIP infinity: the peer is withdrawing this prefix.
-                        rip_withdraw_route(&mut installed, &pfx, &logger).await;
+                for rte in &pkt.entries {
+                    match table.process_rte(rte, src.ip(), now) {
+                        RipFibAction::Install { prefix, gateway } => {
+                            rip_install_route(&mut installed, &prefix, gateway, &logger).await;
+                        }
+                        RipFibAction::Withdraw { prefix } => {
+                            rip_withdraw_route(&mut installed, &prefix, &logger).await;
+                        }
+                        RipFibAction::None => {}
                     }
                 }
             }
         }
 
         let now = Instant::now();
-        let mut expired: Vec<String> = Vec::new();
-        learned.retain(|(r, ts)| {
-            let alive = now.duration_since(*ts) < timeout_dur;
-            if !alive {
-                expired.push(r.prefix.clone());
-            }
-            alive
-        });
+        let expired = table.tick_timers(now, timeout_dur);
         for pfx in &expired {
             rip_withdraw_route(&mut installed, pfx, &logger).await;
         }
@@ -1969,10 +3883,13 @@ pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger
             logger.log(
                 SyslogLevel::Notice,
                 "rip",
-                format!("{} route(s) timed out and were withdrawn", expired.len()),
+                format!(
+                    "{} route(s) timed out, withdrawn from FIB (120s garbage-collection started)",
+                    expired.len()
+                ),
             );
         }
-        status.set_rip(learned.iter().map(|(r, _)| r.clone()).collect());
+        status.set_rip(table.status_snapshot());
     }
 }
 
@@ -2033,6 +3950,112 @@ mod tests {
 
         let ka = BgpMessage::Keepalive.encode();
         assert_eq!(BgpMessage::decode(&ka), Some((BgpMessage::Keepalive, 19)));
+
+        let rr = BgpMessage::RouteRefresh { afi: 1, safi: 1 };
+        let rrenc = rr.encode();
+        assert_eq!(BgpMessage::decode(&rrenc), Some((rr, 23)));
+    }
+
+    #[test]
+    fn bgp_capabilities_4byte_as_and_best_path_selection() {
+        let caps = BgpCapabilities {
+            mp_ipv4_unicast: true,
+            route_refresh: true,
+            four_byte_as: Some(4200000001),
+        };
+        let open_bytes = BgpMessage::encode_open_with_caps(
+            4,
+            4200000001,
+            90,
+            Ipv4Addr::new(10, 0, 0, 1),
+            &caps,
+        );
+        assert_eq!(BgpMessage::decode_open_caps(&open_bytes), Some(caps));
+        let Some((BgpMessage::Open { my_as, .. }, _)) = BgpMessage::decode(&open_bytes) else {
+            panic!("expected OPEN");
+        };
+        assert_eq!(my_as, BGP_AS_TRANS);
+
+        // 4-byte AS_PATH + LOCAL_PREF + MED roundtrip
+        let upd = BgpUpdateFull {
+            withdrawn: Vec::new(),
+            origin: 0,
+            as_path: vec![4200000001, 65002],
+            next_hop: Some(Ipv4Addr::new(10, 0, 0, 2)),
+            med: Some(50),
+            local_pref: Some(200),
+            nlri: vec![(Ipv4Addr::new(172, 16, 10, 0), 24)],
+        };
+        let raw = encode_bgp_update_full(&upd, true);
+        let decoded = decode_bgp_update_body(&raw[19..], true).unwrap();
+        assert_eq!(decoded, upd);
+
+        // Best-path selection & loop prevention
+        let mut rib = BgpRib::default();
+        let peer1: IpAddr = "10.0.0.1".parse().unwrap();
+        let peer2: IpAddr = "10.0.0.2".parse().unwrap();
+        let pfx = (Ipv4Addr::new(192, 168, 99, 0), 24);
+
+        // Loop containing my_as (65000) is rejected.
+        let (inst, _) = rib.apply_update(
+            65000,
+            peer1,
+            Ipv4Addr::new(1, 1, 1, 1),
+            true,
+            &BgpUpdateFull {
+                withdrawn: Vec::new(),
+                origin: 0,
+                as_path: vec![65001, 65000],
+                next_hop: Some(Ipv4Addr::new(10, 0, 0, 1)),
+                med: None,
+                local_pref: None,
+                nlri: vec![pfx],
+            },
+        );
+        assert!(inst.is_empty());
+
+        // Long AS_PATH from peer1 installs first.
+        let (inst, _) = rib.apply_update(
+            65000,
+            peer1,
+            Ipv4Addr::new(1, 1, 1, 1),
+            true,
+            &BgpUpdateFull {
+                withdrawn: Vec::new(),
+                origin: 0,
+                as_path: vec![65001, 65002, 65003],
+                next_hop: Some(Ipv4Addr::new(10, 0, 0, 1)),
+                med: None,
+                local_pref: None,
+                nlri: vec![pfx],
+            },
+        );
+        assert_eq!(inst, vec![(pfx, peer1)]);
+
+        // Shorter AS_PATH from peer2 wins and replaces peer1 in FIB.
+        let (inst, wd) = rib.apply_update(
+            65000,
+            peer2,
+            Ipv4Addr::new(2, 2, 2, 2),
+            true,
+            &BgpUpdateFull {
+                withdrawn: Vec::new(),
+                origin: 0,
+                as_path: vec![65004],
+                next_hop: Some(Ipv4Addr::new(10, 0, 0, 2)),
+                med: None,
+                local_pref: None,
+                nlri: vec![pfx],
+            },
+        );
+        assert_eq!(wd, vec![(pfx, peer1)]);
+        assert_eq!(inst, vec![(pfx, peer2)]);
+
+        // Re-export to another eBGP peer prepends 65000; iBGP split-horizon blocks iBGP->iBGP.
+        let peer3: IpAddr = "10.0.0.3".parse().unwrap();
+        let exported = rib.export_updates_for_peer(65000, Ipv4Addr::new(10, 0, 0, 254), peer3, 65005);
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].as_path, vec![65000, 65004]);
     }
 
     #[test]
@@ -2112,15 +4135,102 @@ mod tests {
     }
 
     #[test]
-    fn ospf_lsu_roundtrip() {
-        let nets = vec![(Ipv4Addr::new(10, 10, 1, 0), 24), (Ipv4Addr::new(10, 10, 2, 0), 24)];
-        let pkt = encode_ospf_lsu(Ipv4Addr::new(10, 10, 1, 1), Ipv4Addr::UNSPECIFIED, &nets);
-        assert_eq!(rfc1071_checksum(&pkt), 0);
+    fn rip_table_best_metric_poison_reverse_and_garbage_collection() {
+        let peer_a: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let peer_b: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+        let rte_m2 = RipRte {
+            route_tag: 0,
+            prefix: Ipv4Addr::new(192, 168, 50, 0),
+            mask: Ipv4Addr::new(255, 255, 255, 0),
+            next_hop: Ipv4Addr::UNSPECIFIED,
+            metric: 1, // becomes 2 after hop
+        };
+        let rte_m5 = RipRte {
+            metric: 4, // becomes 5 after hop
+            ..rte_m2.clone()
+        };
+
+        let mut table = RipTable::default();
+        let t0 = Instant::now();
         assert_eq!(
-            decode_ospf_lsu(&pkt),
-            Some((Ipv4Addr::new(10, 10, 1, 1), Ipv4Addr::UNSPECIFIED, nets))
+            table.process_rte(&rte_m2, peer_a, t0),
+            RipFibAction::Install {
+                prefix: "192.168.50.0/24".into(),
+                gateway: peer_a,
+            }
         );
-        // A Hello packet must never be mistaken for an LSU, and vice versa.
+
+        // Worse metric from peer_b must NOT overwrite peer_a's metric 2 route.
+        assert_eq!(table.process_rte(&rte_m5, peer_b, t0), RipFibAction::None);
+        assert_eq!(table.status_snapshot()[0].metric, 2);
+        assert_eq!(table.status_snapshot()[0].learned_from, "10.0.0.1");
+
+        // Split Horizon with Poison Reverse: peer_a gets metric 16; peer_b gets metric 2.
+        let to_a = table.build_response_rtes(&[], Some(peer_a), false);
+        assert_eq!(to_a.len(), 1);
+        assert_eq!(to_a[0].metric, 16);
+        let to_b = table.build_response_rtes(&[], Some(peer_b), false);
+        assert_eq!(to_b.len(), 1);
+        assert_eq!(to_b[0].metric, 2);
+
+        // Triggered update flag clears on clear_changed.
+        assert!(table.has_changed());
+        table.clear_changed();
+        assert!(!table.has_changed());
+
+        // Timeout starts 120s garbage collection: withdraws from FIB, stays poisoned in table.
+        let t1 = t0 + Duration::from_secs(180);
+        let expired = table.tick_timers(t1, Duration::from_secs(180));
+        assert_eq!(expired, vec!["192.168.50.0/24".to_owned()]);
+        assert!(table.status_snapshot().is_empty());
+        assert!(table.has_changed());
+        let trig = table.build_response_rtes(&[], Some(peer_b), true);
+        assert_eq!(trig.len(), 1);
+        assert_eq!(trig[0].metric, 16);
+
+        // After 120s garbage collection, entry is purged completely.
+        let t2 = t1 + Duration::from_secs(RIP_GARBAGE_COLLECTION_SECS);
+        let expired2 = table.tick_timers(t2, Duration::from_secs(180));
+        assert!(expired2.is_empty());
+        assert!(table.entries.is_empty());
+    }
+
+    #[test]
+    fn ospf_lsu_roundtrip() {
+        let lsa = OspfLsa::build(
+            Ipv4Addr::new(10, 10, 1, 1),
+            Ipv4Addr::new(10, 10, 1, 1),
+            OSPF_INITIAL_SEQ,
+            OspfLsaBody::Router {
+                flags: 0,
+                links: vec![
+                    OspfRouterLink {
+                        link_id: Ipv4Addr::new(10, 10, 1, 0),
+                        link_data: Ipv4Addr::new(255, 255, 255, 0),
+                        link_type: 3,
+                        metric: 10,
+                    },
+                    OspfRouterLink {
+                        link_id: Ipv4Addr::new(172, 30, 19, 2),
+                        link_data: Ipv4Addr::new(172, 30, 19, 1),
+                        link_type: 2,
+                        metric: 10,
+                    },
+                ],
+            },
+        );
+        let pkt = encode_ospf_lsu_lsas(
+            Ipv4Addr::new(10, 10, 1, 1),
+            Ipv4Addr::UNSPECIFIED,
+            &[lsa.clone()],
+        );
+        assert_eq!(rfc1071_checksum(&pkt), 0);
+        let (rid, aid, decoded) = decode_ospf_lsu_lsas(&pkt).unwrap();
+        assert_eq!(rid, Ipv4Addr::new(10, 10, 1, 1));
+        assert_eq!(aid, Ipv4Addr::UNSPECIFIED);
+        assert_eq!(decoded, vec![lsa]);
+
+        // A Hello packet must never be mistaken for an LSU.
         let hello = encode_ospf_hello(
             Ipv4Addr::new(1, 1, 1, 1),
             Ipv4Addr::UNSPECIFIED,
@@ -2129,7 +4239,150 @@ mod tests {
             40,
             &[],
         );
-        assert_eq!(decode_ospf_lsu(&hello), None);
+        assert_eq!(decode_ospf_lsu_lsas(&hello), None);
+    }
+
+    #[test]
+    fn ospf_rfc2328_dr_election_dd_lsr_and_spf() {
+        // DR/BDR election: highest priority/router-id wins.
+        let (dr, bdr) = elect_dr_bdr(&[
+            (
+                Ipv4Addr::new(172, 30, 19, 1),
+                Ipv4Addr::new(10, 10, 1, 1),
+                1,
+                Ipv4Addr::UNSPECIFIED,
+                Ipv4Addr::UNSPECIFIED,
+            ),
+            (
+                Ipv4Addr::new(172, 30, 19, 2),
+                Ipv4Addr::new(10, 10, 2, 1),
+                1,
+                Ipv4Addr::new(172, 30, 19, 2),
+                Ipv4Addr::UNSPECIFIED,
+            ),
+        ]);
+        assert_eq!(dr, Ipv4Addr::new(172, 30, 19, 2));
+        assert_eq!(bdr, Ipv4Addr::new(172, 30, 19, 1));
+
+        // DD and LSR roundtrips
+        let hdr = OspfLsaHeader {
+            ls_age: 1,
+            options: 0x02,
+            ls_type: 1,
+            ls_id: Ipv4Addr::new(10, 10, 1, 1),
+            adv_router: Ipv4Addr::new(10, 10, 1, 1),
+            ls_seq: OSPF_INITIAL_SEQ,
+            ls_checksum: [0x12, 0x34],
+            length: 36,
+        };
+        let dd = encode_ospf_dd(
+            Ipv4Addr::new(10, 10, 1, 1),
+            Ipv4Addr::UNSPECIFIED,
+            1500,
+            0x07,
+            42,
+            &[hdr.clone()],
+        );
+        let (_, _, _, dd_body) = validate_ospf_packet(&dd, Ipv4Addr::UNSPECIFIED).unwrap();
+        let parsed_dd = decode_ospf_dd_body(dd_body).unwrap();
+        assert_eq!(parsed_dd.seq, 42);
+        assert_eq!(parsed_dd.headers, vec![hdr]);
+
+        // Multi-hop SPF over Transit Network-LSA + R1 -> R2 -> R3:
+        // R1 (10.10.1.1) <-> Transit DR (172.30.19.2, R2=10.10.2.1) <-> P2P R3 (10.10.3.1, stub 10.10.3.0/24)
+        let mut db = OspfLsdb::default();
+        let r1 = Ipv4Addr::new(10, 10, 1, 1);
+        let r2 = Ipv4Addr::new(10, 10, 2, 1);
+        let r3 = Ipv4Addr::new(10, 10, 3, 1);
+        let dr_ip = Ipv4Addr::new(172, 30, 19, 2);
+
+        db.install(OspfLsa::build(
+            r1,
+            r1,
+            OSPF_INITIAL_SEQ,
+            OspfLsaBody::Router {
+                flags: 0,
+                links: vec![
+                    OspfRouterLink {
+                        link_id: dr_ip,
+                        link_data: Ipv4Addr::new(172, 30, 19, 1),
+                        link_type: 2,
+                        metric: 10,
+                    },
+                    OspfRouterLink {
+                        link_id: Ipv4Addr::new(10, 10, 1, 0),
+                        link_data: Ipv4Addr::new(255, 255, 255, 0),
+                        link_type: 3,
+                        metric: 10,
+                    },
+                ],
+            },
+        ));
+        db.install(OspfLsa::build(
+            dr_ip,
+            r2,
+            OSPF_INITIAL_SEQ,
+            OspfLsaBody::Network {
+                netmask: Ipv4Addr::new(255, 255, 255, 0),
+                attached_routers: vec![r1, r2],
+            },
+        ));
+        db.install(OspfLsa::build(
+            r2,
+            r2,
+            OSPF_INITIAL_SEQ,
+            OspfLsaBody::Router {
+                flags: 0,
+                links: vec![
+                    OspfRouterLink {
+                        link_id: dr_ip,
+                        link_data: dr_ip,
+                        link_type: 2,
+                        metric: 10,
+                    },
+                    OspfRouterLink {
+                        link_id: r3,
+                        link_data: Ipv4Addr::new(10, 99, 0, 1),
+                        link_type: 1,
+                        metric: 10,
+                    },
+                    OspfRouterLink {
+                        link_id: Ipv4Addr::new(10, 10, 2, 0),
+                        link_data: Ipv4Addr::new(255, 255, 255, 0),
+                        link_type: 3,
+                        metric: 10,
+                    },
+                ],
+            },
+        ));
+        db.install(OspfLsa::build(
+            r3,
+            r3,
+            OSPF_INITIAL_SEQ,
+            OspfLsaBody::Router {
+                flags: 0,
+                links: vec![OspfRouterLink {
+                    link_id: Ipv4Addr::new(10, 10, 3, 0),
+                    link_data: Ipv4Addr::new(255, 255, 255, 0),
+                    link_type: 3,
+                    metric: 10,
+                }],
+            },
+        ));
+
+        let direct = HashMap::from([(r2, dr_ip)]);
+        let local = vec![
+            (Ipv4Addr::new(172, 30, 19, 0), 24),
+            (Ipv4Addr::new(10, 10, 1, 0), 24),
+        ];
+        let routes = db.compute_spf(r1, &direct, &local);
+        assert_eq!(
+            routes,
+            vec![
+                (Ipv4Addr::new(10, 10, 2, 0), 24, dr_ip),
+                (Ipv4Addr::new(10, 10, 3, 0), 24, dr_ip),
+            ]
+        );
     }
 
     #[test]
