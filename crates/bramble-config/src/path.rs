@@ -2487,6 +2487,56 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 other => return Err(ConfigError::InvalidPath(format!("vrrp {other}"))),
             }
         }
+        "conntrack-sync" => {
+            let cts = &mut config.service.conntrack_sync;
+            match need(path, 1, "conntrack-sync property")? {
+                "enable" => cts.enable = parse_bool_flag(path, 2, "service conntrack-sync enable")?,
+                "interface" => cts.interface = Some(need(path, 2, "interface name")?.to_owned()),
+                "peer-address" => {
+                    let ip = need(path, 2, "peer IP address")?;
+                    ip.parse::<std::net::IpAddr>().map_err(|_| ConfigError::InvalidValue {
+                        field: "service conntrack-sync peer-address".into(),
+                        value: ip.into(),
+                        reason: "expected valid IP address".into(),
+                    })?;
+                    cts.peer_address = Some(ip.to_owned());
+                }
+                "port" => {
+                    let val = need(path, 2, "UDP port (1-65535)")?;
+                    let p: u16 = val.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "service conntrack-sync port".into(),
+                        value: val.into(),
+                        reason: "expected integer 1-65535".into(),
+                    })?;
+                    if p == 0 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "service conntrack-sync port".into(),
+                            value: val.into(),
+                            reason: "port must be 1-65535".into(),
+                        });
+                    }
+                    cts.port = p;
+                }
+                "sync-interval" => {
+                    let val = need(path, 2, "seconds (>= 1)")?;
+                    let s: u64 = val.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "service conntrack-sync sync-interval".into(),
+                        value: val.into(),
+                        reason: "expected positive integer".into(),
+                    })?;
+                    if s == 0 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "service conntrack-sync sync-interval".into(),
+                            value: val.into(),
+                            reason: "sync-interval must be >= 1".into(),
+                        });
+                    }
+                    cts.sync_interval_secs = s;
+                }
+                "disable" => cts.disable = parse_bool_flag(path, 2, "service conntrack-sync disable")?,
+                other => return Err(ConfigError::InvalidPath(format!("conntrack-sync {other}"))),
+            }
+        }
         "snmp" => match need(path, 1, "snmp property")? {
             "listen-address" => {
                 let ip = need(path, 2, "listen-address")?;
@@ -2935,6 +2985,22 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     }
                 } else {
                     config.service.vrrp.group.clear();
+                }
+            }
+        }
+        "conntrack-sync" => {
+            if path.len() == 1 {
+                config.service.conntrack_sync = Default::default();
+            } else {
+                let cts = &mut config.service.conntrack_sync;
+                match path[1].as_str() {
+                    "enable" => cts.enable = false,
+                    "interface" => cts.interface = None,
+                    "peer-address" => cts.peer_address = None,
+                    "port" => cts.port = 3780,
+                    "sync-interval" => cts.sync_interval_secs = 1,
+                    "disable" => cts.disable = false,
+                    other => return Err(ConfigError::InvalidPath(format!("conntrack-sync {other}"))),
                 }
             }
         }
@@ -4136,6 +4202,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("netflow", "NetFlow v5 / IPFIX flow exporter"),
             PathOption::new("qos", "SQM / CAKE & HTB traffic shaping per interface"),
             PathOption::new("vrrp", "VRRP active/passive high availability"),
+            PathOption::new("conntrack-sync", "Stateful conntrack HA sync across VRRP peers"),
             PathOption::new("snmp", "SNMPv2c/v3 read-only monitoring agent"),
             PathOption::new("metrics", "Prometheus /metrics HTTP exporter"),
             PathOption::new("mdns", "mDNS (224.0.0.251:5353) repeater across VLANs"),
@@ -4221,6 +4288,14 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("preempt", "Allow higher-priority router to preempt (true | false)"),
             PathOption::new("virtual-address", "Virtual IP CIDR (e.g. 10.10.1.1/24)"),
             PathOption::new("disable", "Disable this VRRP group"),
+        ],
+        ["service", "conntrack-sync"] => vec![
+            PathOption::new("enable", "Enable stateful conntrack synchronization"),
+            PathOption::new("interface", "Interface to send/receive conntrack sync"),
+            PathOption::new("peer-address", "Unicast peer IP (omit for multicast 225.0.0.50)"),
+            PathOption::new("port", "UDP sync port (default 3780)"),
+            PathOption::new("sync-interval", "Sync interval in seconds (default 1)"),
+            PathOption::new("disable", "Disable conntrack synchronization"),
         ],
         ["service", "qos"] => vec![PathOption::new("interface", "Interface to shape")],
         ["service", "qos", "interface"] => config

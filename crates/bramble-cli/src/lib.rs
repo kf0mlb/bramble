@@ -328,6 +328,10 @@ impl ShellState {
                         description: "Show VRRP group state and virtual addresses",
                     },
                     PathOption {
+                        name: "conntrack-sync".into(),
+                        description: "Show stateful conntrack HA sync status and counters",
+                    },
+                    PathOption {
                         name: "dns".into(),
                         description: "Show DNS sinkhole blocklist status",
                     },
@@ -1395,6 +1399,24 @@ impl ShellState {
                 Ok(out)
             }
             Some("conntrack") | Some("ct") => show_conntrack(),
+            Some("conntrack-sync") => {
+                let Some(svc) = self.services.as_deref() else {
+                    return Ok("Conntrack sync status unavailable (no service manager).\n".into());
+                };
+                let s = svc.conntrack_sync_status().snapshot();
+                if !s.enabled {
+                    return Ok("Conntrack HA sync is disabled.\n".into());
+                }
+                Ok(format!(
+                    "Conntrack HA Sync:\n  interface : {}\n  peer      : {}:{}\n  tx/rx     : {} / {} entries\n  last error: {}\n",
+                    s.interface.as_deref().unwrap_or("(any)"),
+                    s.peer,
+                    s.port,
+                    s.entries_tx,
+                    s.entries_rx,
+                    s.last_error.as_deref().unwrap_or("none"),
+                ))
+            }
             Some("date") | Some("time") => {
                 let guard = self.store.lock().expect("config store lock");
                 Ok(show_date(guard.running().system.time_zone.as_deref()))
@@ -1852,6 +1874,7 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
                 "bandwidth",
                 "wan-failover",
                 "vrrp",
+                "conntrack-sync",
                 "dns",
                 "system",
                 "interfaces",

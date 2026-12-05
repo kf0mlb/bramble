@@ -1,5 +1,6 @@
 //! Built-in network services (DHCPv4 server, DNS forwarder, WireGuard, WAN DHCP client, NTP).
 
+pub mod conntrack_sync;
 pub mod ddns;
 pub mod dhcp;
 pub mod dhcp_client;

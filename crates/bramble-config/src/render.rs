@@ -821,6 +821,9 @@ pub fn render_curly(config: &Config) -> String {
         || !config.service.netflow.collectors.is_empty()
         || !config.service.qos.is_empty()
         || !config.service.vrrp.group.is_empty()
+        || config.service.conntrack_sync.enable
+        || config.service.conntrack_sync.interface.is_some()
+        || config.service.conntrack_sync.peer_address.is_some()
         || !config.service.snmp.community.is_empty()
         || !config.service.snmp.v3.user.is_empty()
         || config.service.metrics.enable
@@ -1038,6 +1041,29 @@ pub fn render_curly(config: &Config) -> String {
                     writeln!(out, "            disable").ok();
                 }
                 writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let cts = &config.service.conntrack_sync;
+        if cts.enable || cts.interface.is_some() || cts.peer_address.is_some() || cts.disable {
+            writeln!(out, "    conntrack-sync {{").ok();
+            if cts.enable {
+                writeln!(out, "        enable").ok();
+            }
+            if let Some(iface) = &cts.interface {
+                writeln!(out, "        interface {}", quote(iface)).ok();
+            }
+            if let Some(peer) = &cts.peer_address {
+                writeln!(out, "        peer-address {}", quote(peer)).ok();
+            }
+            if cts.port != 3780 {
+                writeln!(out, "        port {}", cts.port).ok();
+            }
+            if cts.sync_interval_secs != 1 {
+                writeln!(out, "        sync-interval {}", cts.sync_interval_secs).ok();
+            }
+            if cts.disable {
+                writeln!(out, "        disable").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -2076,6 +2102,31 @@ pub fn render_commands(config: &Config) -> String {
         if grp.disable {
             writeln!(out, "set service vrrp group {gname} disable").ok();
         }
+    }
+
+    let cts = &config.service.conntrack_sync;
+    if cts.enable {
+        writeln!(out, "set service conntrack-sync enable").ok();
+    }
+    if let Some(iface) = &cts.interface {
+        writeln!(out, "set service conntrack-sync interface {}", quote(iface)).ok();
+    }
+    if let Some(peer) = &cts.peer_address {
+        writeln!(out, "set service conntrack-sync peer-address {}", quote(peer)).ok();
+    }
+    if cts.port != 3780 {
+        writeln!(out, "set service conntrack-sync port {}", cts.port).ok();
+    }
+    if cts.sync_interval_secs != 1 {
+        writeln!(
+            out,
+            "set service conntrack-sync sync-interval {}",
+            cts.sync_interval_secs
+        )
+        .ok();
+    }
+    if cts.disable {
+        writeln!(out, "set service conntrack-sync disable").ok();
     }
 
     let snmp = &config.service.snmp;

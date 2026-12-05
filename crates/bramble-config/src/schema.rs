@@ -542,6 +542,26 @@ impl Config {
                 )));
             }
         }
+        let cts = &self.service.conntrack_sync;
+        if cts.enable && !cts.disable {
+            if cts.port == 0 {
+                return Err(ConfigError::Validation(
+                    "service conntrack-sync port must be 1-65535".into(),
+                ));
+            }
+            if cts.sync_interval_secs == 0 {
+                return Err(ConfigError::Validation(
+                    "service conntrack-sync sync-interval must be >= 1".into(),
+                ));
+            }
+            if let Some(peer) = &cts.peer_address {
+                peer.parse::<IpAddr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "service conntrack-sync peer-address".into(),
+                    value: peer.clone(),
+                    reason: "expected valid IP address".into(),
+                })?;
+            }
+        }
 
         if let Some(vg) = &self.service.dhcp_server.vrrp_group
             && !self.service.vrrp.group.contains_key(vg)
@@ -1450,6 +1470,7 @@ pub struct ServiceConfig {
     pub netflow: NetflowConfig,
     pub qos: BTreeMap<String, QosInterfaceConfig>,
     pub vrrp: VrrpConfig,
+    pub conntrack_sync: ConntrackSyncConfig,
     pub snmp: SnmpConfig,
     pub metrics: MetricsConfig,
     pub mdns: MdnsConfig,
@@ -1491,6 +1512,35 @@ impl Default for VrrpGroupConfig {
             advertise_interval: 1,
             preempt: true,
             virtual_address: Vec::new(),
+            disable: false,
+        }
+    }
+}
+
+/// Stateful conntrack synchronization across VRRP HA peers (`service conntrack-sync`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConntrackSyncConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_address: Option<String>,
+    pub port: u16,
+    pub sync_interval_secs: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
+}
+
+impl Default for ConntrackSyncConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            interface: None,
+            peer_address: None,
+            port: 3780,
+            sync_interval_secs: 1,
             disable: false,
         }
     }

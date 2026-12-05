@@ -954,17 +954,24 @@ async function renderTab() {
     } else if (activeTab === 'services') {
       const svc = (cfg && cfg.service) || {};
       const vrrpGrps = Object.entries((svc.vrrp || {}).group || {});
+      const cts = svc.conntrack_sync || {};
       const ddns = Object.entries(svc.ddns || {});
       const nw = Object.entries((svc.netwatch || {}).host || {});
       const mdns = (svc.mdns || {}).repeater || {};
       const ssdp = svc.ssdp_relay || {};
       window._vrrpGrps = Object.fromEntries(vrrpGrps);
+      window._ctsCfg = cts;
       window._ddnsCfg = Object.fromEntries(ddns);
       window._nwCfg = Object.fromEntries(nw);
       c.innerHTML = `<div class="card">
           ${cardHdr('VRRP High Availability', `<button class="icon-btn primary" title="Add VRRP Group" onclick="openVrrpModal()">+</button>`)}
           <table><thead><tr><th>Group</th><th>Interface</th><th>VRID</th><th>Priority</th><th>Virtual IPs</th><th class="act-col"></th></tr></thead>
           <tbody>${vrrpGrps.map(([n, g]) => `<tr><td>${esc(n)}</td><td>${esc(g.interface||'-')}</td><td>${g.vrid??'-'}</td><td>${g.priority??100}</td><td>${esc((g.virtual_address||[]).join(', ')||'-')}</td>${rowActs(`openVrrpModal('${esc(n)}')`, `confirmDelPath('Delete VRRP group ${esc(n)}?', ['service','vrrp','group','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No VRRP groups</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('Stateful Conntrack HA Sync', `<button class="icon-btn primary" title="Configure Conntrack Sync" onclick="openConntrackSyncModal()">✎</button>`)}
+          <table><thead><tr><th>Enabled</th><th>Interface</th><th>Peer</th><th>Port</th><th>Interval</th><th class="act-col"></th></tr></thead>
+          <tbody><tr><td>${cts.enable ? 'yes' : 'no'}</td><td>${esc(cts.interface||'any')}</td><td>${esc(cts.peer_address||'225.0.0.50 (mcast)')}</td><td>${cts.port??3780}</td><td>${cts.sync_interval_secs??1}s</td>${rowActs('openConntrackSyncModal()', `confirmDelPath('Reset conntrack-sync?', ['service','conntrack-sync'])`)}</tr></tbody></table>
         </div>
         <div class="card">
           ${cardHdr('Dynamic DNS (DDNS)', `<button class="icon-btn primary" title="Add DDNS" onclick="openDdnsModal()">+</button>`)}
@@ -1844,6 +1851,24 @@ function openVrrpModal(n = '') {
     if (p) await stageSetPath([...base, 'priority', p], true);
     if (vip) for (const v of vip.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'virtual-address', v], true);
     toast(`Staged VRRP ${name}`);
+    await renderTab();
+  });
+}
+
+function openConntrackSyncModal() {
+  const c2 = window._ctsCfg || {};
+  const body = selFld('Enabled', 'm-ct-en', c2.enable ? 'true' : 'false', ['true', 'false'])
+    + selFld('Interface', 'm-ct-if', c2.interface || '', window._allIfs, '', '(any)')
+    + fld('Peer IP (blank = mcast)', 'm-ct-peer', c2.peer_address || '', '10.10.99.2')
+    + fld('UDP Port', 'm-ct-port', c2.port ?? 3780, '3780')
+    + fld('Sync Interval (s)', 'm-ct-iv', c2.sync_interval_secs ?? 1, '1');
+  openFormModal('Configure Conntrack HA Sync', body, async () => {
+    await stageSetPath(['service', 'conntrack-sync', 'enable', val('m-ct-en')], true);
+    if (val('m-ct-if')) await stageSetPath(['service', 'conntrack-sync', 'interface', val('m-ct-if')], true);
+    if (val('m-ct-peer')) await stageSetPath(['service', 'conntrack-sync', 'peer-address', val('m-ct-peer')], true);
+    if (val('m-ct-port')) await stageSetPath(['service', 'conntrack-sync', 'port', val('m-ct-port')], true);
+    if (val('m-ct-iv')) await stageSetPath(['service', 'conntrack-sync', 'sync-interval', val('m-ct-iv')], true);
+    toast('Staged Conntrack HA Sync');
     await renderTab();
   });
 }

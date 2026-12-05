@@ -7,6 +7,7 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::ServiceError;
+use crate::conntrack_sync::{ConntrackSyncStatus, run_conntrack_sync};
 use crate::ddns::{DdnsStatus, run_ddns_updater};
 use crate::dhcp::{DhcpHaOptions, compile_pools, run_dhcp_lease_sync, run_dhcp_server_with_ha};
 use crate::dhcp_client::run_dhcp_client;
@@ -45,6 +46,7 @@ pub struct ServiceManager {
     netflow_status: NetflowStatus,
     wan_failover_status: WanFailoverStatus,
     vrrp_status: VrrpStatus,
+    conntrack_sync_status: ConntrackSyncStatus,
     ipsec_status: IpsecStatus,
     snmp_status: SnmpStatus,
     reflector_status: ReflectorStatus,
@@ -72,6 +74,7 @@ impl ServiceManager {
             netflow_status: NetflowStatus::new(),
             wan_failover_status: WanFailoverStatus::new(),
             vrrp_status: VrrpStatus::new(),
+            conntrack_sync_status: ConntrackSyncStatus::new(),
             ipsec_status: IpsecStatus::new(),
             snmp_status: SnmpStatus::new(),
             reflector_status: ReflectorStatus::new(),
@@ -108,6 +111,10 @@ impl ServiceManager {
 
     pub fn vrrp_status(&self) -> &VrrpStatus {
         &self.vrrp_status
+    }
+
+    pub fn conntrack_sync_status(&self) -> &ConntrackSyncStatus {
+        &self.conntrack_sync_status
     }
 
     pub fn geoip_status(&self) -> &GeoIpStatus {
@@ -408,6 +415,17 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_vrrp_group(name, cfg, status, logger).await;
+            }));
+        }
+
+        // 11b. Stateful conntrack synchronization across VRRP HA peers
+        {
+            let cfg_clone = config.clone();
+            let status = self.conntrack_sync_status.clone();
+            let vrrp = self.vrrp_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_conntrack_sync(cfg_clone, status, vrrp, logger).await;
             }));
         }
 
