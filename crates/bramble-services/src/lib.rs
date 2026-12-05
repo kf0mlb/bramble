@@ -171,6 +171,61 @@ mod tests {
         let ack_bytes = handle_dhcp_packet(&req_pkt, &pools, &leases).unwrap();
         let ack = parse_server_reply(&ack_bytes, xid, 5).unwrap();
         assert_eq!(ack.ip, Ipv4Addr::new(192, 0, 2, 50));
+        assert_eq!(ack.t1_secs, ack.lease_secs / 2);
+        assert_eq!(ack.t2_secs, (ack.lease_secs * 7) / 8);
+
+        // Renew request with ciaddr succeeds with ACK.
+        let renew_bytes = crate::dhcp_client::build_renew_request(xid + 1, mac, ack.ip);
+        let renew_pkt = DhcpPacket::parse(&renew_bytes).unwrap();
+        let renew_ack_bytes = handle_dhcp_packet(&renew_pkt, &pools, &leases).unwrap();
+        let renew_ack = parse_server_reply(&renew_ack_bytes, xid + 1, 5).unwrap();
+        assert_eq!(renew_ack.ip, ack.ip);
+
+        // Request for wrong subnet -> DHCPNAK; client detects NAK via parse_server_reply_or_nak.
+        let bad_req = build_request(xid + 2, mac, Ipv4Addr::new(10, 99, 99, 50), ack.server_id);
+        let bad_pkt = DhcpPacket::parse(&bad_req).unwrap();
+        let nak_bytes = handle_dhcp_packet(&bad_pkt, &pools, &leases).unwrap();
+        assert_eq!(
+            crate::dhcp_client::parse_server_reply_or_nak(&nak_bytes, xid + 2, 5),
+            Some(Err(()))
+        );
+
+        // Request addressed to a different server_id is silently ignored.
+        let other_srv = build_request(xid + 3, mac, ack.ip, Ipv4Addr::new(192, 0, 2, 254));
+        let other_pkt = DhcpPacket::parse(&other_srv).unwrap();
+        assert!(handle_dhcp_packet(&other_pkt, &pools, &leases).is_none());
+
+        // DHCPINFORM returns ACK with yiaddr=0.0.0.0 and ciaddr preserved, without creating a lease.
+        let mut inform_bytes = vec![0u8; 240];
+        inform_bytes[0] = 1;
+        inform_bytes[1] = 1;
+        inform_bytes[2] = 6;
+        inform_bytes[4..8].copy_from_slice(&(xid + 4).to_be_bytes());
+        inform_bytes[12..16].copy_from_slice(&Ipv4Addr::new(192, 0, 2, 77).octets());
+        inform_bytes[28..34].copy_from_slice(&[0x02, 0, 0, 0, 0, 0x99]);
+        inform_bytes[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        inform_bytes.extend_from_slice(&[53, 1, 8, 255]);
+        let inform_pkt = DhcpPacket::parse(&inform_bytes).unwrap();
+        let inform_ack = handle_dhcp_packet(&inform_pkt, &pools, &leases).unwrap();
+        let parsed_inform = parse_server_reply(&inform_ack, xid + 4, 5).unwrap();
+        assert_eq!(parsed_inform.ip, Ipv4Addr::UNSPECIFIED);
+        assert!(leases.find_by_ip(Ipv4Addr::new(192, 0, 2, 77)).is_none());
+
+        // DHCPDECLINE removes lease and quarantines the conflicting IP.
+        let mut decline_bytes = vec![0u8; 240];
+        decline_bytes[0] = 1;
+        decline_bytes[1] = 1;
+        decline_bytes[2] = 6;
+        decline_bytes[4..8].copy_from_slice(&(xid + 5).to_be_bytes());
+        decline_bytes[28..34].copy_from_slice(&mac);
+        decline_bytes[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        decline_bytes.extend_from_slice(&[53, 1, 4, 50, 4, 192, 0, 2, 50, 255]);
+        let decline_pkt = DhcpPacket::parse(&decline_bytes).unwrap();
+        assert!(handle_dhcp_packet(&decline_pkt, &pools, &leases).is_none());
+        let mac2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x02];
+        let disc2 = DhcpPacket::parse(&build_discover(xid + 6, mac2)).unwrap();
+        let off2 = parse_server_reply(&handle_dhcp_packet(&disc2, &pools, &leases).unwrap(), xid + 6, 2).unwrap();
+        assert_eq!(off2.ip, Ipv4Addr::new(192, 0, 2, 51));
 
         // Verify raw IPv4+UDP wrapping/unwrapping for Linux AF_PACKET
         let wrapped = wrap_ipv4_udp(&ack_bytes);

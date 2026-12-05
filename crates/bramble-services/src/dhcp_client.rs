@@ -18,9 +18,13 @@ pub struct DhcpClientLease {
     pub dns_servers: Vec<Ipv4Addr>,
     pub server_id: Ipv4Addr,
     pub lease_secs: u32,
+    /// RFC 2132 §9.11 Renewal (T1) timer in seconds.
+    pub t1_secs: u32,
+    /// RFC 2132 §9.12 Rebinding (T2) timer in seconds.
+    pub t2_secs: u32,
 }
 
-/// Build a DHCPv4 `DISCOVER` packet.
+/// Build a DHCPv4 `DISCOVER` packet (RFC 2131 §4.3.1).
 pub fn build_discover(xid: u32, mac: [u8; 6]) -> Vec<u8> {
     let mut pkt = vec![0u8; 240];
     pkt[0] = 1; // BOOTREQUEST
@@ -33,13 +37,16 @@ pub fn build_discover(xid: u32, mac: [u8; 6]) -> Vec<u8> {
 
     // Option 53: DHCPDISCOVER (1)
     pkt.extend_from_slice(&[53, 1, 1]);
-    // Option 55: Parameter Request List (1=Mask, 3=Router, 6=DNS, 51=Lease)
-    pkt.extend_from_slice(&[55, 4, 1, 3, 6, 51]);
+    // Option 61: Client Identifier (hwtype=1 Ethernet + MAC)
+    pkt.extend_from_slice(&[61, 7, 1]);
+    pkt.extend_from_slice(&mac);
+    // Option 55: Parameter Request List (1=Mask, 3=Router, 6=DNS, 51=Lease, 58=T1, 59=T2)
+    pkt.extend_from_slice(&[55, 6, 1, 3, 6, 51, 58, 59]);
     pkt.push(255);
     pkt
 }
 
-/// Build a DHCPv4 `REQUEST` packet for an offered lease.
+/// Build a DHCPv4 `REQUEST` packet for an offered lease (SELECTING state, RFC 2131 §4.3.2).
 pub fn build_request(xid: u32, mac: [u8; 6], offered_ip: Ipv4Addr, server_id: Ipv4Addr) -> Vec<u8> {
     let mut pkt = vec![0u8; 240];
     pkt[0] = 1;
@@ -52,12 +59,37 @@ pub fn build_request(xid: u32, mac: [u8; 6], offered_ip: Ipv4Addr, server_id: Ip
 
     // Option 53: DHCPREQUEST (3)
     pkt.extend_from_slice(&[53, 1, 3]);
+    // Option 61: Client Identifier
+    pkt.extend_from_slice(&[61, 7, 1]);
+    pkt.extend_from_slice(&mac);
     // Option 50: Requested IP
     pkt.extend_from_slice(&[50, 4]);
     pkt.extend_from_slice(&offered_ip.octets());
     // Option 54: Server Identifier
     pkt.extend_from_slice(&[54, 4]);
     pkt.extend_from_slice(&server_id.octets());
+    // Option 55: Parameter Request List
+    pkt.extend_from_slice(&[55, 6, 1, 3, 6, 51, 58, 59]);
+    pkt.push(255);
+    pkt
+}
+
+/// Build a DHCPv4 `REQUEST` packet for RENEWING / REBINDING states (RFC 2131 §4.3.2).
+/// Sets `ciaddr` to the leased IP and omits Options 50 and 54.
+pub fn build_renew_request(xid: u32, mac: [u8; 6], ciaddr: Ipv4Addr) -> Vec<u8> {
+    let mut pkt = vec![0u8; 240];
+    pkt[0] = 1;
+    pkt[1] = 1;
+    pkt[2] = 6;
+    pkt[4..8].copy_from_slice(&xid.to_be_bytes());
+    pkt[12..16].copy_from_slice(&ciaddr.octets());
+    pkt[28..34].copy_from_slice(&mac);
+    pkt[236..240].copy_from_slice(&DHCP_MAGIC_COOKIE);
+
+    pkt.extend_from_slice(&[53, 1, 3]); // DHCPREQUEST
+    pkt.extend_from_slice(&[61, 7, 1]);
+    pkt.extend_from_slice(&mac);
+    pkt.extend_from_slice(&[55, 6, 1, 3, 6, 51, 58, 59]);
     pkt.push(255);
     pkt
 }
@@ -68,6 +100,19 @@ pub fn parse_server_reply(
     xid: u32,
     expected_msg_type: u8,
 ) -> Option<DhcpClientLease> {
+    match parse_server_reply_or_nak(buf, xid, expected_msg_type)? {
+        Ok(lease) => Some(lease),
+        Err(()) => None,
+    }
+}
+
+/// Parse a DHCPv4 `OFFER` (2), `ACK` (5), or `NAK` (6).
+/// Returns `Some(Err(()))` if a `DHCPNAK` matching `xid` is received.
+pub fn parse_server_reply_or_nak(
+    buf: &[u8],
+    xid: u32,
+    expected_msg_type: u8,
+) -> Option<Result<DhcpClientLease, ()>> {
     if buf.len() < 240 || buf[0] != 2 || buf[236..240] != DHCP_MAGIC_COOKIE {
         return None;
     }
@@ -81,6 +126,8 @@ pub fn parse_server_reply(
     let mut dns_servers = Vec::new();
     let mut server_id = None;
     let mut lease_secs = 3600u32;
+    let mut t1_opt = None;
+    let mut t2_opt = None;
 
     let mut i = 240;
     while i < buf.len() {
@@ -120,23 +167,37 @@ pub fn parse_server_reply(
             54 if len == 4 => {
                 server_id = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3]));
             }
+            58 if len == 4 => {
+                t1_opt = Some(u32::from_be_bytes([val[0], val[1], val[2], val[3]]));
+            }
+            59 if len == 4 => {
+                t2_opt = Some(u32::from_be_bytes([val[0], val[1], val[2], val[3]]));
+            }
             _ => {}
         }
         i += 2 + len;
     }
 
+    if msg_type == Some(6) {
+        return Some(Err(()));
+    }
     if msg_type != Some(expected_msg_type) {
         return None;
     }
 
-    Some(DhcpClientLease {
+    let t1_secs = t1_opt.unwrap_or(lease_secs / 2);
+    let t2_secs = t2_opt.unwrap_or((lease_secs * 7) / 8);
+
+    Some(Ok(DhcpClientLease {
         ip,
         prefix,
         router,
         dns_servers,
         server_id: server_id?,
         lease_secs,
-    })
+        t1_secs,
+        t2_secs,
+    }))
 }
 
 /// Wrap a DHCPv4 payload in an IPv4 (0.0.0.0 -> 255.255.255.255) + UDP (68 -> 67) packet.
@@ -354,18 +415,114 @@ async fn run_dhcp_client_linux(ifname: String, mac: [u8; 6]) -> Result<(), Servi
             }
         }
 
-        if let Some(ack) = ack {
-            if let Err(err) =
-                bramble_dataplane::apply_dhcp_lease_async(&ifname, ack.ip, ack.prefix, ack.router)
-                    .await
+        if let Some(mut bound) = ack {
+            if let Err(err) = bramble_dataplane::apply_dhcp_lease_async(
+                &ifname,
+                bound.ip,
+                bound.prefix,
+                bound.router,
+            )
+            .await
             {
                 eprintln!("dhcp-client `{ifname}` failed to apply lease: {err}");
             }
-            if !ack.dns_servers.is_empty() {
-                write_resolv_conf(&ack.dns_servers);
+            if !bound.dns_servers.is_empty() {
+                write_resolv_conf(&bound.dns_servers);
             }
-            let renew_secs = (ack.lease_secs / 2).max(30);
-            sleep(Duration::from_secs(u64::from(renew_secs))).await;
+
+            // RFC 2131 §4.4.5 BOUND -> RENEWING (T1) -> REBINDING (T2) loop.
+            loop {
+                let t1 = Duration::from_secs(u64::from(bound.t1_secs.max(15)));
+                sleep(t1).await;
+
+                xid = xid.wrapping_add(1);
+                let renew_pkt = build_renew_request(xid, mac, bound.ip);
+                let mut renewed = None;
+                let mut got_nak = false;
+
+                // Try unicast RENEWING via UDP/68 -> server_id:67 first.
+                if let Ok(usock) = tokio::net::UdpSocket::bind((bound.ip, 68)).await {
+                    let _ = usock.send_to(&renew_pkt, (bound.server_id, 67)).await;
+                    let mut ubuf = [0u8; 1600];
+                    if let Ok(Ok((un, _))) =
+                        tokio::time::timeout(Duration::from_secs(4), usock.recv_from(&mut ubuf))
+                            .await
+                        && let Some(res) = parse_server_reply_or_nak(&ubuf[..un], xid, 5)
+                    {
+                        match res {
+                            Ok(new_lease) => renewed = Some(new_lease),
+                            Err(()) => got_nak = true,
+                        }
+                    }
+                }
+
+                // If RENEWING failed without NAK, wait until T2 and try broadcast REBINDING.
+                if renewed.is_none() && !got_nak {
+                    let t2_rem = bound.t2_secs.saturating_sub(bound.t1_secs).max(5);
+                    sleep(Duration::from_secs(u64::from(t2_rem))).await;
+                    xid = xid.wrapping_add(1);
+                    let rebind_pkt = wrap_ipv4_udp(&build_renew_request(xid, mac, bound.ip));
+                    let _ = unsafe {
+                        libc::sendto(
+                            fd.as_raw_fd(),
+                            rebind_pkt.as_ptr() as *const libc::c_void,
+                            rebind_pkt.len(),
+                            0,
+                            &sll as *const _ as *const libc::sockaddr,
+                            std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t,
+                        )
+                    };
+                    for _ in 0..4 {
+                        let n = unsafe {
+                            libc::recv(
+                                fd.as_raw_fd(),
+                                buf.as_mut_ptr() as *mut libc::c_void,
+                                buf.len(),
+                                0,
+                            )
+                        };
+                        if n <= 0 {
+                            break;
+                        }
+                        if let Some(udp_payload) = unwrap_ipv4_udp_68(&buf[..n as usize])
+                            && let Some(res) = parse_server_reply_or_nak(udp_payload, xid, 5)
+                        {
+                            match res {
+                                Ok(new_lease) => {
+                                    renewed = Some(new_lease);
+                                    break;
+                                }
+                                Err(()) => {
+                                    got_nak = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(new_lease) = renewed {
+                    if new_lease.ip != bound.ip
+                        || new_lease.prefix != bound.prefix
+                        || new_lease.router != bound.router
+                    {
+                        let _ = bramble_dataplane::apply_dhcp_lease_async(
+                            &ifname,
+                            new_lease.ip,
+                            new_lease.prefix,
+                            new_lease.router,
+                        )
+                        .await;
+                    }
+                    if !new_lease.dns_servers.is_empty() {
+                        write_resolv_conf(&new_lease.dns_servers);
+                    }
+                    bound = new_lease;
+                } else {
+                    // Either DHCPNAK received or lease expired without renewal -> return to INIT.
+                    break;
+                }
+            }
         } else {
             sleep(Duration::from_secs(3)).await;
         }

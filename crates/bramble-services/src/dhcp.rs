@@ -33,6 +33,7 @@ pub enum DhcpMsgType {
     Ack = 5,
     Nak = 6,
     Release = 7,
+    Inform = 8,
 }
 
 impl DhcpMsgType {
@@ -45,6 +46,7 @@ impl DhcpMsgType {
             5 => Some(Self::Ack),
             6 => Some(Self::Nak),
             7 => Some(Self::Release),
+            8 => Some(Self::Inform),
             _ => None,
         }
     }
@@ -61,6 +63,8 @@ pub struct DhcpPacket {
     pub chaddr: [u8; 6],
     pub msg_type: DhcpMsgType,
     pub requested_ip: Option<Ipv4Addr>,
+    pub server_id: Option<Ipv4Addr>,
+    pub client_id: Option<Vec<u8>>,
     pub hostname: Option<String>,
 }
 
@@ -87,6 +91,8 @@ impl DhcpPacket {
 
         let mut msg_type = None;
         let mut requested_ip = None;
+        let mut server_id = None;
+        let mut client_id = None;
         let mut hostname = None;
 
         let mut i = 240;
@@ -110,6 +116,8 @@ impl DhcpPacket {
             match opt {
                 53 if len == 1 => msg_type = DhcpMsgType::from_u8(val[0]),
                 50 if len == 4 => requested_ip = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3])),
+                54 if len == 4 => server_id = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3])),
+                61 if !val.is_empty() => client_id = Some(val.to_vec()),
                 12 if !val.is_empty() => {
                     hostname = String::from_utf8(val.to_vec()).ok();
                 }
@@ -127,6 +135,8 @@ impl DhcpPacket {
             chaddr,
             msg_type: msg_type?,
             requested_ip,
+            server_id,
+            client_id,
             hostname,
         })
     }
@@ -201,6 +211,9 @@ pub fn build_reply(
     pkt[2] = 6; // HLEN
     pkt[4..8].copy_from_slice(&req.xid.to_be_bytes());
     pkt[10..12].copy_from_slice(&req.flags.to_be_bytes());
+    if reply_type == DhcpMsgType::Ack && req.msg_type == DhcpMsgType::Inform {
+        pkt[12..16].copy_from_slice(&req.ciaddr.octets());
+    }
     pkt[16..20].copy_from_slice(&yiaddr.octets());
     pkt[20..24].copy_from_slice(&pool.server_ip.octets());
     pkt[24..28].copy_from_slice(&req.giaddr.octets());
@@ -214,9 +227,19 @@ pub fn build_reply(
     pkt.extend_from_slice(&pool.server_ip.octets());
 
     if reply_type != DhcpMsgType::Nak {
-        // Option 51: Lease Time
-        pkt.extend_from_slice(&[51, 4]);
-        pkt.extend_from_slice(&pool.lease_secs.to_be_bytes());
+        if req.msg_type != DhcpMsgType::Inform {
+            // Option 51: Lease Time
+            pkt.extend_from_slice(&[51, 4]);
+            pkt.extend_from_slice(&pool.lease_secs.to_be_bytes());
+            // Option 58: Renewal (T1 = 50% of lease)
+            let t1 = pool.lease_secs / 2;
+            pkt.extend_from_slice(&[58, 4]);
+            pkt.extend_from_slice(&t1.to_be_bytes());
+            // Option 59: Rebinding (T2 = 87.5% of lease)
+            let t2 = (pool.lease_secs * 7) / 8;
+            pkt.extend_from_slice(&[59, 4]);
+            pkt.extend_from_slice(&t2.to_be_bytes());
+        }
         // Option 1: Subnet Mask
         pkt.extend_from_slice(&[1, 4]);
         pkt.extend_from_slice(&pool.mask.octets());
@@ -368,13 +391,36 @@ fn encode_custom_option(val: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Process a single incoming DHCPv4 packet against `pools` and `leases`.
+/// Select the matching [`SubnetPool`] for `req` (RFC 2131 §4.3: giaddr, ciaddr, requested_ip).
+fn select_pool<'a>(req: &DhcpPacket, pools: &'a [SubnetPool]) -> Option<&'a SubnetPool> {
+    if !req.giaddr.is_unspecified()
+        && let Some(p) = pools.iter().find(|p| p.contains(req.giaddr))
+    {
+        return Some(p);
+    }
+    if !req.ciaddr.is_unspecified()
+        && let Some(p) = pools.iter().find(|p| p.contains(req.ciaddr))
+    {
+        return Some(p);
+    }
+    if let Some(rip) = req.requested_ip
+        && let Some(p) = pools.iter().find(|p| p.contains(rip))
+    {
+        return Some(p);
+    }
+    pools.first()
+}
+
+/// Process a single incoming DHCPv4 packet against `pools` and `leases` (RFC 2131 §4.3).
 pub fn handle_dhcp_packet(
     req: &DhcpPacket,
     pools: &[SubnetPool],
     leases: &LeaseTable,
 ) -> Option<Vec<u8>> {
-    let pool = pools.first()?;
+    if req.op != 1 {
+        return None;
+    }
+    let pool = select_pool(req, pools)?;
     let mac = req.mac_string();
 
     match req.msg_type {
@@ -383,10 +429,37 @@ pub fn handle_dhcp_packet(
             Some(build_reply(req, DhcpMsgType::Offer, ip, pool))
         }
         DhcpMsgType::Request => {
-            let ip = req
+            // RFC 2131 §4.3.2: if client selected a different Server Identifier, silently ignore.
+            if let Some(sid) = req.server_id
+                && sid != pool.server_ip
+            {
+                return None;
+            }
+            let target_ip = req
                 .requested_ip
-                .filter(|&ip| pool.contains(ip))
-                .or_else(|| pool.allocate(&mac, leases))?;
+                .or_else(|| (!req.ciaddr.is_unspecified()).then_some(req.ciaddr));
+
+            let ip = match target_ip {
+                Some(rip) => {
+                    if !pool.contains(rip) {
+                        return Some(build_reply(req, DhcpMsgType::Nak, Ipv4Addr::UNSPECIFIED, pool));
+                    }
+                    // If leased to a *different* client MAC, send DHCPNAK.
+                    if let Some(existing) = leases.find_by_ip(rip)
+                        && existing.mac != mac
+                    {
+                        return Some(build_reply(req, DhcpMsgType::Nak, Ipv4Addr::UNSPECIFIED, pool));
+                    }
+                    // If this MAC has a static mapping to a different IP, send DHCPNAK.
+                    if let Some(&static_ip) = pool.static_mappings.get(&mac)
+                        && static_ip != rip
+                    {
+                        return Some(build_reply(req, DhcpMsgType::Nak, Ipv4Addr::UNSPECIFIED, pool));
+                    }
+                    rip
+                }
+                None => pool.allocate(&mac, leases)?,
+            };
             leases.upsert(
                 mac,
                 ip,
@@ -395,9 +468,27 @@ pub fn handle_dhcp_packet(
             );
             Some(build_reply(req, DhcpMsgType::Ack, ip, pool))
         }
+        DhcpMsgType::Decline => {
+            // RFC 2131 §4.3.3: client detected address conflict; remove MAC's lease and mark IP
+            // temporarily reserved so we don't immediately re-offer it.
+            leases.remove_by_mac(&mac);
+            if let Some(bad_ip) = req.requested_ip.filter(|&ip| pool.contains(ip)) {
+                leases.upsert(
+                    format!("conflict:{bad_ip}"),
+                    bad_ip,
+                    Some("declined".into()),
+                    Duration::from_secs(300),
+                );
+            }
+            None
+        }
         DhcpMsgType::Release => {
             leases.remove_by_mac(&mac);
             None
+        }
+        DhcpMsgType::Inform => {
+            // RFC 2131 §4.3.5: return configuration parameters with yiaddr = 0.0.0.0, no lease.
+            Some(build_reply(req, DhcpMsgType::Ack, Ipv4Addr::UNSPECIFIED, pool))
         }
         _ => None,
     }
