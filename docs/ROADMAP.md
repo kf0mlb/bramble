@@ -138,6 +138,7 @@ Every protocol and service implemented in Bramble must conform to its governing 
 - [x] **Syslog (RFC 5424 / RFC 5426):** PRI clamping (0..=191), PRINTUSASCII `HOSTNAME` (255) & `APP-NAME` (48) sanitization, CRLF log-injection protection, 2048-byte UTF-8-safe UDP truncation, and dual-stack IPv4/IPv6 forwarding
 - [x] **DNS (RFC 1035 / RFC 5625 / RFC 6891 / RFC 7766):** `QR=0`/opcode/QCLASS/label (`<=63`)/QNAME (`<=255`) validation with `FORMERR`/`NOTIMP` responses, `ARCOUNT`/`NSCOUNT` header sanitization on EDNS0 queries, local-lease `NODATA` (RFC 4074) & case-insensitive suffix matching, 4096-byte EDNS0 UDP buffers, and TCP/53 listener + `TC=1` TCP failover
 - [x] **SNTPv4 / NTP (RFC 4330 / RFC 5905):** 64-bit Transmit/Originate Timestamp matching, `LI=3` alarm & Stratum 0 Kiss-o'-Death (`RATE`/`DENY`/`RSTR`) rejection, symmetric offset/RTT calculation, and IPv4/IPv6 server resolution
+- [x] **mDNS / SSDP Reflector (RFC 6762 / UPnP DA):** `SO_REUSEPORT` binding, RFC 6762 §18 header validation (`OPCODE=0`, `RCODE=0`, non-zero counts) with `TTL=255` for mDNS, and `M-SEARCH`/`NOTIFY` validation with `TTL=4` for SSDP
 
 ### Known hazard: a failed config load still confirms an A/B upgrade
 

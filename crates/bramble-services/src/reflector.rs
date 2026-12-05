@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
@@ -13,9 +13,38 @@ use bramble_config::schema::SyslogLevel;
 use crate::syslog::LogRingBuffer;
 
 pub const MDNS_MCAST_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+pub const MDNS_MCAST_ADDR_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
 pub const MDNS_PORT: u16 = 5353;
 pub const SSDP_MCAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
+pub const SSDP_MCAST_ADDR_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x0c);
 pub const SSDP_PORT: u16 = 1900;
+
+/// Validate an mDNS packet per RFC 6762 §18 (DNS header >= 12B, OPCODE=0, RCODE=0, non-empty counts).
+pub fn is_valid_mdns_packet(pkt: &[u8]) -> bool {
+    if pkt.len() < 12 {
+        return false;
+    }
+    let opcode = (pkt[2] >> 3) & 0x0F;
+    let rcode = pkt[3] & 0x0F;
+    if opcode != 0 || rcode != 0 {
+        return false;
+    }
+    let qd = u16::from_be_bytes([pkt[4], pkt[5]]);
+    let an = u16::from_be_bytes([pkt[6], pkt[7]]);
+    let ns = u16::from_be_bytes([pkt[8], pkt[9]]);
+    let ar = u16::from_be_bytes([pkt[10], pkt[11]]);
+    (qd | an | ns | ar) != 0
+}
+
+/// Validate an SSDP multicast packet (UPnP DA `M-SEARCH * HTTP/1.1` or `NOTIFY * HTTP/1.1`).
+pub fn is_valid_ssdp_packet(pkt: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(pkt) else {
+        return false;
+    };
+    let first_line = text.lines().next().unwrap_or("").trim();
+    first_line.eq_ignore_ascii_case("M-SEARCH * HTTP/1.1")
+        || first_line.eq_ignore_ascii_case("NOTIFY * HTTP/1.1")
+}
 
 /// Live packet counters for `show mdns` and `show ssdp`.
 #[derive(Debug, Clone, Default)]
@@ -173,6 +202,18 @@ pub async fn run_multicast_reflector(
             }
         };
         let _ = sock.set_reuse_address(true);
+        #[cfg(unix)]
+        unsafe {
+            use std::os::fd::AsRawFd;
+            let optval: libc::c_int = 1;
+            libc::setsockopt(
+                sock.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_REUSEPORT,
+                (&optval as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
         let _ = sock.set_nonblocking(true);
         let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
         if let Err(e) = sock.bind(&bind_addr.into()) {
@@ -184,7 +225,9 @@ pub async fn run_multicast_reflector(
             return;
         }
         let _ = sock.set_multicast_loop_v4(false);
-        let _ = sock.set_multicast_ttl_v4(255);
+        // RFC 6762 §11 requires TTL=255 for mDNS; UPnP DA recommends TTL=4 for SSDP.
+        let mcast_ttl = if port == MDNS_PORT { 255 } else { 4 };
+        let _ = sock.set_multicast_ttl_v4(mcast_ttl);
         for net in &nets {
             if let Err(e) = sock.join_multicast_v4(&mcast_addr, &net.ip) {
                 logger.log(
@@ -226,7 +269,12 @@ pub async fn run_multicast_reflector(
                 continue;
             };
             let payload = &buf[..n];
-            if cache.check_and_insert(payload, Instant::now()) {
+            let valid = if port == MDNS_PORT {
+                is_valid_mdns_packet(payload)
+            } else {
+                is_valid_ssdp_packet(payload)
+            };
+            if !valid || cache.check_and_insert(payload, Instant::now()) {
                 continue;
             }
             for dst_net in &nets {
@@ -292,5 +340,19 @@ mod tests {
         assert!(!cache.check_and_insert(b"mdns-query", now));
         assert!(cache.check_and_insert(b"mdns-query", now + Duration::from_millis(100)));
         assert!(!cache.check_and_insert(b"mdns-query", now + Duration::from_millis(600)));
+
+        // RFC 6762 mDNS header validation
+        let mut mdns_ok = [0u8; 12];
+        mdns_ok[5] = 1; // QDCOUNT=1, OPCODE=0, RCODE=0
+        assert!(is_valid_mdns_packet(&mdns_ok));
+        let mut mdns_bad_rcode = mdns_ok;
+        mdns_bad_rcode[3] = 3; // RCODE != 0 rejected
+        assert!(!is_valid_mdns_packet(&mdns_bad_rcode));
+        assert!(!is_valid_mdns_packet(&[0u8; 12])); // all-zero counts rejected
+
+        // UPnP SSDP validation
+        assert!(is_valid_ssdp_packet(b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\r\n"));
+        assert!(is_valid_ssdp_packet(b"NOTIFY * HTTP/1.1\r\nNT: upnp:rootdevice\r\n\r\n"));
+        assert!(!is_valid_ssdp_packet(b"GET / HTTP/1.1\r\n\r\n"));
     }
 }
