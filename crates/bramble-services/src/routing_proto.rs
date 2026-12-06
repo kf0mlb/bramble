@@ -2988,7 +2988,7 @@ async fn runtime_interface_addrs(_logger: &LogRingBuffer) -> HashMap<String, Vec
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(dead_code)]
 enum OspfNbrState {
     Init,
     TwoWay,

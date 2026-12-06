@@ -1194,8 +1194,6 @@ fn has_nlmsg_done(mut buf: &[u8]) -> bool {
 
 /// Atomically replace `obj_<name>_s`/`_d` chains and `set_<name>` `nf_tables` sets.
 pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), DataplaneError> {
-    use std::net::Ipv4Addr;
-
     let table_name = cstr(TABLE_NAME)?;
     let table = Table::new(&table_name, ProtoFamily::Inet);
 

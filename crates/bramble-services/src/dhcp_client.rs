@@ -493,7 +493,7 @@ async fn run_dhcp_client_linux(ifname: String, mac: [u8; 6]) -> Result<(), Servi
                                     break;
                                 }
                                 Err(()) => {
-                                    got_nak = true;
+                                    // DHCPNAK during REBINDING leaves `renewed` as None -> return to INIT below.
                                     break;
                                 }
                             }

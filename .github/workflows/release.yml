@@ -27,8 +27,14 @@ jobs:
         run: |
           chmod +x scripts/build_musl.sh image/build_image.sh
           KVER="$(ls /lib/modules | sort -V | tail -n1)"
-          KERNEL="$(ls /boot/vmlinuz-* | sort -V | tail -n1)"
-          echo "Using KVER=$KVER KERNEL=$KERNEL"
+          SRC_KERNEL="/boot/vmlinuz-$KVER"
+          if [ ! -e "$SRC_KERNEL" ]; then
+            SRC_KERNEL="$(sudo sh -c 'ls /boot/vmlinuz-* | sort -V | tail -n1')"
+          fi
+          sudo cp "$SRC_KERNEL" /tmp/bramble-vmlinuz
+          sudo chmod 0644 /tmp/bramble-vmlinuz
+          KERNEL=/tmp/bramble-vmlinuz
+          echo "Using KVER=$KVER KERNEL=$SRC_KERNEL (staged at $KERNEL)"
           BRAMBLE_TARGET=x86_64-unknown-linux-musl KVER="$KVER" KERNEL="$KERNEL" bash image/build_image.sh
           ls -lh target/image/bramble-x86_64.img target/image/bramble-update-x86_64.tar.gz
 
