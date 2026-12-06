@@ -106,13 +106,16 @@ fi
 echo "OK: WAN -> local ping was dropped as expected."
 
 echo "[4/6] Verifying static route distance (metric 50) & nftables reject verdict..."
-ip netns exec bramble_rtr ip route show 198.51.100.0/24 | grep -q "metric 50"
-ip netns exec bramble_rtr nft list table inet bramble | grep -q "reject"
+route_out="$(ip netns exec bramble_rtr ip route show 198.51.100.0/24)"
+grep -q "metric 50" <<<"$route_out"
+nft_out="$(ip netns exec bramble_rtr nft list table inet bramble)"
+grep -q "reject" <<<"$nft_out"
 
 echo "[5/6] Verifying static route withdrawal on delete..."
 sed -i '/198.51.100.0\/24/d' "$TMP_CFG"
 ip netns exec bramble_rtr "$BIN" --config "$TMP_CFG" --apply-once
-if ip netns exec bramble_rtr ip route show 198.51.100.0/24 | grep -q "198.51.100.0/24"; then
+route_after="$(ip netns exec bramble_rtr ip route show 198.51.100.0/24)"
+if grep -q "198.51.100.0/24" <<<"$route_after"; then
     echo "FAIL: deleted static route was not withdrawn!" >&2
     exit 1
 fi
