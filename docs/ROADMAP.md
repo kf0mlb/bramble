@@ -137,3 +137,4 @@ Every protocol and service implemented in Bramble must conform to its governing 
 | **0.10.1** | Milestone 10: System-wide RFC compliance pass (IKEv2 DH20/31, VRRP/VRRPv3, DHCPv4, SNMPv2c/v3, Syslog, DNS, IPv6 RA & DHCPv6-PD, SNTPv4, mDNS/SSDP, PPPoE/IPv6CP, NetFlow/IPFIX) and Web UI dynamic routing editing. |
 | **0.11.0** | Milestone 11 (Conntrack Sync, ACMEv2 TLS, FQDN/schedule firewall, BFD & BGP policy, GRE/VTI/VXLAN tunnels, `.pcap`/traffic graphs, OSPFv3/MP-BGP IPv6, IGMP proxy/PIM-SM) + Milestone 12 hardening & runtime/kernel wiring items. |
 | **0.11.1** | Large EDL `nf_tables` batch chunking, `spawn_blocking` offload, EDL deduplication, and Web UI navigation/page reorganization with collapsible sidebar sections. |
+| **0.11.2** | 1s live CPU/memory System Monitor on Dashboard, Web UI candidate-config/modal-clear/commit-history diff fixes, and CI `smoke_test.sh` `SIGPIPE` fix. |
