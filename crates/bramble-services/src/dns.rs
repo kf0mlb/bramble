@@ -477,6 +477,7 @@ async fn handle_dns_query(
 #[cfg(target_os = "linux")]
 fn bind_dns_socket(addr: SocketAddr, is_tcp: bool) -> std::io::Result<socket2::Socket> {
     use socket2::{Domain, Protocol, Socket, Type};
+    use std::os::unix::io::AsRawFd;
     let (ty, proto) = if is_tcp {
         (Type::STREAM, Protocol::TCP)
     } else {
@@ -486,10 +487,20 @@ fn bind_dns_socket(addr: SocketAddr, is_tcp: bool) -> std::io::Result<socket2::S
     sock.set_nonblocking(true)?;
     sock.set_reuse_address(true)?;
     // Allow binding VRRP virtual IPs before the VIP is promoted on this node.
-    if addr.is_ipv4() {
-        let _ = sock.set_freebind(true);
-    } else {
-        let _ = sock.set_freebind_ipv6(true);
+    let freebind: libc::c_int = 1;
+    unsafe {
+        let (level, opt) = if addr.is_ipv4() {
+            (libc::SOL_IP, libc::IP_FREEBIND)
+        } else {
+            (libc::SOL_IPV6, libc::IPV6_FREEBIND)
+        };
+        libc::setsockopt(
+            sock.as_raw_fd(),
+            level,
+            opt,
+            (&freebind as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
     }
     sock.bind(&addr.into())?;
     if is_tcp {
