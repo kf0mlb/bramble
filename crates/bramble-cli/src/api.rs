@@ -676,25 +676,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         }
         ("GET", "/api/v1/config/history") => {
             let guard = store.lock().expect("config store lock");
-            let history = guard.history();
-            let empty_cfg = bramble_config::Config::default();
-            let entries: Vec<_> = history
-                .iter()
-                .enumerate()
-                .map(|(i, r)| {
-                    let prev_cfg = if i == 0 {
-                        &empty_cfg
-                    } else {
-                        &history[i - 1].config
-                    };
-                    let diff = render_diff(prev_cfg, &r.config);
-                    serde_json::json!({
-                        "revision": r.id,
-                        "timestamp": r.timestamp_unix,
-                        "diff": diff,
-                    })
-                })
-                .collect();
+            let entries = build_history_entries(&guard);
             json_resp("200 OK", &serde_json::Value::Array(entries).to_string(), cors_ref)
         }
         ("POST", "/api/v1/config/rollback") => match serde_json::from_str::<RollbackReq>(body) {
@@ -1192,6 +1174,28 @@ pub async fn run_api_server(
     }
 }
 
+fn build_history_entries(store: &ConfigStore) -> Vec<serde_json::Value> {
+    let history = store.history();
+    let running = store.running();
+    history
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let next_cfg = if i + 1 < history.len() {
+                &history[i + 1].config
+            } else {
+                running
+            };
+            let diff = render_diff(&r.config, next_cfg);
+            serde_json::json!({
+                "revision": r.id,
+                "timestamp": r.timestamp_unix,
+                "diff": diff,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1219,5 +1223,23 @@ mod tests {
     fn webui_html_is_embedded() {
         assert!(WEBUI_HTML.contains("<title>Bramble</title>"));
         assert!(WEBUI_HTML.contains("/api/v1/ws"));
+    }
+
+    #[test]
+    fn commit_history_entries_show_changes_introduced_by_each_revision() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&["system", "host-name", "r1"].map(str::to_owned))
+            .unwrap();
+        store.commit().unwrap();
+        store
+            .set(&["system", "domain-name", "example.test"].map(str::to_owned))
+            .unwrap();
+        store.commit().unwrap();
+
+        let entries = build_history_entries(&store);
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0]["diff"].as_str().unwrap().contains("host-name r1"));
+        assert!(entries[1]["diff"].as_str().unwrap().contains("domain-name example.test"));
     }
 }
