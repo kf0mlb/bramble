@@ -56,6 +56,7 @@ chmod +x "$ROOTFS/usr/bin/brambled"
 
 # Copy dynamic shared libraries AND the dynamic linker (skipped automatically for static musl binaries)
 {
+    ldd "$ROOTFS/bin/busybox" 2>/dev/null || true
     ldd "$BIN" 2>/dev/null || true
     ldd "$BLKID_BIN" 2>/dev/null || true
 } | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u | while read -r lib; do

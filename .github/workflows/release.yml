@@ -28,7 +28,10 @@ jobs:
       - name: Build static musl brambled and OS images
         run: |
           chmod +x scripts/build_musl.sh image/build_image.sh
-          KVER="$(ls /lib/modules | sort -V | tail -n1)"
+          KVER="$(ls /lib/modules | grep -E '(-generic|-amd64)$' | sort -V | tail -n1 || true)"
+          if [ -z "$KVER" ]; then
+            KVER="$(ls /lib/modules | sort -V | tail -n1)"
+          fi
           SRC_KERNEL="/boot/vmlinuz-$KVER"
           if [ ! -e "$SRC_KERNEL" ]; then
             SRC_KERNEL="$(sudo sh -c 'ls /boot/vmlinuz-* | sort -V | tail -n1')"
