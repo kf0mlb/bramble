@@ -112,6 +112,10 @@ pub fn parse_edl_text(text: &str) -> (Vec<Ipv4Addr>, Vec<String>) {
             }
         }
     }
+    host_ips.sort_unstable();
+    host_ips.dedup();
+    cidrs.sort_unstable();
+    cidrs.dedup();
     (host_ips, cidrs)
 }
 
@@ -170,10 +174,16 @@ pub async fn run_edl_refresher(
             }
         }
 
-        if !compiled.is_empty()
-            && let Err(err) = apply_edl_sets(&compiled)
-        {
-            logger.error("edl", format!("failed to apply EDL nf_tables sets: {err}"));
+        if !compiled.is_empty() {
+            match tokio::task::spawn_blocking(move || apply_edl_sets(&compiled)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    logger.error("edl", format!("failed to apply EDL nf_tables sets: {err}"));
+                }
+                Err(err) => {
+                    logger.error("edl", format!("EDL nf_tables apply task panicked: {err}"));
+                }
+            }
         }
 
         if any_err {
@@ -401,10 +411,16 @@ pub async fn run_edl_and_geoip_refresher(
             }
         }
 
-        if !compiled.is_empty()
-            && let Err(err) = apply_edl_sets(&compiled)
-        {
-            logger.error("edl", format!("failed to apply nf_tables sets: {err}"));
+        if !compiled.is_empty() {
+            match tokio::task::spawn_blocking(move || apply_edl_sets(&compiled)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    logger.error("edl", format!("failed to apply nf_tables sets: {err}"));
+                }
+                Err(err) => {
+                    logger.error("edl", format!("nf_tables set apply task panicked: {err}"));
+                }
+            }
         }
 
         if any_err {

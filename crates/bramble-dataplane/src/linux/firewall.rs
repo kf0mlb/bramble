@@ -1214,43 +1214,25 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
     }
     let _ = send_batch(flush_batch.finalize());
 
-    let mut set_storage: Vec<Set<'_, Ipv4Addr>> = Vec::new();
-    let mut set_names: Vec<CString> = Vec::new();
-
-    for (idx, entry) in entries.iter().enumerate() {
-        if !entry.host_ips.is_empty() {
-            let sname = cstr(&format!("set_{}", entry.name))?;
-            set_names.push(sname);
-            let sname_ref = set_names.last().unwrap();
-            let mut set = Set::new(sname_ref, (idx + 1) as u32, &table, ProtoFamily::Inet);
-            for ip in &entry.host_ips {
-                set.add(ip);
-            }
-            set_storage.push(set);
-        }
-    }
-
-    // 2. Best-effort delete old named sets (ignoring ENOENT on first run).
-    for set in &set_storage {
-        let mut del_set = Batch::new();
-        del_set.add(set, MsgType::Del);
-        let _ = send_batch(del_set.finalize());
-    }
-
-    // 3. Create new sets, populate elements, and add `obj_<name>_s`/`_d` mark+return rules in chunked batches.
+    // 2. Create chunked sets, populate elements, and add `obj_<name>_s`/`_d` mark+return rules in bounded batches.
+    //    Large EDLs (e.g. 200k+ IPs) exceed netlink batch/socket limits if sent in a single batch.
+    const EDL_SET_CHUNK_SIZE: usize = 4096;
     let mut batch = Batch::new();
     let mut batch_rules = 0usize;
-    let mut set_idx = 0usize;
     for (i, entry) in entries.iter().enumerate() {
         let src_chain = Chain::new(&chain_names[i * 2], &table);
         let dst_chain = Chain::new(&chain_names[i * 2 + 1], &table);
 
-        if !entry.host_ips.is_empty() {
-            let set = &set_storage[set_idx];
-            set_idx += 1;
-            batch.add(set, MsgType::Add);
+        for (chunk_idx, ip_chunk) in entry.host_ips.chunks(EDL_SET_CHUNK_SIZE).enumerate() {
+            let sname = cstr(&format!("set_{}_{chunk_idx}", entry.name))?;
+            let mut set = Set::new(&sname, (chunk_idx + 1) as u32, &table, ProtoFamily::Inet);
+            for ip in ip_chunk {
+                set.add(ip);
+            }
+            let mut set_batch = Batch::new();
+            set_batch.add(&set, MsgType::Add);
             for elem in set.elems_iter() {
-                batch.add(&elem, MsgType::Add);
+                set_batch.add(&elem, MsgType::Add);
             }
             for (chain, is_src) in [(&src_chain, true), (&dst_chain, false)] {
                 let mut rule = Rule::new(chain);
@@ -1261,13 +1243,13 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
                 } else {
                     rule.add_expr(&nft_expr!(payload ipv4 daddr));
                 }
-                rule.add_expr(&Lookup::new(set));
+                rule.add_expr(&Lookup::new(&set));
                 rule.add_expr(&Immediate::new(&1u32.to_ne_bytes()[..], Register::Reg1));
                 rule.add_expr(&nft_expr!(meta mark set));
                 rule.add_expr(&Verdict::Return);
-                batch.add(&rule, MsgType::Add);
-                batch_rules += 1;
+                set_batch.add(&rule, MsgType::Add);
             }
+            send_batch(set_batch.finalize())?;
         }
 
         for cidr in &entry.cidrs {

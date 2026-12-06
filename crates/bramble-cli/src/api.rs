@@ -851,9 +851,53 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             } else {
                 None
             };
+            let edl_status: Vec<_> = services
+                .as_ref()
+                .map(|s| {
+                    s.edl_status()
+                        .list()
+                        .into_iter()
+                        .map(|e| {
+                            serde_json::json!({
+                                "name": e.name,
+                                "url": e.url,
+                                "ip_count": e.ip_count,
+                                "cidr_count": e.cidr_count,
+                                "last_refresh_unix": e.last_refresh_unix,
+                                "last_error": e.last_error,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let geoip_status: Vec<_> = services
+                .as_ref()
+                .map(|s| {
+                    s.geoip_status()
+                        .list()
+                        .into_iter()
+                        .map(|g| {
+                            serde_json::json!({
+                                "name": g.name,
+                                "countries": g.countries,
+                                "asns": g.asns,
+                                "cidr_count": g.cidr_count,
+                                "last_refresh_unix": g.last_refresh_unix,
+                                "last_error": g.last_error,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             json_resp(
                 "200 OK",
-                &serde_json::json!({ "firewall": fw, "statistics": stats }).to_string(),
+                &serde_json::json!({
+                    "firewall": fw,
+                    "statistics": stats,
+                    "edl_status": edl_status,
+                    "geoip_status": geoip_status
+                })
+                .to_string(),
                 cors_ref,
             )
         }

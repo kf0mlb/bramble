@@ -88,12 +88,34 @@
     flex-shrink: 0;
     overflow-y: auto;
   }
+  .nav-group { display: flex; flex-direction: column; gap: 2px; }
   .nav-sec {
     font-size: 10px;
     text-transform: uppercase;
     color: var(--muted);
     padding: 10px 8px 4px;
     letter-spacing: 0.6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    user-select: none;
+    border-radius: 4px;
+  }
+  .nav-sec:hover { color: var(--text); background: rgba(255,255,255,0.03); }
+  .nav-sec::after { content: '▾'; font-size: 10px; }
+  .nav-group.collapsed .nav-sec::after { content: '▸'; }
+  .nav-group.collapsed .nav-items { display: none; }
+  .nav-items { display: flex; flex-direction: column; gap: 2px; }
+  .page-desc {
+    color: var(--muted);
+    font-size: 12px;
+    margin: 0 0 12px 0;
+    padding: 8px 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
   }
   .nav-item {
     padding: 7px 10px;
@@ -275,30 +297,81 @@
 
 <div class="main">
   <nav>
-    <div class="nav-sec">Monitor</div>
-    <div class="nav-item active" data-tab="dashboard" onclick="openTab('dashboard')">Dashboard</div>
-    <div class="nav-item" data-tab="diag" onclick="openTab('diag')">Diagnostics</div>
-    <div class="nav-item" data-tab="logs" onclick="openTab('logs')">System Logs</div>
-    <div class="nav-sec">Network</div>
-    <div class="nav-item" data-tab="interfaces" onclick="openTab('interfaces')">Ethernet &amp; VLANs</div>
-    <div class="nav-item" data-tab="l2" onclick="openTab('l2')">Bridges &amp; Bonding</div>
-    <div class="nav-item" data-tab="wan" onclick="openTab('wan')">WAN &amp; Failover</div>
-    <div class="nav-item" data-tab="routing" onclick="openTab('routing')">Routing &amp; PBR</div>
-    <div class="nav-item" data-tab="dynrouting" onclick="openTab('dynrouting')">Dynamic Routing</div>
-    <div class="nav-item" data-tab="ipv6" onclick="openTab('ipv6')">IPv6 (RA / PD)</div>
-    <div class="nav-sec">Security &amp; VPN</div>
-    <div class="nav-item" data-tab="fwbase" onclick="openTab('fwbase')">Zones, Groups &amp; Feeds</div>
-    <div class="nav-item" data-tab="fwpol" onclick="openTab('fwpol')">Firewall Policies</div>
-    <div class="nav-item" data-tab="nat" onclick="openTab('nat')">NAT (SNAT / DNAT)</div>
-    <div class="nav-item" data-tab="wg" onclick="openTab('wg')">WireGuard</div>
-    <div class="nav-item" data-tab="ipsec" onclick="openTab('ipsec')">IPsec VPN</div>
-    <div class="nav-sec">Services &amp; System</div>
-    <div class="nav-item" data-tab="dhcp" onclick="openTab('dhcp')">DHCP &amp; DNS Filtering</div>
-    <div class="nav-item" data-tab="qos" onclick="openTab('qos')">QoS &amp; Telemetry</div>
-    <div class="nav-item" data-tab="services" onclick="openTab('services')">HA &amp; Watchdogs</div>
-    <div class="nav-item" data-tab="system" onclick="openTab('system')">System &amp; Access</div>
-    <div class="nav-item" data-tab="config" onclick="openTab('config')">Config &amp; Diff</div>
-    <div class="nav-item" data-tab="history" onclick="openTab('history')">Commit History</div>
+    <div class="nav-group">
+      <div class="nav-sec" onclick="toggleNavGroup(this)">Monitor</div>
+      <div class="nav-items">
+        <div class="nav-item active" data-tab="dashboard" onclick="openTab('dashboard')">Dashboard</div>
+        <div class="nav-item" data-tab="diag" onclick="openTab('diag')">Diagnostics</div>
+        <div class="nav-item" data-tab="logs" onclick="openTab('logs')">System Logs</div>
+      </div>
+    </div>
+    <div class="nav-group collapsed">
+      <div class="nav-sec" onclick="toggleNavGroup(this)">Interfaces &amp; L2</div>
+      <div class="nav-items">
+        <div class="nav-item" data-tab="interfaces" onclick="openTab('interfaces')">Ethernet &amp; VLANs</div>
+        <div class="nav-item" data-tab="l2" onclick="openTab('l2')">Bridges &amp; Bonding</div>
+        <div class="nav-item" data-tab="wan" onclick="openTab('wan')">WAN &amp; Failover</div>
+      </div>
+    </div>
+    <div class="nav-group collapsed">
+      <div class="nav-sec" onclick="toggleNavGroup(this)">Routing</div>
+      <div class="nav-items">
+        <div class="nav-item" data-tab="routing" onclick="openTab('routing')">Static &amp; PBR</div>
+        <div class="nav-item" data-tab="ipv6" onclick="openTab('ipv6')">IPv6 (RA / PD)</div>
+        <div class="nav-item" data-tab="bgp" onclick="openTab('bgp')">BGP / MP-BGP</div>
+        <div class="nav-item" data-tab="ospf" onclick="openTab('ospf')">OSPFv2 &amp; OSPFv3</div>
+        <div class="nav-item" data-tab="rip" onclick="openTab('rip')">RIPv2</div>
+        <div class="nav-item" data-tab="bfd" onclick="openTab('bfd')">BFD</div>
+        <div class="nav-item" data-tab="multicast" onclick="openTab('multicast')">Multicast</div>
+      </div>
+    </div>
+    <div class="nav-group collapsed">
+      <div class="nav-sec" onclick="toggleNavGroup(this)">Tunnels</div>
+      <div class="nav-items">
+        <div class="nav-item" data-tab="wg" onclick="openTab('wg')">WireGuard</div>
+        <div class="nav-item" data-tab="ipsec" onclick="openTab('ipsec')">IPsec</div>
+        <div class="nav-item" data-tab="gre" onclick="openTab('gre')">GRE</div>
+        <div class="nav-item" data-tab="vti" onclick="openTab('vti')">VTI</div>
+        <div class="nav-item" data-tab="vxlan" onclick="openTab('vxlan')">VXLAN</div>
+      </div>
+    </div>
+    <div class="nav-group collapsed">
+      <div class="nav-sec" onclick="toggleNavGroup(this)">Firewall</div>
+      <div class="nav-items">
+        <div class="nav-item" data-tab="fwpol" onclick="openTab('fwpol')">Policies</div>
+        <div class="nav-item" data-tab="nat" onclick="openTab('nat')">NAT</div>
+        <div class="nav-item" data-tab="fwobjects" onclick="openTab('fwobjects')">Objects</div>
+        <div class="nav-item" data-tab="fwschedules" onclick="openTab('fwschedules')">Schedules</div>
+        <div class="nav-item" data-tab="fwedl" onclick="openTab('fwedl')">EDL</div>
+        <div class="nav-item" data-tab="fwgeoip" onclick="openTab('fwgeoip')">GeoIP</div>
+        <div class="nav-item" data-tab="fwsettings" onclick="openTab('fwsettings')">Settings</div>
+      </div>
+    </div>
+    <div class="nav-group collapsed">
+      <div class="nav-sec" onclick="toggleNavGroup(this)">Services</div>
+      <div class="nav-items">
+        <div class="nav-item" data-tab="dhcp" onclick="openTab('dhcp')">DHCP Server</div>
+        <div class="nav-item" data-tab="dns" onclick="openTab('dns')">DNS &amp; Filtering</div>
+        <div class="nav-item" data-tab="qos" onclick="openTab('qos')">QoS</div>
+        <div class="nav-item" data-tab="ddns" onclick="openTab('ddns')">DDNS &amp; Discovery</div>
+      </div>
+    </div>
+    <div class="nav-group collapsed">
+      <div class="nav-sec" onclick="toggleNavGroup(this)">High Availability</div>
+      <div class="nav-items">
+        <div class="nav-item" data-tab="vrrp" onclick="openTab('vrrp')">VRRP</div>
+        <div class="nav-item" data-tab="conntracksync" onclick="openTab('conntracksync')">Conntrack Sync</div>
+      </div>
+    </div>
+    <div class="nav-group collapsed">
+      <div class="nav-sec" onclick="toggleNavGroup(this)">System</div>
+      <div class="nav-items">
+        <div class="nav-item" data-tab="telemetry" onclick="openTab('telemetry')">Telemetry</div>
+        <div class="nav-item" data-tab="system" onclick="openTab('system')">System &amp; Access</div>
+        <div class="nav-item" data-tab="config" onclick="openTab('config')">Config &amp; Diff</div>
+        <div class="nav-item" data-tab="history" onclick="openTab('history')">Commit History</div>
+      </div>
+    </div>
   </nav>
 
   <div class="workspace">
@@ -375,8 +448,13 @@ function closeModal() {
 }
 function openFormModal(title, bodyHtml, onSave, saveLabel = 'Stage Set') {
   document.getElementById('modal-title').textContent = title;
-  document.getElementById('modal-body').innerHTML = `<div class="modal-grid">${bodyHtml}</div>`;
-  _modalSave = async () => { try { await onSave(); closeModal(); } catch (e) { toast('Error: ' + e.message); } };
+  document.getElementById('modal-body').innerHTML = `<div class="modal-grid">${bodyHtml}</div><div id="modal-err" style="color:var(--err);font-size:12px;margin-top:8px"></div>`;
+  _modalSave = async () => {
+    const errEl = document.getElementById('modal-err');
+    if (errEl) errEl.textContent = '';
+    try { await onSave(); closeModal(); }
+    catch (e) { if (errEl) errEl.textContent = 'Error: ' + e.message; toast('Error: ' + e.message); }
+  };
   document.getElementById('modal-foot').innerHTML = `<button onclick="closeModal()">Cancel</button><button class="primary" onclick="_modalSave&&_modalSave()">${esc(saveLabel)}</button>`;
   document.getElementById('modal-overlay').classList.remove('hidden');
   const first = document.querySelector('#modal-body input, #modal-body select');
@@ -480,10 +558,32 @@ function connectWs() {
   };
 }
 
+function toggleNavGroup(secEl) {
+  const grp = secEl.closest('.nav-group');
+  if (!grp) return;
+  const wasCollapsed = grp.classList.contains('collapsed');
+  document.querySelectorAll('.nav-group').forEach(g => g.classList.add('collapsed'));
+  if (wasCollapsed) grp.classList.remove('collapsed');
+}
+
+const pageDesc = t => `<div class="page-desc">${t}</div>`;
+
 function openTab(name) {
   activeTab = name;
-  document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.tab === name));
-  document.getElementById('tab-title').textContent = name.toUpperCase();
+  let activeEl = null;
+  document.querySelectorAll('.nav-item').forEach(el => {
+    const match = el.dataset.tab === name;
+    el.classList.toggle('active', match);
+    if (match) activeEl = el;
+  });
+  if (activeEl) {
+    const grp = activeEl.closest('.nav-group');
+    if (grp) {
+      document.querySelectorAll('.nav-group').forEach(g => g.classList.add('collapsed'));
+      grp.classList.remove('collapsed');
+    }
+  }
+  document.getElementById('tab-title').textContent = (activeEl ? activeEl.textContent : name).toUpperCase();
   renderTab();
 }
 
@@ -537,7 +637,8 @@ async function renderTab() {
       const selTrIf = window._selTrIf && trIfs.includes(window._selTrIf) ? window._selTrIf : (trIfs[0] || '');
       window._selTrIf = selTrIf;
       document.getElementById('host-pill').textContent = `${status.hostname} v${status.version} (rev ${status.revision})`;
-      c.innerHTML = `<div class="grid" id="dash-kpis"></div>
+      c.innerHTML = pageDesc('Live router overview showing system status, interface link states, real-time RX/TX traffic charts, and recent log events.')
+        + `<div class="grid" id="dash-kpis"></div>
         <div class="card">
           ${cardHdr('Interface Traffic History (RX / TX)', `<select id="dash-tr-if" style="width:auto;min-width:120px" onchange="window._selTrIf=this.value;renderTrafficChart()">${trIfs.map(n => `<option value="${esc(n)}" ${n===selTrIf?'selected':''}>${esc(n)}</option>`).join('') || '<option value="">none</option>'}</select>`)}
           <div id="dash-tr-chart"></div>
@@ -595,23 +696,18 @@ async function renderTab() {
         const txt = esc(ips.join(', ')) || (r.isDhcp ? '<span style="color:var(--muted)">pending</span>' : '-');
         return (r.isDhcp ? '<span class="pill ok" style="margin-right:4px">DHCP</span>' : '') + txt;
       };
-      const tunCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.tunnel) || {});
-      window._tunCfg = Object.fromEntries(tunCfg);
-      c.innerHTML = `<div class="card">
+      c.innerHTML = pageDesc('Configure physical Ethernet ports, 802.1Q VLAN subinterfaces (vif), MTU, and static or DHCPv4 IP addressing.')
+        + `<div class="card">
         ${cardHdr('Ethernet &amp; VLAN Interfaces', `<button class="icon-btn primary" title="Add Interface" onclick="openIfModal()">+</button>`)}
         <table><thead><tr><th>Interface</th><th>Description</th><th>State</th><th>MAC</th><th>MTU</th><th>Addresses</th><th class="act-col"></th></tr></thead>
-        <tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.desc) || '<span style="color:var(--muted)">-</span>'}</td><td class="${r.up?'badge-up':'badge-down'}">${r.disable?'DISABLED':(r.up?'UP':'DOWN')}</td><td>${esc(r.mac)}</td><td>${r.mtu||'-'}</td><td>${fmtAddrs(r)}</td>${rowActs(`openIfModal('${esc(r.name)}')`, `confirmDelIf('${esc(r.name)}')`)}</tr>`).join('')}</tbody></table></div>
-        <div class="card">
-          ${cardHdr('Overlay Tunnels (GRE / VTI / VXLAN)', `<button class="icon-btn primary" title="Add Tunnel" onclick="openTunnelModal()">+</button>`)}
-          <table><thead><tr><th>Interface</th><th>Encap</th><th>Local IP</th><th>Remote IP</th><th>Addresses</th><th>Key / VNI</th><th>MTU</th><th class="act-col"></th></tr></thead>
-          <tbody>${tunCfg.map(([n, t]) => `<tr><td>${esc(n)}</td><td>${esc((t.encapsulation||'gre').toUpperCase())}</td><td>${esc(t.local_ip||'-')}</td><td>${esc(t.remote_ip||'-')}</td><td>${esc((t.address||[]).join(', ')||'-')}</td><td>${t.vni ?? t.key ?? '-'}</td><td>${t.mtu||'-'}</td>${rowActs(`openTunnelModal('${esc(n)}')`, `confirmDelPath('Delete tunnel ${esc(n)}?', ['interfaces','tunnel','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="8">No overlay tunnels configured</td></tr>'}</tbody></table>
-        </div>`;
+        <tbody>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.desc) || '<span style="color:var(--muted)">-</span>'}</td><td class="${r.up?'badge-up':'badge-down'}">${r.disable?'DISABLED':(r.up?'UP':'DOWN')}</td><td>${esc(r.mac)}</td><td>${r.mtu||'-'}</td><td>${fmtAddrs(r)}</td>${rowActs(`openIfModal('${esc(r.name)}')`, `confirmDelIf('${esc(r.name)}')`)}</tr>`).join('')}</tbody></table></div>`;
     } else if (activeTab === 'l2') {
       const brCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.bridge) || {});
       const bondCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.bonding) || {});
       window._brCfg = Object.fromEntries(brCfg);
       window._bondCfg = Object.fromEntries(bondCfg);
-      c.innerHTML = `<div class="card">
+      c.innerHTML = pageDesc('Manage Layer-2 software bridges (with optional STP) and link-aggregation bonds (802.3ad LACP / active-backup).')
+        + `<div class="card">
           ${cardHdr('Bridges', `<button class="icon-btn primary" title="Add Bridge" onclick="openBridgeModal()">+</button>`)}
           <table><thead><tr><th>Bridge</th><th>Description</th><th>Members</th><th>STP</th><th>Addresses</th><th class="act-col"></th></tr></thead>
           <tbody>${brCfg.map(([n, b]) => `<tr><td>${esc(n)}</td><td>${esc(b.description||'-')}</td><td>${esc((b.member||[]).join(', ')||'-')}</td><td>${b.stp?'on':'off'}</td><td>${esc((b.address||[]).join(', ')||'-')}</td>${rowActs(`openBridgeModal('${esc(n)}')`, `confirmDelPath('Delete bridge ${esc(n)}?', ['interfaces','bridge','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No bridges configured</td></tr>'}</tbody></table>
@@ -638,7 +734,10 @@ async function renderTab() {
       const wf = (cfg && cfg.routing && cfg.routing.wan_failover) || {};
       const wfIfs = Object.entries(wf.interface || {});
       window._wfIfs = Object.fromEntries(wfIfs);
-      c.innerHTML = `<div class="card">
+      const nw = Object.entries((((cfg && cfg.service) || {}).netwatch || {}).host || {});
+      window._nwCfg = Object.fromEntries(nw);
+      c.innerHTML = pageDesc('Configure PPPoE WAN uplinks, multi-WAN health-checked failover priorities, and Netwatch reachability probes.')
+        + `<div class="card">
           ${cardHdr('PPPoE Clients', `<button class="icon-btn primary" title="Add PPPoE" onclick="openPppoeModal()">+</button>`)}
           <table><thead><tr><th>Parent</th><th>Unit</th><th>User ID</th><th>Service</th><th>MTU</th><th class="act-col"></th></tr></thead>
           <tbody>${pppoeRows.map((x, idx) => `<tr><td>${esc(x.parent)}</td><td>pppoe${esc(x.unit)}</td><td>${esc(x.p.user_id||'-')}</td><td>${esc(x.p.service_name||'-')}</td><td>${x.p.mtu||1492}</td>${rowActs(`openPppoeModal('${idx}')`, `confirmDelPath('Delete PPPoE unit ${esc(x.unit)} on ${esc(x.parent)}?', ${JSON.stringify(x.pathBase)})`)}</tr>`).join('') || '<tr><td colspan="6">No PPPoE clients configured</td></tr>'}</tbody></table>
@@ -647,10 +746,17 @@ async function renderTab() {
           ${cardHdr('WAN Failover', `<button class="sm" onclick="stageSetPath(['routing','wan-failover','enable','${wf.enable?'false':'true'}'])">${wf.enable?'Disable':'Enable'} Failover</button><button class="icon-btn primary" title="Add WAN Link" onclick="openWanIfModal()">+</button>`)}
           <table><thead><tr><th>Interface</th><th>Next Hop</th><th>Priority</th><th>Probe</th><th class="act-col"></th></tr></thead>
           <tbody>${wfIfs.map(([i, w]) => `<tr><td>${esc(i)}</td><td>${esc(w.next_hop||'-')}</td><td>${w.priority}</td><td>${esc(w.probe_mode)} ${esc(w.probe_target||'-')}</td>${rowActs(`openWanIfModal('${esc(i)}')`, `confirmDelPath('Delete WAN failover ${esc(i)}?', ['routing','wan-failover','interface','${esc(i)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No WAN failover links configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('Netwatch Health Probes', `<button class="icon-btn primary" title="Add Netwatch Host" onclick="openNetwatchModal()">+</button>`)}
+          <table><thead><tr><th>Host</th><th>Mode</th><th>Interval / Timeout</th><th>Description</th><th class="act-col"></th></tr></thead>
+          <tbody>${nw.map(([h, c2]) => `<tr><td>${esc(h)}</td><td>${esc(c2.mode)} ${c2.port?':'+c2.port:''}</td><td>${c2.interval_secs}s / ${c2.timeout_secs}s</td><td>${esc(c2.description||'-')}</td>${rowActs(`openNetwatchModal('${esc(h)}')`, `confirmDelPath('Delete Netwatch ${esc(h)}?', ['service','netwatch','host','${esc(h)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No Netwatch hosts</td></tr>'}</tbody></table>
         </div>`;
-    } else if (activeTab === 'fwbase' || activeTab === 'fwpol' || activeTab === 'nat') {
+    } else if (['fwpol', 'nat', 'fwobjects', 'fwschedules', 'fwedl', 'fwgeoip', 'fwsettings'].includes(activeTab)) {
       const [fwRes, natRes] = await Promise.all([api('/api/v1/firewall'), api('/api/v1/nat')]);
       const fw = fwRes.firewall || {};
+      const edlStatus = fwRes.edl_status || [];
+      const geoipStatus = fwRes.geoip_status || [];
       const zones = Object.entries(fw.zones || {});
       const zNames = zones.map(([z]) => z);
       const polMap = fw.policies || {};
@@ -666,10 +772,12 @@ async function renderTab() {
         const parts = [];
         if (ep.address) parts.push(ep.address);
         if (ep.port && ep.port.length) parts.push(':' + ep.port.join(','));
+        if (ep.fqdn) parts.push('fqdn:' + ep.fqdn);
         if (ep.edl) parts.push('edl:' + ep.edl);
         if (ep.geoip) parts.push('geo:' + ep.geoip);
         return parts.join(' ') || 'any';
       };
+      const fmtTs = (ts) => ts ? new Date(ts * 1000).toLocaleString() : 'never';
       window._fwPols = Object.fromEntries(pols.map(x => [`${x.fz}|${x.tz}|${x.rnum}`, x]));
       const snat = Object.entries((natRes.nat || {}).source || {});
       const dnat = Object.entries((natRes.nat || {}).destination || {});
@@ -686,46 +794,97 @@ async function renderTab() {
       window._fwGeo = Object.fromEntries(geoips);
       window._fwFqdn = Object.fromEntries(fqdns);
       window._fwSched = Object.fromEntries(scheds);
-      if (activeTab === 'fwbase') {
-        c.innerHTML = `<div class="card"><div class="card-title">Security Presets</div>
-            <div class="form-row">
-              <label>Flowtable Offload: <select id="fw-offload"><option value="off">off</option><option value="software" ${fw.flowtable_offload==='software'?'selected':''}>software</option><option value="hardware" ${fw.flowtable_offload==='hardware'?'selected':''}>hardware</option></select></label>
-              <button onclick="stageSet('set firewall flowtable-offload ' + document.getElementById('fw-offload').value)">Set Offload</button>
-              <button onclick="stageSetPath(['firewall','syn-flood-protection','${fw.syn_flood_protection?'disable':'enable'}'])">${fw.syn_flood_protection?'Disable':'Enable'} SYN Flood</button>
-              <button onclick="stageSetPath(['firewall','wan-bogon-protection','${fw.wan_bogon_protection?'disable':'enable'}'])">${fw.wan_bogon_protection?'Disable':'Enable'} WAN Bogon</button>
+      if (activeTab === 'fwsettings') {
+        c.innerHTML = pageDesc('Configure global firewall protection presets, flowtable hardware/software acceleration, and interface security zones.')
+          + `<div class="card"><div class="card-title">Security Presets &amp; Acceleration</div>
+            <p style="color:var(--muted);font-size:12px;margin:0 0 12px 0">Global dataplane protections and connection-offload settings applied across the firewall.</p>
+            <div style="display:grid;gap:12px">
+              <div style="padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2)">
+                <div class="form-row" style="justify-content:space-between;margin-bottom:6px">
+                  <label>Flowtable Offload: <select id="fw-offload"><option value="off">off</option><option value="software" ${fw.flowtable_offload==='software'?'selected':''}>software</option><option value="hardware" ${fw.flowtable_offload==='hardware'?'selected':''}>hardware</option></select></label>
+                  <button onclick="stageSetPath(['firewall','flowtable-offload',document.getElementById('fw-offload').value])">Set Offload</button>
+                </div>
+                <div style="color:var(--muted);font-size:12px"><b>Off:</b> Every packet traverses the full nf_tables ruleset. <b>Software:</b> Fast-paths established TCP/UDP flows directly through the kernel ingress hook, bypassing per-packet rule evaluation for higher throughput. <b>Hardware:</b> Attempts NIC hardware flow offload with automatic software fallback if unsupported.</div>
+              </div>
+              <div style="padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2)">
+                <div class="form-row" style="justify-content:space-between;margin-bottom:6px">
+                  <span><b>SYN Flood Protection:</b> <span class="pill ${fw.syn_flood_protection?'ok':'warn'}">${fw.syn_flood_protection?'ENABLED':'DISABLED'}</span></span>
+                  <button onclick="stageSetPath(['firewall','syn-flood-protection','${fw.syn_flood_protection?'disable':'enable'}'])">${fw.syn_flood_protection?'Disable':'Enable'} SYN Flood</button>
+                </div>
+                <div style="color:var(--muted);font-size:12px">Enables TCP SYN-flood mitigation (SYN cookies / rate-limited SYN queue) in the input and forward chains to protect the router and downstream hosts against half-open connection exhaustion.</div>
+              </div>
+              <div style="padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2)">
+                <div class="form-row" style="justify-content:space-between;margin-bottom:6px">
+                  <span><b>WAN Bogon Protection:</b> <span class="pill ${fw.wan_bogon_protection?'ok':'warn'}">${fw.wan_bogon_protection?'ENABLED':'DISABLED'}</span></span>
+                  <button onclick="stageSetPath(['firewall','wan-bogon-protection','${fw.wan_bogon_protection?'disable':'enable'}'])">${fw.wan_bogon_protection?'Disable':'Enable'} WAN Bogon</button>
+                </div>
+                <div style="color:var(--muted);font-size:12px">Drops spoofed packets arriving on WAN-zone interfaces with unroutable/bogon source IPv4/IPv6 addresses (RFC 1918 private ranges, loopback, link-local, documentation, and multicast sources).</div>
+              </div>
             </div>
           </div>
           <div class="card">
             ${cardHdr('Firewall Zones', `<button class="icon-btn primary" title="Add Zone" onclick="openZoneModal()">+</button>`)}
+            <p style="color:var(--muted);font-size:12px;margin:0 0 10px 0">Assign router interfaces to security zones. Inter-zone traffic is governed by the zone matrix and rules on the Policies page.</p>
             <table><thead><tr><th>Zone</th><th>Interfaces</th><th class="act-col"></th></tr></thead>
             <tbody>${zones.map(([z, d]) => `<tr><td>${esc(z)}</td><td>${esc((d.interfaces||[]).join(', '))}</td>${rowActs(`openZoneModal('${esc(z)}')`, `confirmDelPath('Delete zone ${esc(z)}?', ['firewall','zone','${esc(z)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No zones</td></tr>'}</tbody></table>
+          </div>`;
+      } else if (activeTab === 'fwobjects') {
+        c.innerHTML = pageDesc('Define reusable IP/CIDR address groups, port groups, and dynamically resolved FQDN objects for use in firewall rules.')
+          + `<div class="card">
+            ${cardHdr('Address Groups', `<button class="icon-btn primary" title="Add Address Group" onclick="openFwGroupModal('address-group')">+</button>`)}
+            <table><thead><tr><th>Name</th><th>Members (IPs / CIDRs)</th><th class="act-col"></th></tr></thead>
+            <tbody>${addrGroups.map(([n, m]) => `<tr><td>${esc(n)}</td><td>${esc((m||[]).join(', '))}</td>${rowActs(null, `confirmDelPath('Delete address-group ${esc(n)}?', ['firewall','group','address-group','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No address groups configured</td></tr>'}</tbody></table>
           </div>
           <div class="card">
-            ${cardHdr('Address &amp; Port Groups', `<button class="sm primary" onclick="openFwGroupModal('address-group')">+ Addr Group</button><button class="sm primary" onclick="openFwGroupModal('port-group')">+ Port Group</button>`)}
-            <table><thead><tr><th>Type</th><th>Name</th><th>Members</th><th class="act-col"></th></tr></thead>
-            <tbody>
-              ${addrGroups.map(([n, m]) => `<tr><td>address-group</td><td>${esc(n)}</td><td>${esc((m||[]).join(', '))}</td>${rowActs(null, `confirmDelPath('Delete address-group ${esc(n)}?', ['firewall','group','address-group','${esc(n)}'])`)}</tr>`).join('')}
-              ${portGroups.map(([n, m]) => `<tr><td>port-group</td><td>${esc(n)}</td><td>${esc((m||[]).join(', '))}</td>${rowActs(null, `confirmDelPath('Delete port-group ${esc(n)}?', ['firewall','group','port-group','${esc(n)}'])`)}</tr>`).join('')}
-              ${(!addrGroups.length && !portGroups.length) ? '<tr><td colspan="4">No groups configured</td></tr>' : ''}
-            </tbody></table>
+            ${cardHdr('Port Groups', `<button class="icon-btn primary" title="Add Port Group" onclick="openFwGroupModal('port-group')">+</button>`)}
+            <table><thead><tr><th>Name</th><th>Ports / Ranges</th><th class="act-col"></th></tr></thead>
+            <tbody>${portGroups.map(([n, m]) => `<tr><td>${esc(n)}</td><td>${esc((m||[]).join(', '))}</td>${rowActs(null, `confirmDelPath('Delete port-group ${esc(n)}?', ['firewall','group','port-group','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No port groups configured</td></tr>'}</tbody></table>
           </div>
           <div class="card">
-            ${cardHdr('EDL &amp; GeoIP Sets', `<button class="sm primary" onclick="openEdlModal()">+ EDL</button><button class="sm primary" onclick="openGeoIpModal()">+ GeoIP</button>`)}
-            <table><thead><tr><th>Type</th><th>Name</th><th>Source / Country / ASN</th><th>Refresh</th><th class="act-col"></th></tr></thead>
-            <tbody>
-              ${edls.map(([n, e]) => `<tr><td>EDL</td><td>${esc(n)}</td><td>${esc(e.url||'-')}</td><td>${e.refresh_hours||24}h</td>${rowActs(`openEdlModal('${esc(n)}')`, `confirmDelPath('Delete EDL ${esc(n)}?', ['firewall','edl','${esc(n)}'])`)}</tr>`).join('')}
-              ${geoips.map(([n, g]) => `<tr><td>GeoIP</td><td>${esc(n)}</td><td>${esc((g.country||[]).join(',')||'-')} ${esc((g.asn||[]).join(','))}</td><td>-</td>${rowActs(`openGeoIpModal('${esc(n)}')`, `confirmDelPath('Delete GeoIP ${esc(n)}?', ['firewall','geoip','${esc(n)}'])`)}</tr>`).join('')}
-              ${(!edls.length && !geoips.length) ? '<tr><td colspan="5">No EDL or GeoIP sets configured</td></tr>' : ''}
-            </tbody></table>
+            ${cardHdr('FQDN Address Objects', `<button class="icon-btn primary" title="Add FQDN Object" onclick="openFqdnModal()">+</button>`)}
+            <table><thead><tr><th>Name</th><th>Hostnames</th><th>DNS Refresh</th><th class="act-col"></th></tr></thead>
+            <tbody>${fqdns.map(([n, f]) => `<tr><td>${esc(n)}</td><td>${esc((f.hostname||[]).join(', ')||'-')}</td><td>${f.refresh_secs||300}s</td>${rowActs(`openFqdnModal('${esc(n)}')`, `confirmDelPath('Delete FQDN ${esc(n)}?', ['firewall','fqdn','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="4">No FQDN objects configured</td></tr>'}</tbody></table>
+          </div>`;
+      } else if (activeTab === 'fwschedules') {
+        c.innerHTML = pageDesc('Create time-of-day and weekday schedules that can be attached to individual rules on the Policies page.')
+          + `<div class="card">
+            ${cardHdr('Firewall Schedules', `<button class="icon-btn primary" title="Add Schedule" onclick="openScheduleModal()">+</button>`)}
+            <p style="color:var(--muted);font-size:12px;margin:0 0 10px 0">Define reusable time windows, then attach a schedule to individual policy rules on the <b>Policies</b> page so those rules are active only during the selected window.</p>
+            <table><thead><tr><th>Name</th><th>Days</th><th>Start Time</th><th>Stop Time</th><th class="act-col"></th></tr></thead>
+            <tbody>${scheds.map(([n, s]) => `<tr><td>${esc(n)}</td><td>${esc((s.days||[]).join(', ')||'daily')}</td><td>${esc(s.start_time||'00:00')}</td><td>${esc(s.stop_time||'24:00')}</td>${rowActs(`openScheduleModal('${esc(n)}')`, `confirmDelPath('Delete Schedule ${esc(n)}?', ['firewall','schedule','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No schedules configured</td></tr>'}</tbody></table>
+          </div>`;
+      } else if (activeTab === 'fwedl') {
+        const stByName = Object.fromEntries(edlStatus.map(s => [s.name, s]));
+        const reviewLines = edlStatus.length
+          ? edlStatus.map(s => `[${s.name}] url=${s.url || '-'} | ips=${s.ip_count} | cidrs=${s.cidr_count} | last_refresh=${fmtTs(s.last_refresh_unix)} | status=${s.last_error ? 'ERROR: ' + s.last_error : (s.last_refresh_unix ? 'OK' : 'PENDING')}`).join('\n')
+          : 'No active EDL feeds loaded yet. Stage and commit an EDL entry to fetch and compile its nf_tables sets.';
+        c.innerHTML = pageDesc('Subscribe to external IPv4/CIDR threat or allowlist feeds and inspect live nf_tables compilation counts and fetch status.')
+          + `<div class="card">
+            ${cardHdr('External Dynamic Lists (EDL)', `<button class="icon-btn primary" title="Add EDL" onclick="openEdlModal()">+</button>`)}
+            <p style="color:var(--muted);font-size:12px;margin:0 0 10px 0">Periodically fetch IPv4/CIDR blocklists or allowlists and attach them to source/destination criteria on individual <b>Policies</b> rules.</p>
+            <table><thead><tr><th>Name</th><th>URL</th><th>Refresh</th><th>Loaded IPs</th><th>Loaded CIDRs</th><th>Last Refresh</th><th>Status</th><th class="act-col"></th></tr></thead>
+            <tbody>${edls.map(([n, e]) => {
+              const st = stByName[n];
+              const badge = st?.last_error ? '<span class="pill err">error</span>' : (st?.last_refresh_unix ? '<span class="pill ok">active</span>' : '<span class="pill warn">pending</span>');
+              return `<tr><td>${esc(n)}</td><td>${esc(e.url||'-')}</td><td>${e.refresh_hours||24}h</td><td>${st ? st.ip_count : '-'}</td><td>${st ? st.cidr_count : '-'}</td><td>${st ? esc(fmtTs(st.last_refresh_unix)) : '-'}</td><td>${badge}</td>${rowActs(`openEdlModal('${esc(n)}')`, `confirmDelPath('Delete EDL ${esc(n)}?', ['firewall','edl','${esc(n)}'])`)}</tr>`;
+            }).join('') || '<tr><td colspan="8">No EDL feeds configured</td></tr>'}</tbody></table>
           </div>
           <div class="card">
-            ${cardHdr('FQDN Address Objects &amp; Schedules', `<button class="sm primary" onclick="openFqdnModal()">+ FQDN</button><button class="sm primary" onclick="openScheduleModal()">+ Schedule</button>`)}
-            <table><thead><tr><th>Type</th><th>Name</th><th>Hostnames / Window</th><th>Refresh / Days</th><th class="act-col"></th></tr></thead>
-            <tbody>
-              ${fqdns.map(([n, f]) => `<tr><td>FQDN</td><td>${esc(n)}</td><td>${esc((f.hostname||[]).join(', ')||'-')}</td><td>${f.refresh_secs||300}s</td>${rowActs(`openFqdnModal('${esc(n)}')`, `confirmDelPath('Delete FQDN ${esc(n)}?', ['firewall','fqdn','${esc(n)}'])`)}</tr>`).join('')}
-              ${scheds.map(([n, s]) => `<tr><td>Schedule</td><td>${esc(n)}</td><td>${esc(s.start_time||'00:00')} - ${esc(s.stop_time||'24:00')}</td><td>${esc((s.days||[]).join(',')||'daily')}</td>${rowActs(`openScheduleModal('${esc(n)}')`, `confirmDelPath('Delete Schedule ${esc(n)}?', ['firewall','schedule','${esc(n)}'])`)}</tr>`).join('')}
-              ${(!fqdns.length && !scheds.length) ? '<tr><td colspan="5">No FQDN objects or schedules configured</td></tr>' : ''}
-            </tbody></table>
+            ${cardHdr('EDL Review &amp; Fetch Output', `<button class="sm" onclick="renderTab()">Refresh</button>`)}
+            <pre style="margin:0">${esc(reviewLines)}</pre>
+          </div>`;
+      } else if (activeTab === 'fwgeoip') {
+        const gstByName = Object.fromEntries(geoipStatus.map(s => [s.name, s]));
+        c.innerHTML = pageDesc('Build country-code and ASN prefix lists for geographic or provider-based matching in firewall policy rules.')
+          + `<div class="card">
+            ${cardHdr('GeoIP &amp; ASN Lists', `<button class="icon-btn primary" title="Add GeoIP Set" onclick="openGeoIpModal()">+</button>`)}
+            <p style="color:var(--muted);font-size:12px;margin:0 0 10px 0">Define country (ISO 3166-1 alpha-2) or ASN prefix sets for use in source/destination criteria on <b>Policies</b> rules.</p>
+            <table><thead><tr><th>Name</th><th>Countries</th><th>ASNs</th><th>Loaded CIDRs</th><th>Last Refresh</th><th>Status</th><th class="act-col"></th></tr></thead>
+            <tbody>${geoips.map(([n, g]) => {
+              const st = gstByName[n];
+              const badge = st?.last_error ? '<span class="pill err">error</span>' : (st?.last_refresh_unix ? '<span class="pill ok">active</span>' : '<span class="pill warn">pending</span>');
+              return `<tr><td>${esc(n)}</td><td>${esc((g.country||[]).join(', ')||'-')}</td><td>${esc((g.asn||[]).join(', ')||'-')}</td><td>${st ? st.cidr_count : '-'}</td><td>${st ? esc(fmtTs(st.last_refresh_unix)) : '-'}</td><td>${badge}${st?.last_error ? ' ' + esc(st.last_error) : ''}</td>${rowActs(`openGeoIpModal('${esc(n)}')`, `confirmDelPath('Delete GeoIP ${esc(n)}?', ['firewall','geoip','${esc(n)}'])`)}</tr>`;
+            }).join('') || '<tr><td colspan="7">No GeoIP sets configured</td></tr>'}</tbody></table>
           </div>`;
       } else if (activeTab === 'fwpol') {
         const sel = window._zmSel;
@@ -742,18 +901,20 @@ async function renderTab() {
             return `<td class="zm-cell ${cls} ${isSel}" onclick="window._zmSel={fz:'${esc(fz)}',tz:'${esc(tz)}'};renderTab()">${act.toUpperCase()}${cnt?` (${cnt})`:''}</td>`;
           }).join('')}</tr>`).join('')}</tbody></table>`;
         const pairTitle = sel ? `Policy Rules: ${esc(sel.fz)} → ${esc(sel.tz)}` : 'Policy Rules (All Zone Pairs)';
-        c.innerHTML = `<div class="card">
+        c.innerHTML = pageDesc('Manage zone-to-zone default actions and ordered firewall policy rules (matching addresses, ports, objects, EDL, GeoIP, and schedules).')
+          + `<div class="card">
             ${cardHdr('Zone Interaction Matrix', `${sel?`<button class="sm" onclick="window._zmSel=null;renderTab()">Show All Pairs</button>`:''}<button class="sm" onclick="openPolDefModal()">Default Action</button>`)}
             ${matrixHtml}
           </div>
           <div class="card">
             ${cardHdr(pairTitle, `<button class="icon-btn primary" title="Add Policy Rule" onclick="openFwRuleModal()">+</button>`)}
-            <table><thead><tr><th>From</th><th>To</th><th>Rule</th><th>Action</th><th>Proto</th><th>Source</th><th>Destination</th><th>Limit</th><th>Log</th><th>Description</th><th class="act-col"></th></tr></thead>
-            <tbody>${visPols.map(x => `<tr><td>${esc(x.fz)}</td><td>${esc(x.tz)}</td><td>${esc(x.rnum)}</td><td>${esc(x.r.action)}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td>${esc(x.r.description||'-')}</td>${rowActs(`openFwRuleModal('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')`, `confirmDelPath('Delete firewall rule ${esc(x.fz)}→${esc(x.tz)} #${esc(x.rnum)}?', ['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])`)}</tr>`).join('') || '<tr><td colspan="11">No rules</td></tr>'}</tbody></table>
+            <table><thead><tr><th>From</th><th>To</th><th>Rule</th><th>Action</th><th>Proto</th><th>Source</th><th>Destination</th><th>Schedule</th><th>Limit</th><th>Log</th><th>Description</th><th class="act-col"></th></tr></thead>
+            <tbody>${visPols.map(x => `<tr><td>${esc(x.fz)}</td><td>${esc(x.tz)}</td><td>${esc(x.rnum)}</td><td>${esc(x.r.action)}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${esc(x.r.schedule||'always')}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td>${esc(x.r.description||'-')}</td>${rowActs(`openFwRuleModal('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')`, `confirmDelPath('Delete firewall rule ${esc(x.fz)}→${esc(x.tz)} #${esc(x.rnum)}?', ['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])`)}</tr>`).join('') || '<tr><td colspan="12">No rules</td></tr>'}</tbody></table>
           </div>`;
       } else {
-        c.innerHTML = `<div class="card">
-            ${cardHdr('NAT Rules (SNAT / DNAT)', `<button class="sm primary" onclick="openSnatModal()">+ SNAT</button><button class="sm primary" onclick="openDnatModal()">+ DNAT</button>`)}
+        c.innerHTML = pageDesc('Configure Source NAT (masquerade / static outbound translation) and Destination NAT (port forwarding and hairpin NAT).')
+          + `<div class="card">
+            ${cardHdr('NAT Rules', `<button class="sm primary" onclick="openSnatModal()">+ SNAT</button><button class="sm primary" onclick="openDnatModal()">+ DNAT</button>`)}
             <table><thead><tr><th>Type</th><th>Rule</th><th>Interface</th><th>Match</th><th>Translation</th><th>Description</th><th class="act-col"></th></tr></thead>
             <tbody>
               ${snat.map(([n, r]) => `<tr><td>SNAT</td><td>${esc(n)}</td><td>out: ${esc(r.outbound_interface||'-')}</td><td>src: ${esc(r.source_address||'any')}</td><td>${esc(r.translation_address||'-')}</td><td>${esc(r.description||'-')}</td>${rowActs(`openSnatModal('${esc(n)}')`, `confirmDelPath('Delete SNAT rule #${esc(n)}?', ['nat','source','rule','${esc(n)}'])`)}</tr>`).join('')}
@@ -774,10 +935,8 @@ async function renderTab() {
         }
       }
       window._staticRows = Object.fromEntries(staticRows.map(s => [`${s.cidr}|${s.name}`, s]));
-      const dns = (cfg && cfg.service && cfg.service.dns_forwarder) || {};
-      window._dnsCfg = dns;
-      c.innerHTML = `
-        <div class="card">
+      c.innerHTML = pageDesc('Configure IPv4 DHCP address pools, static MAC-to-IP reservations, and view or clear active client leases.')
+        + `<div class="card">
           ${cardHdr(`DHCPv4 Pools (${nets.length})`, `<button class="icon-btn primary" title="Add DHCP Pool" onclick="openDhcpPoolModal()">+</button>`)}
           <table><thead><tr><th>Subnet (CIDR)</th><th>Range</th><th>Gateway</th><th>DNS</th><th>Domain / Options</th><th>Lease</th><th class="act-col"></th></tr></thead>
           <tbody>${nets.map(([cidr, p]) => {
@@ -795,6 +954,20 @@ async function renderTab() {
           ${cardHdr(`Active DHCPv4 Leases (${leases.length})`, `<button class="sm danger" onclick="confirmClearDhcp('all')">Clear All</button>`)}
           <table><thead><tr><th>IP</th><th>MAC</th><th>Hostname</th><th class="act-col"></th></tr></thead>
           <tbody>${leases.map(l => `<tr><td>${esc(l.ip)}</td><td>${esc(l.mac)}</td><td>${esc(l.hostname || '-')}</td><td class="act-col"><button class="icon-btn danger" title="Clear Lease" onclick="confirmClearDhcp('${esc(l.ip)}')">&#x2715;</button></td></tr>`).join('') || '<tr><td colspan="4">No active leases</td></tr>'}</tbody></table>
+        </div>`;
+    } else if (activeTab === 'dns') {
+      const dns = (cfg && cfg.service && cfg.service.dns_forwarder) || {};
+      window._dnsCfg = dns;
+      c.innerHTML = pageDesc('Configure the local DNS forwarder, upstream resolvers, DHCP hostname registration, and domain/adblock sinkhole filtering.')
+        + `<div class="card">
+          ${cardHdr('DNS Forwarder', `<button class="icon-btn primary" title="Configure DNS Forwarder" onclick="openDnsFwdModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px"><b>Register DHCP Leases:</b> ${dns.register_dhcp_leases ? 'enabled' : 'disabled'}</div>
+          <table><thead><tr><th>Type</th><th>IP Address</th><th class="act-col"></th></tr></thead>
+          <tbody>
+            ${(dns.listen_address||[]).map(ip => `<tr><td>Listen IP</td><td>${esc(ip)}</td>${rowActs(null, `confirmDelPath('Remove DNS listen IP ${esc(ip)}?', ['service','dns-forwarder','listen-address','${esc(ip)}'])`)}</tr>`).join('')}
+            ${(dns.upstream||[]).map(ip => `<tr><td>Upstream</td><td>${esc(ip)}</td>${rowActs(null, `confirmDelPath('Remove DNS upstream ${esc(ip)}?', ['service','dns-forwarder','upstream','${esc(ip)}'])`)}</tr>`).join('')}
+            ${(!(dns.listen_address||[]).length && !(dns.upstream||[]).length) ? '<tr><td colspan="3">No DNS forwarder addresses configured</td></tr>' : ''}
+          </tbody></table>
         </div>
         <div class="card">
           ${cardHdr('DNS Blocklist &amp; Domain Blocks', `<button class="icon-btn primary" title="Add Domain / Blocklist" onclick="openDnsBlockModal()">+</button>`)}
@@ -818,7 +991,8 @@ async function renderTab() {
       const ecmpHops = Object.entries(ecmp.nexthop || {});
       window._staticRoutes = Object.fromEntries(staticCfg);
       window._pbrCfg = Object.fromEntries(pbrCfg);
-      c.innerHTML = `<div class="card">
+      c.innerHTML = pageDesc('Manage IPv4 static routes, Policy-Based Routing (PBR) tables, weighted ECMP multi-path next hops, and inspect the live kernel routing table.')
+        + `<div class="card">
           ${cardHdr('Static Routes', `<button class="icon-btn primary" title="Add Static Route" onclick="openRouteModal()">+</button>`)}
           <table><thead><tr><th>Prefix</th><th>Next Hop</th><th>Distance</th><th>Description</th><th class="act-col"></th></tr></thead>
           <tbody>${staticCfg.map(([pfx, r]) => `<tr><td>${esc(pfx)}</td><td>${esc(r.next_hop||'-')}</td><td>${r.distance??'-'}</td><td>${esc(r.description||'-')}</td>${rowActs(`openRouteModal('${esc(pfx)}')`, `confirmDelPath('Delete static route ${esc(pfx)}?', ['routing','static','route','${esc(pfx)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No static routes configured</td></tr>'}</tbody></table>
@@ -836,32 +1010,15 @@ async function renderTab() {
         </div>
         <div class="card"><div class="card-title">Kernel Routing Table</div><table><thead><tr><th>Prefix</th><th>Next Hop</th><th>Interface</th><th>Source</th></tr></thead>
         <tbody>${routes.map(r => `<tr><td>${esc(r.prefix)}</td><td>${esc(r.next_hop || 'connected')}</td><td>${esc(r.interface || '-')}</td><td>${esc(r.source || '-')}</td></tr>`).join('')}</tbody></table></div>`;
-    } else if (activeTab === 'dynrouting') {
+    } else if (activeTab === 'bgp') {
       const dyn = await api('/api/v1/routing');
       const rt = (cfg && cfg.routing) || {};
       const bgps = Object.entries(rt.bgp || {});
-      const bfdPeers = Object.entries((rt.bfd || {}).peer || {});
       const pfxLists = Object.entries(rt.prefix_list || {});
       const routeMaps = Object.entries(rt.route_map || {});
-      window._bfdPeers = Object.fromEntries(bfdPeers);
+      window._bgps = Object.fromEntries(bgps);
       window._pfxLists = Object.fromEntries(pfxLists);
       window._routeMaps = Object.fromEntries(routeMaps);
-      const ospf = rt.ospf || {};
-      const rip = rt.rip || {};
-      window._bgps = Object.fromEntries(bgps);
-      const ospfv3 = rt.ospfv3 || {};
-      const ospfv3Ifs = [];
-      for (const [aid, a] of Object.entries(ospfv3.area || {})) {
-        for (const ifn of (a.interface || [])) ospfv3Ifs.push({ aid, ifn });
-      }
-      window._ospfv3 = ospfv3;
-      const igmp = rt.igmp_proxy || {};
-      const igmpIfs = Object.entries(igmp.interface || {});
-      const pim = rt.pim || {};
-      const pimRps = Object.entries(pim.rp || {});
-      window._igmpProxy = igmp; window._pim = pim;
-      window._rip = rip;
-
       const bgpNeighbors = [];
       for (const [asn, b] of bgps) {
         for (const [nip, n] of Object.entries(b.neighbor || {})) {
@@ -869,39 +1026,42 @@ async function renderTab() {
         }
       }
       window._bgpNeighbors = Object.fromEntries(bgpNeighbors.map(x => [`${x.asn}|${x.nip}`, x]));
-
-      const ospfNets = [];
-      for (const [aid, a] of Object.entries(ospf.area || {})) {
-        for (const net of (a.network || [])) ospfNets.push({ aid, net });
-      }
-
-      const ripRows = [
-        ...(rip.network || []).map(v => ({ kind: 'network', v })),
-        ...(rip.interface || []).map(v => ({ kind: 'interface', v })),
-        ...(rip.passive_interface || []).map(v => ({ kind: 'passive-interface', v })),
-        ...(rip.neighbor || []).map(v => ({ kind: 'neighbor', v })),
-      ];
-
-      c.innerHTML = `<div class="card">
-          ${cardHdr('BGP-4 Instances', `<button class="sm primary" onclick="openBgpNeighborModal()">+ Neighbor</button><button class="icon-btn primary" title="Add / Edit BGP AS" onclick="openBgpModal()">+</button>`)}
-          <table><thead><tr><th>Local AS</th><th>Router ID</th><th>Announced Networks</th><th class="act-col"></th></tr></thead>
-          <tbody>${bgps.map(([asn, b]) => `<tr><td>${esc(asn)}</td><td>${esc(b.router_id||'-')}</td><td>${esc((b.network||[]).join(', ')||'-')}</td>${rowActs(`openBgpModal('${esc(asn)}')`, `confirmDelPath('Delete BGP AS${esc(asn)}?', ['routing','bgp','${esc(asn)}'])`)}</tr>`).join('') || '<tr><td colspan="4">No BGP instances configured</td></tr>'}</tbody></table>
+      c.innerHTML = pageDesc('Configure BGP-4 and MP-BGP IPv6 autonomous systems, eBGP/iBGP neighbors, prefix-lists, and route-maps.')
+        + `<div class="card">
+          ${cardHdr('BGP-4 / MP-BGP Instances', `<button class="sm primary" onclick="openBgpNeighborModal()">+ Neighbor</button><button class="icon-btn primary" title="Add / Edit BGP AS" onclick="openBgpModal()">+</button>`)}
+          <table><thead><tr><th>Local AS</th><th>Router ID</th><th>IPv4 Networks</th><th>IPv6 Networks</th><th class="act-col"></th></tr></thead>
+          <tbody>${bgps.map(([asn, b]) => `<tr><td>${esc(asn)}</td><td>${esc(b.router_id||'-')}</td><td>${esc((b.network||[]).join(', ')||'-')}</td><td>${esc((b.ipv6_network||[]).join(', ')||'-')}</td>${rowActs(`openBgpModal('${esc(asn)}')`, `confirmDelPath('Delete BGP AS${esc(asn)}?', ['routing','bgp','${esc(asn)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No BGP instances configured</td></tr>'}</tbody></table>
           <div style="margin-top:10px;font-weight:600;font-size:12px;color:var(--muted)">BGP Neighbors</div>
           <table><thead><tr><th>Local AS</th><th>Neighbor IP</th><th>Remote AS</th><th>Multihop TTL</th><th>Description</th><th>Status</th><th class="act-col"></th></tr></thead>
           <tbody>${bgpNeighbors.map(x => `<tr><td>${esc(x.asn)}</td><td>${esc(x.nip)}</td><td>${x.n.remote_as??'-'}</td><td>${x.n.ebgp_multihop??'-'}</td><td>${esc(x.n.description||'-')}</td><td>${x.n.disable?'disabled':'enabled'}</td>${rowActs(`openBgpNeighborModal('${esc(x.asn)}','${esc(x.nip)}')`, `confirmDelPath('Delete BGP neighbor ${esc(x.nip)}?', ['routing','bgp','${esc(x.asn)}','neighbor','${esc(x.nip)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No BGP neighbors configured</td></tr>'}</tbody></table>
           <pre style="margin-top:8px">${esc(dyn.bgp)}</pre>
         </div>
         <div class="card">
-          ${cardHdr('BFD &amp; BGP Policy (Prefix-Lists / Route-Maps)', `<button class="sm primary" onclick="openBfdModal()">+ BFD Peer</button><button class="sm primary" onclick="openPfxListModal()">+ Prefix-List</button><button class="sm primary" onclick="openRouteMapModal()">+ Route-Map</button>`)}
-          <table><thead><tr><th>Type</th><th>Name / Peer</th><th>Details</th><th class="act-col"></th></tr></thead>
+          ${cardHdr('BGP Policy (Prefix-Lists &amp; Route-Maps)', `<button class="sm primary" onclick="openPfxListModal()">+ Prefix-List</button><button class="sm primary" onclick="openRouteMapModal()">+ Route-Map</button>`)}
+          <table><thead><tr><th>Type</th><th>Name</th><th>Rules</th><th class="act-col"></th></tr></thead>
           <tbody>
-            ${bfdPeers.map(([p, b]) => `<tr><td>BFD</td><td>${esc(p)}</td><td>tx=${b.min_tx_ms}ms rx=${b.min_rx_ms}ms mult=${b.multiplier}</td>${rowActs(`openBfdModal('${esc(p)}')`, `confirmDelPath('Delete BFD peer ${esc(p)}?', ['routing','bfd','peer','${esc(p)}'])`)}</tr>`).join('')}
             ${pfxLists.map(([n, pl]) => `<tr><td>Prefix-List</td><td>${esc(n)}</td><td>${Object.keys(pl.rule||{}).length} rule(s)</td>${rowActs(null, `confirmDelPath('Delete prefix-list ${esc(n)}?', ['routing','prefix-list','${esc(n)}'])`)}</tr>`).join('')}
             ${routeMaps.map(([n, rm]) => `<tr><td>Route-Map</td><td>${esc(n)}</td><td>${Object.keys(rm.rule||{}).length} rule(s)</td>${rowActs(null, `confirmDelPath('Delete route-map ${esc(n)}?', ['routing','route-map','${esc(n)}'])`)}</tr>`).join('')}
-            ${(!bfdPeers.length && !pfxLists.length && !routeMaps.length) ? '<tr><td colspan="4">No BFD peers or BGP policies configured</td></tr>' : ''}
+            ${(!pfxLists.length && !routeMaps.length) ? '<tr><td colspan="4">No BGP prefix-lists or route-maps configured</td></tr>' : ''}
           </tbody></table>
-        </div>
-        <div class="card">
+        </div>`;
+    } else if (activeTab === 'ospf') {
+      const dyn = await api('/api/v1/routing');
+      const rt = (cfg && cfg.routing) || {};
+      const ospf = rt.ospf || {};
+      const ospfv3 = rt.ospfv3 || {};
+      window._ospf = ospf;
+      window._ospfv3 = ospfv3;
+      const ospfNets = [];
+      for (const [aid, a] of Object.entries(ospf.area || {})) {
+        for (const net of (a.network || [])) ospfNets.push({ aid, net });
+      }
+      const ospfv3Ifs = [];
+      for (const [aid, a] of Object.entries(ospfv3.area || {})) {
+        for (const ifn of (a.interface || [])) ospfv3Ifs.push({ aid, ifn });
+      }
+      c.innerHTML = pageDesc('Configure OSPFv2 (IPv4) and OSPFv3 (IPv6) areas, router IDs, passive interfaces, and view live neighbor adjacencies.')
+        + `<div class="card">
           ${cardHdr('OSPFv2 Areas &amp; Networks', `<button class="sm" onclick="openOspfModal()">Edit OSPF Settings</button><button class="icon-btn primary" title="Add OSPF Area Network" onclick="openOspfAreaModal()">+</button>`)}
           <div style="color:var(--muted);margin-bottom:8px">
             Router ID: <b>${esc(ospf.router_id||'-')}</b> |
@@ -921,22 +1081,20 @@ async function renderTab() {
           </div>
           <table><thead><tr><th>Area ID</th><th>Interface</th><th class="act-col"></th></tr></thead>
           <tbody>${ospfv3Ifs.map(x => `<tr><td>${esc(x.aid)}</td><td>${esc(x.ifn)}</td>${rowActs(null, `confirmDelPath('Remove ${esc(x.ifn)} from OSPFv3 area ${esc(x.aid)}?', ['routing','ospfv3','area','${esc(x.aid)}','interface','${esc(x.ifn)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No OSPFv3 interfaces configured</td></tr>'}</tbody></table>
-        </div>
-        <div class="card">
-          ${cardHdr('Multicast Routing (IGMP Proxy &amp; PIM-SM)', `<button class="sm primary" onclick="openIgmpProxyModal()">+ IGMP Interface</button><button class="sm primary" onclick="openPimModal()">+ PIM-SM RP</button>`)}
-          <div style="color:var(--muted);margin-bottom:8px">
-            IGMP Proxy: <b>${igmp.enable?'enabled':'disabled'}</b> |
-            PIM-SM: <b>${pim.enable?'enabled':'disabled'}</b> |
-            PIM Interfaces: <b>${esc((pim.interface||[]).join(', ')||'none')}</b>
-          </div>
-          <table><thead><tr><th>Protocol</th><th>Interface / RP</th><th>Role / Groups</th><th class="act-col"></th></tr></thead>
-          <tbody>
-            ${igmpIfs.map(([ifn, ic]) => `<tr><td>IGMP Proxy</td><td>${esc(ifn)}</td><td>role=${esc(ic.role||'downstream')}</td>${rowActs(null, `confirmDelPath('Remove IGMP proxy interface ${esc(ifn)}?', ['routing','igmp-proxy','interface','${esc(ifn)}'])`)}</tr>`).join('')}
-            ${pimRps.map(([rp, rc]) => `<tr><td>PIM-SM RP</td><td>${esc(rp)}</td><td>${esc((rc.group||[]).join(', ')||'224.0.0.0/4')}</td>${rowActs(null, `confirmDelPath('Delete PIM RP ${esc(rp)}?', ['routing','pim','rp','${esc(rp)}'])`)}</tr>`).join('')}
-            ${(!igmpIfs.length && !pimRps.length) ? '<tr><td colspan="4">No IGMP proxy or PIM-SM entries configured</td></tr>' : ''}
-          </tbody></table>
-        </div>
-        <div class="card">
+        </div>`;
+    } else if (activeTab === 'rip') {
+      const dyn = await api('/api/v1/routing');
+      const rt = (cfg && cfg.routing) || {};
+      const rip = rt.rip || {};
+      window._rip = rip;
+      const ripRows = [
+        ...(rip.network || []).map(v => ({ kind: 'network', v })),
+        ...(rip.interface || []).map(v => ({ kind: 'interface', v })),
+        ...(rip.passive_interface || []).map(v => ({ kind: 'passive-interface', v })),
+        ...(rip.neighbor || []).map(v => ({ kind: 'neighbor', v })),
+      ];
+      c.innerHTML = pageDesc('Configure RIPv2 distance-vector routing timers, advertised networks, interfaces, and unicast neighbors.')
+        + `<div class="card">
           ${cardHdr('RIPv2', `<button class="icon-btn primary" title="Configure / Add RIPv2" onclick="openRipModal()">+</button>`)}
           <div style="color:var(--muted);margin-bottom:8px">
             Update Interval: <b>${rip.update_interval??30}s</b> |
@@ -947,11 +1105,42 @@ async function renderTab() {
           <tbody>${ripRows.map(x => `<tr><td>${esc(x.kind)}</td><td>${esc(x.v)}</td>${rowActs(null, `confirmDelPath('Delete RIP ${esc(x.kind)} ${esc(x.v)}?', ['routing','rip','${esc(x.kind)}','${esc(x.v)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No RIPv2 networks, interfaces, or neighbors configured</td></tr>'}</tbody></table>
           <pre style="margin-top:8px">${esc(dyn.rip)}</pre>
         </div>`;
+    } else if (activeTab === 'bfd') {
+      const rt = (cfg && cfg.routing) || {};
+      const bfdPeers = Object.entries((rt.bfd || {}).peer || {});
+      window._bfdPeers = Object.fromEntries(bfdPeers);
+      c.innerHTML = pageDesc('Configure Bidirectional Forwarding Detection (RFC 5880) sub-second liveness peers for fast routing failover.')
+        + `<div class="card">
+          ${cardHdr('BFD (RFC 5880) Fast Failover Peers', `<button class="icon-btn primary" title="Add BFD Peer" onclick="openBfdModal()">+</button>`)}
+          <table><thead><tr><th>Peer IP</th><th>Min TX (ms)</th><th>Min RX (ms)</th><th>Multiplier</th><th>Source IP</th><th>Status</th><th class="act-col"></th></tr></thead>
+          <tbody>${bfdPeers.map(([p, b]) => `<tr><td>${esc(p)}</td><td>${b.min_tx_ms}</td><td>${b.min_rx_ms}</td><td>${b.multiplier}</td><td>${esc(b.source_address||'auto')}</td><td>${b.disable?'disabled':'enabled'}</td>${rowActs(`openBfdModal('${esc(p)}')`, `confirmDelPath('Delete BFD peer ${esc(p)}?', ['routing','bfd','peer','${esc(p)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No BFD peers configured</td></tr>'}</tbody></table>
+        </div>`;
+    } else if (activeTab === 'multicast') {
+      const rt = (cfg && cfg.routing) || {};
+      const igmp = rt.igmp_proxy || {};
+      const igmpIfs = Object.entries(igmp.interface || {});
+      const pim = rt.pim || {};
+      const pimRps = Object.entries(pim.rp || {});
+      window._igmpProxy = igmp; window._pim = pim;
+      c.innerHTML = pageDesc('Configure IGMPv2/v3 multicast proxying across subnets and PIM-SM sparse-mode Rendezvous Points.')
+        + `<div class="card">
+          ${cardHdr('IGMP Proxy (RFC 2236 / RFC 3376)', `<button class="icon-btn primary" title="Add IGMP Proxy Interface" onclick="openIgmpProxyModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">Status: <b>${igmp.enable?'enabled':'disabled'}</b></div>
+          <table><thead><tr><th>Interface</th><th>Role</th><th>Alt Subnets</th><th>TTL Threshold</th><th class="act-col"></th></tr></thead>
+          <tbody>${igmpIfs.map(([ifn, ic]) => `<tr><td>${esc(ifn)}</td><td>${esc(ic.role||'downstream')}</td><td>${esc((ic.alt_subnet||[]).join(', ')||'-')}</td><td>${ic.threshold??1}</td>${rowActs(null, `confirmDelPath('Remove IGMP proxy interface ${esc(ifn)}?', ['routing','igmp-proxy','interface','${esc(ifn)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No IGMP proxy interfaces configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('PIM-SM Multicast Routing (RFC 7761)', `<button class="icon-btn primary" title="Configure PIM-SM / Add RP" onclick="openPimModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">Status: <b>${pim.enable?'enabled':'disabled'}</b> | PIM Interfaces: <b>${esc((pim.interface||[]).join(', ')||'none')}</b> | SPT Threshold: <b>${pim.spt_threshold??'-'}</b></div>
+          <table><thead><tr><th>Rendezvous Point (RP)</th><th>Multicast Group CIDRs</th><th class="act-col"></th></tr></thead>
+          <tbody>${pimRps.map(([rp, rc]) => `<tr><td>${esc(rp)}</td><td>${esc((rc.group||[]).join(', ')||'224.0.0.0/4')}</td>${rowActs(null, `confirmDelPath('Delete PIM RP ${esc(rp)}?', ['routing','pim','rp','${esc(rp)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No PIM-SM RPs configured</td></tr>'}</tbody></table>
+        </div>`;
     } else if (activeTab === 'ipv6') {
       const ipv6 = (cfg && cfg.routing && cfg.routing.ipv6) || {};
       const ras = Object.entries(ipv6.ra || {});
       const pds = Object.entries(ipv6.dhcpv6_pd || {});
-      c.innerHTML = `<div class="card">
+      c.innerHTML = pageDesc('Configure IPv6 Router Advertisements (SLAAC prefixes) and DHCPv6 Prefix Delegation (PD) on WAN interfaces.')
+        + `<div class="card">
           ${cardHdr('IPv6 Router Advertisements (RA)', `<button class="icon-btn primary" title="Add IPv6 RA / PD" onclick="openIpv6Modal()">+</button>`)}
           <table><thead><tr><th>Interface</th><th>Prefixes</th><th class="act-col"></th></tr></thead>
           <tbody>${ras.map(([i, r]) => `<tr><td>${esc(i)}</td><td>${esc((r.prefix||[]).join(', ')||'-')}</td>${rowActs(null, `confirmDelPath('Delete IPv6 RA on ${esc(i)}?', ['routing','ipv6','ra','${esc(i)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No IPv6 RA configured</td></tr>'}</tbody></table>
@@ -970,7 +1159,8 @@ async function renderTab() {
       }
       window._wgCfg = Object.fromEntries(wgCfg);
       window._wgPeers = Object.fromEntries(wgPeers.map(x => [`${x.ifn}|${x.pn}`, x]));
-      c.innerHTML = `<div class="card">
+      c.innerHTML = pageDesc('Manage WireGuard VPN tunnel interfaces, X25519 keys, remote peers, and inspect live handshake status.')
+        + `<div class="card">
           ${cardHdr('WireGuard Interfaces', `<button class="sm" onclick="genWgKey()">Keygen</button><button class="icon-btn primary" title="Add WireGuard" onclick="openWgModal()">+</button>`)}
           <pre id="wg-keygen-out" class="hidden" style="margin-bottom:8px"></pre>
           <table><thead><tr><th>Interface</th><th>Addresses</th><th>Port</th><th>MTU</th><th class="act-col"></th></tr></thead>
@@ -988,16 +1178,43 @@ async function renderTab() {
       const ikeGrps = Object.entries(ips.ike_group || {});
       const espGrps = Object.entries(ips.esp_group || {});
       const ipsPeers = Object.entries((ips.site_to_site || {}).peer || {});
+      window._ikeGrps = Object.fromEntries(ikeGrps);
+      window._espGrps = Object.fromEntries(espGrps);
       window._ipsPeers = Object.fromEntries(ipsPeers);
-      c.innerHTML = `<div class="card">
-          ${cardHdr('IPsec IKE / ESP Groups &amp; Site-to-Site Peers', `<button class="sm primary" onclick="openIkeModal()">+ IKE Group</button><button class="sm primary" onclick="openEspModal()">+ ESP Group</button><button class="icon-btn primary" title="Add IPsec Peer" onclick="openIpsecPeerModal()">+</button>`)}
-          <div style="color:var(--muted);margin-bottom:8px">
-            IKE Groups: ${ikeGrps.map(([n,g])=>`${esc(n)} (${esc(g.key_exchange||'ikev2')})`).join(', ') || 'none'} |
-            ESP Groups: ${espGrps.map(([n,g])=>`${esc(n)} (pfs ${esc(g.pfs||'disable')})`).join(', ') || 'none'}
-          </div>
+      const fmtIkeProps = g => Object.entries(g.proposal || {}).map(([id, p]) => `#${id}: ${p.encryption||'aes256'}/${p.hash||'sha256'}/dh${p.dh_group??19}`).join(', ') || '-';
+      const fmtEspProps = g => Object.entries(g.proposal || {}).map(([id, p]) => `#${id}: ${p.encryption||'aes256'}/${p.hash||'sha256'}`).join(', ') || '-';
+      c.innerHTML = pageDesc('Configure IKEv2 Phase-1 groups, ESP Phase-2 transforms, site-to-site IPsec peers, and view active Security Associations.')
+        + `<div class="card">
+          ${cardHdr('IKE Groups', `<button class="icon-btn primary" title="Add IKE Group" onclick="openIkeModal()">+</button>`)}
+          <table><thead><tr><th>Name</th><th>Version</th><th>Lifetime</th><th>Proposals</th><th class="act-col"></th></tr></thead>
+          <tbody>${ikeGrps.map(([n, g]) => `<tr><td>${esc(n)}</td><td>${esc(g.key_exchange||'ikev2')}</td><td>${g.lifetime||28800}s</td><td>${esc(fmtIkeProps(g))}</td>${rowActs(`openIkeModal('${esc(n)}')`, `confirmDelPath('Delete IKE group ${esc(n)}?', ['vpn','ipsec','ike-group','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No IKE groups configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('ESP Groups', `<button class="icon-btn primary" title="Add ESP Group" onclick="openEspModal()">+</button>`)}
+          <table><thead><tr><th>Name</th><th>PFS</th><th>Lifetime</th><th>Proposals</th><th class="act-col"></th></tr></thead>
+          <tbody>${espGrps.map(([n, g]) => `<tr><td>${esc(n)}</td><td>${esc(g.pfs||'disable')}</td><td>${g.lifetime||3600}s</td><td>${esc(fmtEspProps(g))}</td>${rowActs(`openEspModal('${esc(n)}')`, `confirmDelPath('Delete ESP group ${esc(n)}?', ['vpn','ipsec','esp-group','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No ESP groups configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('IPsec Site-to-Site Peers', `<button class="icon-btn primary" title="Add IPsec Peer" onclick="openIpsecPeerModal()">+</button>`)}
           <table><thead><tr><th>Peer</th><th>Local</th><th>IKE / ESP</th><th>Tunnels</th><th class="act-col"></th></tr></thead>
           <tbody>${ipsPeers.map(([n, p]) => `<tr><td>${esc(n)}</td><td>${esc(p.local_address||'-')}</td><td>${esc(p.ike_group||'-')} / ${esc(p.default_esp_group||'-')}</td><td>${Object.keys(p.tunnel||{}).length}</td>${rowActs(`openIpsecPeerModal('${esc(n)}')`, `confirmDelPath('Delete IPsec peer ${esc(n)}?', ['vpn','ipsec','site-to-site','peer','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No IPsec peers</td></tr>'}</tbody></table>
           <pre style="margin-top:8px">${esc(ipsec.status)}</pre>
+        </div>`;
+    } else if (activeTab === 'gre' || activeTab === 'vti' || activeTab === 'vxlan') {
+      const tunCfg = Object.entries((cfg && cfg.interfaces && cfg.interfaces.tunnel) || {});
+      window._tunCfg = Object.fromEntries(tunCfg);
+      const filtered = tunCfg.filter(([, t]) => (t.encapsulation || 'gre') === activeTab);
+      const titleMap = { gre: 'GRE Tunnels', vti: 'VTI (IPsec Route-Based) Tunnels', vxlan: 'VXLAN Overlay Tunnels' };
+      const descMap = {
+        gre: 'Configure Generic Routing Encapsulation (GRE) point-to-point Layer-3 overlay tunnels.',
+        vti: 'Configure Virtual Tunnel Interfaces (VTI) for route-based IPsec site-to-site VPNs.',
+        vxlan: 'Configure VXLAN Layer-2-over-UDP overlay tunnels using Virtual Network Identifiers (VNI).'
+      };
+      c.innerHTML = pageDesc(descMap[activeTab])
+        + `<div class="card">
+          ${cardHdr(titleMap[activeTab], `<button class="icon-btn primary" title="Add ${activeTab.toUpperCase()} Tunnel" onclick="openTunnelModal('', '${activeTab}')">+</button>`)}
+          <table><thead><tr><th>Interface</th><th>Local IP</th><th>Remote IP</th><th>Addresses</th><th>Key / VNI</th><th>Port</th><th>MTU</th><th>State</th><th class="act-col"></th></tr></thead>
+          <tbody>${filtered.map(([n, t]) => `<tr><td>${esc(n)}</td><td>${esc(t.local_ip||'-')}</td><td>${esc(t.remote_ip||'-')}</td><td>${esc((t.address||[]).join(', ')||'-')}</td><td>${t.vni ?? t.key ?? '-'}</td><td>${t.port ?? '-'}</td><td>${t.mtu||'-'}</td><td>${t.disable?'<span class="pill warn">disabled</span>':'<span class="pill ok">enabled</span>'}</td>${rowActs(`openTunnelModal('${esc(n)}')`, `confirmDelPath('Delete tunnel ${esc(n)}?', ['interfaces','tunnel','${esc(n)}'])`)}</tr>`).join('') || `<tr><td colspan="9">No ${activeTab.toUpperCase()} tunnels configured</td></tr>`}</tbody></table>
         </div>`;
     } else if (activeTab === 'qos') {
       const qos = await api('/api/v1/qos');
@@ -1007,13 +1224,10 @@ async function renderTab() {
       for (const [ifn, q] of qosCfg) {
         for (const [ip, h] of Object.entries(q.host || {})) qosHosts.push({ ifn, ip, h });
       }
-      const nf = svc.netflow || {};
-      const met = svc.metrics || {};
-      const snmp = svc.snmp || {};
       window._qosCfg = Object.fromEntries(qosCfg);
       window._qosHosts = Object.fromEntries(qosHosts.map(x => [`${x.ifn}|${x.ip}`, x]));
-      window._nfCfg = nf; window._metCfg = met; window._snmpCfg = snmp;
-      c.innerHTML = `<div class="card">
+      c.innerHTML = pageDesc('Manage SQM/CAKE interface traffic shaping for bufferbloat control and per-host HTB bandwidth ceilings.')
+        + `<div class="card">
           ${cardHdr('SQM / CAKE QoS', `<button class="icon-btn primary" title="Add QoS Interface" onclick="openQosModal()">+</button>`)}
           <table><thead><tr><th>Interface</th><th>Download (Mbps)</th><th>Upload (Mbps)</th><th>Overhead</th><th class="act-col"></th></tr></thead>
           <tbody>${qosCfg.map(([i, q]) => `<tr><td>${esc(i)}</td><td>${q.download_mbps||'-'}</td><td>${q.upload_mbps||'-'}</td><td>${q.overhead??'-'}</td>${rowActs(`openQosModal('${esc(i)}')`, `confirmDelPath('Delete QoS on ${esc(i)}?', ['service','qos','interface','${esc(i)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No QoS policies configured</td></tr>'}</tbody></table>
@@ -1023,46 +1237,40 @@ async function renderTab() {
           <table><thead><tr><th>Interface</th><th>Host IP</th><th>Down / Ceil</th><th>Up / Ceil</th><th class="act-col"></th></tr></thead>
           <tbody>${qosHosts.map(x => `<tr><td>${esc(x.ifn)}</td><td>${esc(x.ip)}</td><td>${x.h.download_mbps||'-'} / ${x.h.ceil_download_mbps||'-'} Mbps</td><td>${x.h.upload_mbps||'-'} / ${x.h.ceil_upload_mbps||'-'} Mbps</td>${rowActs(`openQosHostModal('${esc(x.ifn)}|${esc(x.ip)}')`, `confirmDelPath('Delete QoS host ${esc(x.ip)}?', ['service','qos','interface','${esc(x.ifn)}','host','${esc(x.ip)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No per-host HTB limits</td></tr>'}</tbody></table>
           <pre style="margin-top:8px">${esc(qos.status)}</pre>
+        </div>`;
+    } else if (activeTab === 'telemetry') {
+      const svc = (cfg && cfg.service) || {};
+      const nf = svc.netflow || {};
+      const met = svc.metrics || {};
+      const snmp = svc.snmp || {};
+      window._nfCfg = nf; window._metCfg = met; window._snmpCfg = snmp;
+      c.innerHTML = pageDesc('Configure NetFlow/IPFIX flow export, Prometheus /metrics scraping, and SNMPv2c/v3 monitoring agents.')
+        + `<div class="card">
+          ${cardHdr('NetFlow / IPFIX Exporter', `<button class="icon-btn primary" title="Configure NetFlow" onclick="openNetflowModal()">&#x270E;</button>`)}
+          <table><thead><tr><th>Collectors</th><th>Version</th><th>Export Interval</th><th class="act-col"></th></tr></thead>
+          <tbody><tr><td>${esc((nf.collectors||[]).join(', ')||'disabled')}</td><td>${esc(nf.version||'ipfix')}</td><td>${nf.interval_secs||30}s</td>${rowActs('openNetflowModal()', `confirmDelPath('Reset NetFlow config?', ['service','netflow'])`)}</tr></tbody></table>
         </div>
         <div class="card">
-          ${cardHdr('Telemetry: NetFlow / Prometheus / SNMP', `<button class="sm primary" onclick="openNetflowModal()">NetFlow</button><button class="sm primary" onclick="openMetricsModal()">Metrics</button><button class="sm primary" onclick="openSnmpModal()">SNMP</button>`)}
-          <div style="color:var(--muted);line-height:1.7">
-            <b>NetFlow:</b> ${esc((nf.collectors||[]).join(', ')||'disabled')} (${esc(nf.version||'ipfix')}, ${nf.interval_secs||30}s)<br/>
-            <b>Prometheus Metrics:</b> ${met.enable ? `enabled on ${esc(met.listen_address||'0.0.0.0')}:${met.port||9100}` : 'disabled'}<br/>
-            <b>SNMP:</b> port ${snmp.port||161} | communities: ${esc(Object.keys(snmp.community||{}).join(', ')||'none')} | v3 users: ${esc(Object.keys(snmp.v3?.user||{}).join(', ')||'none')}
-          </div>
+          ${cardHdr('Prometheus Metrics Endpoint', `<button class="icon-btn primary" title="Configure Prometheus Metrics" onclick="openMetricsModal()">&#x270E;</button>`)}
+          <table><thead><tr><th>Status</th><th>Listen Address</th><th>Port</th><th class="act-col"></th></tr></thead>
+          <tbody><tr><td>${met.enable ? '<span class="pill ok">enabled</span>' : '<span class="pill warn">disabled</span>'}</td><td>${esc(met.listen_address||'0.0.0.0')}</td><td>${met.port||9100}</td>${rowActs('openMetricsModal()', `confirmDelPath('Reset Prometheus metrics config?', ['service','metrics'])`)}</tr></tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('SNMPv2c / SNMPv3 Agent', `<button class="icon-btn primary" title="Configure SNMP" onclick="openSnmpModal()">&#x270E;</button>`)}
+          <table><thead><tr><th>Port</th><th>v2c Communities</th><th>v3 Users</th><th class="act-col"></th></tr></thead>
+          <tbody><tr><td>${snmp.port||161}</td><td>${esc(Object.keys(snmp.community||{}).join(', ')||'none')}</td><td>${esc(Object.keys(snmp.v3?.user||{}).join(', ')||'none')}</td>${rowActs('openSnmpModal()', `confirmDelPath('Reset SNMP config?', ['service','snmp'])`)}</tr></tbody></table>
         </div>`;
-    } else if (activeTab === 'services') {
+    } else if (activeTab === 'ddns') {
       const svc = (cfg && cfg.service) || {};
-      const vrrpGrps = Object.entries((svc.vrrp || {}).group || {});
-      const cts = svc.conntrack_sync || {};
       const ddns = Object.entries(svc.ddns || {});
-      const nw = Object.entries((svc.netwatch || {}).host || {});
       const mdns = (svc.mdns || {}).repeater || {};
       const ssdp = svc.ssdp_relay || {};
-      window._vrrpGrps = Object.fromEntries(vrrpGrps);
-      window._ctsCfg = cts;
       window._ddnsCfg = Object.fromEntries(ddns);
-      window._nwCfg = Object.fromEntries(nw);
-      c.innerHTML = `<div class="card">
-          ${cardHdr('VRRP High Availability', `<button class="icon-btn primary" title="Add VRRP Group" onclick="openVrrpModal()">+</button>`)}
-          <table><thead><tr><th>Group</th><th>Interface</th><th>VRID</th><th>Priority</th><th>Virtual IPs</th><th class="act-col"></th></tr></thead>
-          <tbody>${vrrpGrps.map(([n, g]) => `<tr><td>${esc(n)}</td><td>${esc(g.interface||'-')}</td><td>${g.vrid??'-'}</td><td>${g.priority??100}</td><td>${esc((g.virtual_address||[]).join(', ')||'-')}</td>${rowActs(`openVrrpModal('${esc(n)}')`, `confirmDelPath('Delete VRRP group ${esc(n)}?', ['service','vrrp','group','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No VRRP groups</td></tr>'}</tbody></table>
-        </div>
-        <div class="card">
-          ${cardHdr('Stateful Conntrack HA Sync', `<button class="icon-btn primary" title="Configure Conntrack Sync" onclick="openConntrackSyncModal()">✎</button>`)}
-          <table><thead><tr><th>Enabled</th><th>Interface</th><th>Peer</th><th>Port</th><th>Interval</th><th class="act-col"></th></tr></thead>
-          <tbody><tr><td>${cts.enable ? 'yes' : 'no'}</td><td>${esc(cts.interface||'any')}</td><td>${esc(cts.peer_address||'225.0.0.50 (mcast)')}</td><td>${cts.port??3780}</td><td>${cts.sync_interval_secs??1}s</td>${rowActs('openConntrackSyncModal()', `confirmDelPath('Reset conntrack-sync?', ['service','conntrack-sync'])`)}</tr></tbody></table>
-        </div>
-        <div class="card">
+      c.innerHTML = pageDesc('Configure Dynamic DNS updaters for dynamic WAN IPs and local mDNS/SSDP multicast discovery relays across VLANs.')
+        + `<div class="card">
           ${cardHdr('Dynamic DNS (DDNS)', `<button class="icon-btn primary" title="Add DDNS" onclick="openDdnsModal()">+</button>`)}
           <table><thead><tr><th>Name</th><th>Provider</th><th>Hostname</th><th>Interface</th><th class="act-col"></th></tr></thead>
           <tbody>${ddns.map(([n, d]) => `<tr><td>${esc(n)}</td><td>${esc(d.provider)}</td><td>${esc(d.hostname||'-')}</td><td>${esc(d.interface||'auto')}</td>${rowActs(`openDdnsModal('${esc(n)}')`, `confirmDelPath('Delete DDNS ${esc(n)}?', ['service','ddns','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No DDNS profiles</td></tr>'}</tbody></table>
-        </div>
-        <div class="card">
-          ${cardHdr('Netwatch Health Probes', `<button class="icon-btn primary" title="Add Netwatch Host" onclick="openNetwatchModal()">+</button>`)}
-          <table><thead><tr><th>Host</th><th>Mode</th><th>Interval / Timeout</th><th>Description</th><th class="act-col"></th></tr></thead>
-          <tbody>${nw.map(([h, c2]) => `<tr><td>${esc(h)}</td><td>${esc(c2.mode)} ${c2.port?':'+c2.port:''}</td><td>${c2.interval_secs}s / ${c2.timeout_secs}s</td><td>${esc(c2.description||'-')}</td>${rowActs(`openNetwatchModal('${esc(h)}')`, `confirmDelPath('Delete Netwatch ${esc(h)}?', ['service','netwatch','host','${esc(h)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No Netwatch hosts</td></tr>'}</tbody></table>
         </div>
         <div class="card">
           ${cardHdr('mDNS Repeater &amp; SSDP Relay', `<button class="sm primary" onclick="openRelayModal('mdns')">+ mDNS</button><button class="sm primary" onclick="openRelayModal('ssdp-relay')">+ SSDP</button>`)}
@@ -1071,15 +1279,35 @@ async function renderTab() {
             <b>SSDP Relay:</b> ${ssdp.disable?'disabled':'enabled'} on [${esc((ssdp.interface||[]).join(', ')||'none')}]
           </div>
         </div>`;
+    } else if (activeTab === 'vrrp') {
+      const svc = (cfg && cfg.service) || {};
+      const vrrpGrps = Object.entries((svc.vrrp || {}).group || {});
+      window._vrrpGrps = Object.fromEntries(vrrpGrps);
+      c.innerHTML = pageDesc('Configure VRRP active/standby virtual router groups and shared virtual gateway IP addresses.')
+        + `<div class="card">
+          ${cardHdr('VRRP High Availability', `<button class="icon-btn primary" title="Add VRRP Group" onclick="openVrrpModal()">+</button>`)}
+          <table><thead><tr><th>Group</th><th>Interface</th><th>VRID</th><th>Priority</th><th>Virtual IPs</th><th class="act-col"></th></tr></thead>
+          <tbody>${vrrpGrps.map(([n, g]) => `<tr><td>${esc(n)}</td><td>${esc(g.interface||'-')}</td><td>${g.vrid??'-'}</td><td>${g.priority??100}</td><td>${esc((g.virtual_address||[]).join(', ')||'-')}</td>${rowActs(`openVrrpModal('${esc(n)}')`, `confirmDelPath('Delete VRRP group ${esc(n)}?', ['service','vrrp','group','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No VRRP groups</td></tr>'}</tbody></table>
+        </div>`;
+    } else if (activeTab === 'conntracksync') {
+      const svc = (cfg && cfg.service) || {};
+      const cts = svc.conntrack_sync || {};
+      window._ctsCfg = cts;
+      c.innerHTML = pageDesc('Replicate stateful firewall conntrack sessions to a standby HA peer for seamless failover without dropping active flows.')
+        + `<div class="card">
+          ${cardHdr('Stateful Conntrack HA Sync', `<button class="icon-btn primary" title="Configure Conntrack Sync" onclick="openConntrackSyncModal()">&#x270E;</button>`)}
+          <table><thead><tr><th>Enabled</th><th>Interface</th><th>Peer</th><th>Port</th><th>Interval</th><th class="act-col"></th></tr></thead>
+          <tbody><tr><td>${cts.enable ? 'yes' : 'no'}</td><td>${esc(cts.interface||'any')}</td><td>${esc(cts.peer_address||'225.0.0.50 (mcast)')}</td><td>${cts.port??3780}</td><td>${cts.sync_interval_secs??1}s</td>${rowActs('openConntrackSyncModal()', `confirmDelPath('Reset conntrack-sync?', ['service','conntrack-sync'])`)}</tr></tbody></table>
+        </div>`;
     } else if (activeTab === 'system') {
       const sys = (cfg && cfg.system) || {};
-      const dns = ((cfg && cfg.service) || {}).dns_forwarder || {};
       const users = Object.entries((sys.login || {}).user || {});
       const syslogHosts = Object.entries((sys.syslog || {}).host || {});
       const apiCfg = ((cfg && cfg.service) || {}).api || {};
       const acmeSt = await api('/api/v1/acme').catch(() => null);
-      window._sysCfg = sys; window._apiCfg = apiCfg; window._dnsCfg = dns; window._acmeSt = acmeSt;
-      c.innerHTML = `<div class="card">
+      window._sysCfg = sys; window._apiCfg = apiCfg; window._acmeSt = acmeSt;
+      c.innerHTML = pageDesc('Manage router hostname, NTP/timezone, SSH, Web API & ACME TLS certificates, login users, banners, and remote syslog.')
+        + `<div class="card">
           ${cardHdr('System Identity, NTP, SSH &amp; Web API', `<button class="sm primary" onclick="openSysModal()">Edit System</button><button class="sm primary" onclick="openBannerModal()">Banners</button><button class="sm primary" onclick="openApiModal()">Web API</button><button class="sm primary" onclick="openAcmeModal()">ACME TLS</button>`)}
           <div style="color:var(--muted);line-height:1.8">
             <b>Hostname:</b> ${esc(sys.host_name||'bramble')} | <b>Domain:</b> ${esc(sys.domain_name||'-')} | <b>Time Zone:</b> ${esc(sys.time_zone||'UTC')}<br/>
@@ -1087,16 +1315,6 @@ async function renderTab() {
             <b>Web API:</b> ${apiCfg.enable?'enabled':'disabled'} on ${esc(apiCfg.listen_address||'0.0.0.0')}:${apiCfg.port||8443}<br/>
             <b>ACME TLS:</b> ${apiCfg.acme?.enable ? `enabled (${esc((apiCfg.acme.domain||[]).join(', ')||'-')}) — ${acmeSt?.has_certificate ? '<span style="color:var(--ok)">cert active</span>' : 'pending'}${acmeSt?.last_error ? ` (${esc(acmeSt.last_error)})` : ''}` : 'disabled'}
           </div>
-        </div>
-        <div class="card">
-          ${cardHdr('DNS Forwarder', `<button class="icon-btn primary" title="Configure DNS Forwarder" onclick="openDnsFwdModal()">+</button>`)}
-          <div style="color:var(--muted);margin-bottom:8px"><b>Register DHCP Leases:</b> ${dns.register_dhcp_leases ? 'enabled' : 'disabled'}</div>
-          <table><thead><tr><th>Type</th><th>IP Address</th><th class="act-col"></th></tr></thead>
-          <tbody>
-            ${(dns.listen_address||[]).map(ip => `<tr><td>Listen IP</td><td>${esc(ip)}</td>${rowActs(null, `confirmDelPath('Remove DNS listen IP ${esc(ip)}?', ['service','dns-forwarder','listen-address','${esc(ip)}'])`)}</tr>`).join('')}
-            ${(dns.upstream||[]).map(ip => `<tr><td>Upstream</td><td>${esc(ip)}</td>${rowActs(null, `confirmDelPath('Remove DNS upstream ${esc(ip)}?', ['service','dns-forwarder','upstream','${esc(ip)}'])`)}</tr>`).join('')}
-            ${(!(dns.listen_address||[]).length && !(dns.upstream||[]).length) ? '<tr><td colspan="3">No DNS forwarder addresses configured</td></tr>' : ''}
-          </tbody></table>
         </div>
         <div class="card">
           ${cardHdr('Login Users &amp; SSH Keys', `<button class="icon-btn primary" title="Add / Edit User" onclick="openUserModal()">+</button>`)}
@@ -1110,29 +1328,38 @@ async function renderTab() {
         </div>`;
     } else if (activeTab === 'diag') {
       const ifOpts = (window._allIfs && window._allIfs.length) ? window._allIfs : ['eth0'];
-      c.innerHTML = `<div class="card"><div class="card-title">Network Diagnostics</div>
-        <div class="form-row"><input id="diag-host" placeholder="Host or IP (e.g. 1.1.1.1)" value="1.1.1.1" /><button class="primary" onclick="runDiag('ping')">Ping</button><button onclick="runDiag('traceroute')">Traceroute</button></div>
+      c.innerHTML = pageDesc('Run live connectivity tests (Ping, Traceroute) and download interface packet captures (.pcap) directly from the router.')
+        + `<div class="card"><div class="card-title">Network Diagnostics (Ping &amp; Traceroute)</div>
+        <div style="color:var(--muted);font-size:12px;margin-bottom:8px">Test reachability, round-trip latency, and packet loss (Ping) or trace the hop-by-hop L3 path (Traceroute) from this router to a destination host or IP.</div>
+        <div class="form-row" style="align-items:flex-end">
+          <div class="modal-field" style="flex:1;min-width:220px"><label for="diag-host">Target Host or IP</label><input id="diag-host" placeholder="Host or IP (e.g. 1.1.1.1)" value="1.1.1.1" /></div>
+          <button class="primary" onclick="runDiag('ping')">Ping</button><button onclick="runDiag('traceroute')">Traceroute</button>
+        </div>
         <pre id="diag-out" style="margin-top:10px">Ready.</pre></div>
         <div class="card"><div class="card-title">Packet Capture (.pcap Export)</div>
-        <div class="form-row">
-          <select id="pcap-if" style="max-width:140px">${ifOpts.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>
-          <input id="pcap-flt" placeholder="Filter (e.g. tcp port 443 or icmp)" />
-          <input id="pcap-max" type="number" value="200" min="1" max="2000" style="max-width:95px" title="Max packets" />
-          <input id="pcap-dur" type="number" value="5" min="1" max="30" style="max-width:85px" title="Duration (seconds)" />
+        <div style="color:var(--muted);font-size:12px;margin-bottom:8px">Capture live Ethernet frames on a router interface with optional protocol, port, or host filtering and download a standard <code>.pcap</code> file for Wireshark or <code>tcpdump</code>.</div>
+        <div class="form-row" style="align-items:flex-end">
+          <div class="modal-field" style="min-width:130px"><label for="pcap-if">Interface</label><select id="pcap-if">${ifOpts.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select></div>
+          <div class="modal-field" style="flex:1;min-width:200px"><label for="pcap-flt">Capture Filter (optional)</label><input id="pcap-flt" placeholder="e.g. tcp port 443 or icmp" /></div>
+          <div class="modal-field" style="width:120px"><label for="pcap-max">Max Packets</label><input id="pcap-max" type="number" value="200" min="1" max="2000" title="Max packets (1-2000)" /></div>
+          <div class="modal-field" style="width:110px"><label for="pcap-dur">Duration (sec)</label><input id="pcap-dur" type="number" value="5" min="1" max="30" title="Duration in seconds (1-30)" /></div>
           <button class="primary" onclick="downloadPcap()">Capture &amp; Download .pcap</button>
         </div>
         <pre id="pcap-out" style="margin-top:10px">Select an interface and click Capture &amp; Download .pcap.</pre></div>`;
     } else if (activeTab === 'config') {
       const run = await api('/api/v1/config');
-      c.innerHTML = `<div class="card"><div class="card-title">Uncommitted Diff</div><pre>${(cand && cand.diff) || '(no uncommitted changes)'}</pre></div>
+      c.innerHTML = pageDesc('Review staged candidate diffs before committing and inspect the full committed running configuration.')
+        + `<div class="card"><div class="card-title">Uncommitted Diff</div><pre>${(cand && cand.diff) || '(no uncommitted changes)'}</pre></div>
         <div class="card"><div class="card-title">Running Configuration (rev ${run.revision})</div><pre>${run.curly}</pre></div>`;
     } else if (activeTab === 'history') {
       const hist = await api('/api/v1/config/history');
-      c.innerHTML = `<div class="card"><div class="card-title">Commit History</div><table><thead><tr><th>Revision</th><th>Timestamp</th><th>Changes (Diff)</th><th>Action</th></tr></thead>
+      c.innerHTML = pageDesc('Browse previous committed configuration revisions, inspect their diffs, and roll back to an earlier revision.')
+        + `<div class="card"><div class="card-title">Commit History</div><table><thead><tr><th>Revision</th><th>Timestamp</th><th>Changes (Diff)</th><th>Action</th></tr></thead>
         <tbody>${hist.slice().reverse().map(h => `<tr><td>${h.revision}</td><td style="white-space:nowrap">${new Date(h.timestamp*1000).toISOString()}</td><td><pre style="max-height:140px;overflow:auto;margin:0">${esc(h.diff || '(no changes)')}</pre></td><td><button onclick="rollbackRev(${h.revision})">Rollback</button></td></tr>`).join('') || '<tr><td colspan="4">No commits yet</td></tr>'}</tbody></table></div>`;
     } else if (activeTab === 'logs') {
       const logs = await api('/api/v1/logs');
-      c.innerHTML = `<div class="card"><div class="card-title">System Log Ring Buffer</div><pre>${logs.map(l => `${new Date(l.timestamp*1000).toISOString()} [${l.level}] ${l.facility}: ${l.message}`).join('\n') || 'No logs yet.'}</pre></div>`;
+      c.innerHTML = pageDesc('Inspect the in-memory system log ring buffer across dataplane, routing, VPN, firewall, and service events.')
+        + `<div class="card"><div class="card-title">System Log Ring Buffer</div><pre>${logs.map(l => `${new Date(l.timestamp*1000).toISOString()} [${l.level}] ${l.facility}: ${l.message}`).join('\n') || 'No logs yet.'}</pre></div>`;
     }
   } catch (e) {
     if (e.message !== 'Unauthorized') c.innerHTML = `<div class="card" style="color:var(--err)">Error: ${e.message}</div>`;
@@ -1148,6 +1375,9 @@ function selFld(label, id, cur, opts, cls = '', emptyLabel = '') {
   const list = (opts || []).map(o => typeof o === 'string' ? [o, o] : o);
   const items = (emptyLabel ? [[ '', emptyLabel ]] : []).concat(list);
   return `<div class="modal-field ${cls}"><label>${label}</label><select id="${id}">${items.map(([v, t]) => `<option value="${esc(v)}" ${String(cur)===String(v)?'selected':''}>${esc(t)}</option>`).join('')}</select></div>`;
+}
+function chkFld(label, id, checked = false, cls = 'full') {
+  return `<div class="modal-field ${cls}"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;text-transform:none;color:var(--text)"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''} style="width:auto"/> ${label}</label></div>`;
 }
 function chkList(label, clsName, selectedArr, opts, cls = 'full') {
   const sel = new Set(selectedArr || []);
@@ -1324,16 +1554,20 @@ function openFwRuleModal(key = '') {
     + fld('Source Address', 'm-pr-saddr', r.source?.address || '', 'CIDR or any')
     + fld('Source Port(s)', 'm-pr-sport', (r.source?.port || []).join(','), 'e.g. 80,443')
     + selFld('Source FQDN (opt)', 'm-pr-sfqdn', r.source?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
+    + selFld('Source EDL (opt)', 'm-pr-sedl', r.source?.edl || '', Object.keys(window._fwEdl || {}), '', 'none')
+    + selFld('Source GeoIP (opt)', 'm-pr-sgeo', r.source?.geoip || '', Object.keys(window._fwGeo || {}), '', 'none')
     + fld('Dest Address', 'm-pr-daddr', r.destination?.address || '', 'CIDR or any')
     + fld('Dest Port(s)', 'm-pr-dport', (r.destination?.port || []).join(','), 'e.g. 22,443')
     + selFld('Dest FQDN (opt)', 'm-pr-dfqdn', r.destination?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
+    + selFld('Dest EDL (opt)', 'm-pr-dedl', r.destination?.edl || '', Object.keys(window._fwEdl || {}), '', 'none')
+    + selFld('Dest GeoIP (opt)', 'm-pr-dgeo', r.destination?.geoip || '', Object.keys(window._fwGeo || {}), '', 'none')
     + selFld('Schedule (opt)', 'm-pr-sched', r.schedule || '', Object.keys(window._fwSched || {}), '', 'always')
     + fld('Description', 'm-pr-desc', r.description || '', 'Rule description', 'full')
     + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Enable Logging</label></div>`;
   openFormModal(key ? `Edit Firewall Rule #${x.rnum}` : 'Add Firewall Policy Rule', body, async () => {
     const f = val('m-pr-from'), t = val('m-pr-to'), n = val('m-pr-num'), a = val('m-pr-act'), p = val('m-pr-proto');
-    const sa = val('m-pr-saddr'), sp = val('m-pr-sport'), sfq = val('m-pr-sfqdn');
-    const da = val('m-pr-daddr'), dp = val('m-pr-dport'), dfq = val('m-pr-dfqdn');
+    const sa = val('m-pr-saddr'), sp = val('m-pr-sport'), sfq = val('m-pr-sfqdn'), sedl = val('m-pr-sedl'), sgeo = val('m-pr-sgeo');
+    const da = val('m-pr-daddr'), dp = val('m-pr-dport'), dfq = val('m-pr-dfqdn'), dedl = val('m-pr-dedl'), dgeo = val('m-pr-dgeo');
     const lim = val('m-pr-limit'), sch = val('m-pr-sched'), desc = val('m-pr-desc'), log = document.getElementById('m-pr-log')?.checked;
     if (!f || !t || !n) throw new Error('From, To, and Rule # required');
     const base = ['firewall', 'policy', 'from', f, 'to', t, 'rule', n];
@@ -1342,11 +1576,16 @@ function openFwRuleModal(key = '') {
     if (sa) await stageSetPath([...base, 'source', 'address', sa], true);
     if (sp) for (const pt of sp.split(',').map(q=>q.trim()).filter(Boolean)) await stageSetPath([...base, 'source', 'port', pt], true);
     if (sfq) await stageSetPath([...base, 'source', 'fqdn', sfq], true);
+    if (sedl) await stageSetPath([...base, 'source', 'edl', sedl], true);
+    if (sgeo) await stageSetPath([...base, 'source', 'geoip', sgeo], true);
     if (da) await stageSetPath([...base, 'destination', 'address', da], true);
     if (dp) for (const pt of dp.split(',').map(q=>q.trim()).filter(Boolean)) await stageSetPath([...base, 'destination', 'port', pt], true);
     if (dfq) await stageSetPath([...base, 'destination', 'fqdn', dfq], true);
+    if (dedl) await stageSetPath([...base, 'destination', 'edl', dedl], true);
+    if (dgeo) await stageSetPath([...base, 'destination', 'geoip', dgeo], true);
     if (lim) await stageSetPath([...base, 'limit', lim], true);
     if (sch) await stageSetPath([...base, 'schedule', sch], true);
+    else if (r.schedule) await stageDelPath([...base, 'schedule'], true).catch(() => {});
     if (desc) await stageSetPath([...base, 'description', desc], true);
     if (log) await stageSetPath([...base, 'log', 'enable'], true);
     else await stageDelPath([...base, 'log'], true).catch(() => {});
@@ -1538,10 +1777,10 @@ function openWgModal(n = '') {
   });
 }
 
-function openTunnelModal(n = '') {
+function openTunnelModal(n = '', defEncap = 'gre') {
   const t = n ? (window._tunCfg || {})[n] : null;
   const body = fld('Interface', 'm-tun-if', n, 'tun0')
-    + selFld('Encapsulation', 'm-tun-encap', t?.encapsulation || 'gre', ['gre', 'vti', 'vxlan'])
+    + selFld('Encapsulation', 'm-tun-encap', t?.encapsulation || defEncap, ['gre', 'vti', 'vxlan'])
     + fld('Local IP', 'm-tun-lip', t?.local_ip || '', '203.0.113.1')
     + fld('Remote IP', 'm-tun-rip', t?.remote_ip || '', '198.51.100.1')
     + fld('Addresses (comma-sep)', 'm-tun-addr', t ? (t.address || []).join(', ') : '', '10.255.0.1/30', 'full')
@@ -1627,7 +1866,7 @@ function openEdlModal(n = '') {
     const name = val('m-edl-n'), url = val('m-edl-u'), hrs = val('m-edl-h');
     if (!name || !url) throw new Error('Name and URL required');
     await stageSetPath(['firewall', 'edl', name, 'url', url], true);
-    if (hrs) await stageSetPath(['firewall', 'edl', name, 'refresh-hours', hrs], true);
+    if (hrs) await stageSetPath(['firewall', 'edl', name, 'refresh', hrs], true);
     toast(`Staged EDL ${name}`);
     await renderTab();
   });
@@ -2026,32 +2265,36 @@ function openWgPeerModal(key = '') {
   });
 }
 
-function openIkeModal() {
-  const body = fld('IKE Group Name', 'm-ike-n', '', 'IKE-1') + selFld('Version', 'm-ike-v', 'ikev2', ['ikev2'])
-    + selFld('Encryption', 'm-ike-e', 'aes256', ['aes256','aes128','aes256gcm16']) + selFld('Hash', 'm-ike-h', 'sha256', ['sha256','sha512','sha1'])
-    + selFld('DH Group', 'm-ike-dh', '19', ['19', '20', '31']);
-  openFormModal('Add IPsec IKE Group', body, async () => {
-    const n = val('m-ike-n'), v = val('m-ike-v'), e = val('m-ike-e'), h = val('m-ike-h'), dh = val('m-ike-dh');
-    if (!n) throw new Error('IKE group name required');
-    await stageSetPath(['vpn', 'ipsec', 'ike-group', n, 'key-exchange', v], true);
-    await stageSetPath(['vpn', 'ipsec', 'ike-group', n, 'proposal', '1', 'encryption', e], true);
-    await stageSetPath(['vpn', 'ipsec', 'ike-group', n, 'proposal', '1', 'hash', h], true);
-    await stageSetPath(['vpn', 'ipsec', 'ike-group', n, 'proposal', '1', 'dh-group', dh], true);
-    toast(`Staged IKE group ${n}`);
+function openIkeModal(n = '') {
+  const g = n ? (window._ikeGrps || {})[n] : null;
+  const p1 = (g?.proposal || {})['1'] || Object.values(g?.proposal || {})[0] || {};
+  const body = fld('IKE Group Name', 'm-ike-n', n, 'IKE-1') + selFld('Version', 'm-ike-v', g?.key_exchange || 'ikev2', ['ikev2'])
+    + selFld('Encryption', 'm-ike-e', p1.encryption || 'aes256', ['aes256','aes128','aes256gcm16']) + selFld('Hash', 'm-ike-h', p1.hash || 'sha256', ['sha256','sha512','sha1'])
+    + selFld('DH Group', 'm-ike-dh', String(p1.dh_group ?? 19), ['19', '20', '31']);
+  openFormModal(n ? `Edit IKE Group ${n}` : 'Add IPsec IKE Group', body, async () => {
+    const nm = val('m-ike-n'), v = val('m-ike-v'), e = val('m-ike-e'), h = val('m-ike-h'), dh = val('m-ike-dh');
+    if (!nm) throw new Error('IKE group name required');
+    await stageSetPath(['vpn', 'ipsec', 'ike-group', nm, 'key-exchange', v], true);
+    await stageSetPath(['vpn', 'ipsec', 'ike-group', nm, 'proposal', '1', 'encryption', e], true);
+    await stageSetPath(['vpn', 'ipsec', 'ike-group', nm, 'proposal', '1', 'hash', h], true);
+    await stageSetPath(['vpn', 'ipsec', 'ike-group', nm, 'proposal', '1', 'dh-group', dh], true);
+    toast(`Staged IKE group ${nm}`);
     await renderTab();
   });
 }
 
-function openEspModal() {
-  const body = fld('ESP Group Name', 'm-esp-n', '', 'ESP-1') + selFld('PFS', 'm-esp-pfs', 'disable', ['disable', 'dh-group19', 'dh-group20', 'dh-group31', 'enable'])
-    + selFld('Encryption', 'm-esp-e', 'aes256', ['aes256','aes128','aes256gcm16']) + selFld('Hash', 'm-esp-h', 'sha256', ['sha256','sha512','sha1']);
-  openFormModal('Add IPsec ESP Group', body, async () => {
-    const n = val('m-esp-n'), pfs = val('m-esp-pfs'), e = val('m-esp-e'), h = val('m-esp-h');
-    if (!n) throw new Error('ESP group name required');
-    await stageSetPath(['vpn', 'ipsec', 'esp-group', n, 'pfs', pfs], true);
-    await stageSetPath(['vpn', 'ipsec', 'esp-group', n, 'proposal', '1', 'encryption', e], true);
-    await stageSetPath(['vpn', 'ipsec', 'esp-group', n, 'proposal', '1', 'hash', h], true);
-    toast(`Staged ESP group ${n}`);
+function openEspModal(n = '') {
+  const g = n ? (window._espGrps || {})[n] : null;
+  const p1 = (g?.proposal || {})['1'] || Object.values(g?.proposal || {})[0] || {};
+  const body = fld('ESP Group Name', 'm-esp-n', n, 'ESP-1') + selFld('PFS', 'm-esp-pfs', g?.pfs || 'disable', ['disable', 'dh-group19', 'dh-group20', 'dh-group31', 'enable'])
+    + selFld('Encryption', 'm-esp-e', p1.encryption || 'aes256', ['aes256','aes128','aes256gcm16']) + selFld('Hash', 'm-esp-h', p1.hash || 'sha256', ['sha256','sha512','sha1']);
+  openFormModal(n ? `Edit ESP Group ${n}` : 'Add IPsec ESP Group', body, async () => {
+    const nm = val('m-esp-n'), pfs = val('m-esp-pfs'), e = val('m-esp-e'), h = val('m-esp-h');
+    if (!nm) throw new Error('ESP group name required');
+    await stageSetPath(['vpn', 'ipsec', 'esp-group', nm, 'pfs', pfs], true);
+    await stageSetPath(['vpn', 'ipsec', 'esp-group', nm, 'proposal', '1', 'encryption', e], true);
+    await stageSetPath(['vpn', 'ipsec', 'esp-group', nm, 'proposal', '1', 'hash', h], true);
+    toast(`Staged ESP group ${nm}`);
     await renderTab();
   });
 }

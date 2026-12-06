@@ -465,16 +465,18 @@ mod tests {
         let raw = "\
 ; Spamhaus DROP List
 1.10.16.0/20 ; SBL256894
+1.10.16.0/20
 # host IP
 203.0.113.55
 198.51.100.4/32
+203.0.113.55
 ";
         let (ips, cidrs) = edl::parse_edl_text(raw);
         assert_eq!(
             ips,
             vec![
+                Ipv4Addr::new(198, 51, 100, 4),
                 Ipv4Addr::new(203, 0, 113, 55),
-                Ipv4Addr::new(198, 51, 100, 4)
             ]
         );
         assert_eq!(cidrs, vec!["1.10.16.0/20"]);
