@@ -495,7 +495,7 @@ pub async fn run_conntrack_sync(
             if !should_tx {
                 continue;
             }
-            let Ok(raw) = std::fs::read_to_string("/proc/net/nf_conntrack") else {
+            let Ok(raw) = bramble_dataplane::read_conntrack_proc_format() else {
                 continue;
             };
             let entries = parse_conntrack_entries_for_sync(&raw);

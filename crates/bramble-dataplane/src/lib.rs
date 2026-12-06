@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod conntrack;
 pub mod plan;
 pub mod pbr;
 pub mod qos;
@@ -14,6 +15,7 @@ pub mod xfrm;
 use bramble_config::Config;
 use thiserror::Error;
 
+pub use conntrack::read_conntrack_proc_format;
 pub use plan::{FirewallPlan, ZoneChain, compile_firewall_plan};
 pub use stats::{FirewallRuleStats, correlate_firewall_stats};
 

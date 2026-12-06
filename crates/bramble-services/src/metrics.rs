@@ -88,16 +88,9 @@ fn read_proc_net_dev() -> Vec<(String, u64, u64, u64, u64)> {
 }
 
 fn read_conntrack_count() -> usize {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_to_string("/proc/net/nf_conntrack")
-            .map(|s| s.lines().count())
-            .unwrap_or(0)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        0
-    }
+    bramble_dataplane::read_conntrack_proc_format()
+        .map(|s| s.lines().count())
+        .unwrap_or(0)
 }
 
 /// Render all Bramble telemetry in Prometheus 0.0.4 text exposition format.

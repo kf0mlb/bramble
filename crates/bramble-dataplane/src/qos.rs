@@ -776,7 +776,7 @@ pub fn query_bandwidth_report(section: Option<&str>) -> Result<String, Dataplane
             if show_ifaces {
                 out.push('\n');
             }
-            let raw = std::fs::read_to_string("/proc/net/nf_conntrack").unwrap_or_default();
+            let raw = crate::read_conntrack_proc_format().unwrap_or_default();
             let hosts = parse_conntrack_accounting(&raw);
             writeln!(out, "Per-Host Bandwidth Accounting (active conntrack flows):").ok();
             if hosts.is_empty() {

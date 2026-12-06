@@ -2544,19 +2544,15 @@ fn show_routes_table() -> Result<String, String> {
 }
 
 fn show_conntrack() -> Result<String, String> {
-    #[cfg(target_os = "linux")]
-    {
-        let raw = std::fs::read_to_string("/proc/net/nf_conntrack")
-            .or_else(|_| std::fs::read_to_string("/proc/net/ip_conntrack"))
-            .map_err(|e| format!("unable to read kernel conntrack table: {e}"))?;
-        if raw.trim().is_empty() {
-            return Ok("No active conntrack sessions.\n".into());
+    match bramble_dataplane::read_conntrack_proc_format() {
+        Ok(raw) => {
+            if raw.trim().is_empty() {
+                return Ok("No active conntrack sessions.\n".into());
+            }
+            Ok(raw)
         }
-        Ok(raw)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Err("conntrack inspection requires Linux".into())
+        Err(DataplaneError::UnsupportedPlatform) => Err("conntrack inspection requires Linux".into()),
+        Err(e) => Err(format!("unable to read kernel conntrack table: {e}")),
     }
 }
 

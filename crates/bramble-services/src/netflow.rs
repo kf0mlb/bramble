@@ -141,7 +141,7 @@ pub async fn run_netflow_exporter(
             .map(|d| d.as_secs() as u32)
             .unwrap_or(0);
 
-        let raw_text = std::fs::read_to_string("/proc/net/nf_conntrack").unwrap_or_default();
+        let raw_text = bramble_dataplane::read_conntrack_proc_format().unwrap_or_default();
         let raw_flows = parse_conntrack_flows(&raw_text);
         let mut active_keys = HashMap::with_capacity(raw_flows.len());
         let mut delta_records = Vec::new();

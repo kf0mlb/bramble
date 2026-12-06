@@ -474,6 +474,54 @@ async fn handle_dns_query(
     forward_query_ordered(query, upstreams, Duration::from_secs(2)).await
 }
 
+#[cfg(target_os = "linux")]
+fn bind_dns_socket(addr: SocketAddr, is_tcp: bool) -> std::io::Result<socket2::Socket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let (ty, proto) = if is_tcp {
+        (Type::STREAM, Protocol::TCP)
+    } else {
+        (Type::DGRAM, Protocol::UDP)
+    };
+    let sock = Socket::new(Domain::for_address(addr), ty, Some(proto))?;
+    sock.set_nonblocking(true)?;
+    sock.set_reuse_address(true)?;
+    // Allow binding VRRP virtual IPs before the VIP is promoted on this node.
+    if addr.is_ipv4() {
+        let _ = sock.set_freebind(true);
+    } else {
+        let _ = sock.set_freebind_ipv6(true);
+    }
+    sock.bind(&addr.into())?;
+    if is_tcp {
+        sock.listen(128)?;
+    }
+    Ok(sock)
+}
+
+async fn bind_dns_udp(addr: SocketAddr) -> std::io::Result<UdpSocket> {
+    #[cfg(target_os = "linux")]
+    {
+        let std_sock: std::net::UdpSocket = bind_dns_socket(addr, false)?.into();
+        UdpSocket::from_std(std_sock)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        UdpSocket::bind(addr).await
+    }
+}
+
+async fn bind_dns_tcp(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    #[cfg(target_os = "linux")]
+    {
+        let std_sock: std::net::TcpListener = bind_dns_socket(addr, true)?.into();
+        TcpListener::from_std(std_sock)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        TcpListener::bind(addr).await
+    }
+}
+
 /// Run the DNS forwarder on the configured listen addresses (UDP/53 and TCP/53 per RFC 5625/7766).
 pub async fn run_dns_forwarder(
     config: &Config,
@@ -509,8 +557,8 @@ pub async fn run_dns_forwarder(
     let mut tcp_listeners = Vec::with_capacity(listen_ips.len());
     for listen_ip in listen_ips {
         let addr = SocketAddr::new(listen_ip, 53);
-        udp_sockets.push(Arc::new(UdpSocket::bind(addr).await?));
-        tcp_listeners.push(TcpListener::bind(addr).await?);
+        udp_sockets.push(Arc::new(bind_dns_udp(addr).await?));
+        tcp_listeners.push(bind_dns_tcp(addr).await?);
     }
 
     let mut listeners = tokio::task::JoinSet::new();

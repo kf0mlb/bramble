@@ -98,6 +98,8 @@ pub struct FirewallPlan {
     pub flowtable_offload: FlowtableOffloadMode,
     /// Configured EDL and GeoIP object names (so empty `obj_<name>_s`/`_d` chains exist at reconcile time).
     pub object_names: Vec<String>,
+    /// Interfaces running active VRRP groups (permits IP protocol 112 in the `input` chain).
+    pub vrrp_interfaces: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +211,17 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
     object_names.extend(config.firewall.geoip.keys().map(|k| format!("geo_{k}")));
     object_names.extend(config.firewall.fqdn.keys().map(|k| format!("fqdn_{k}")));
 
+    let mut vrrp_interfaces: Vec<String> = config
+        .service
+        .vrrp
+        .group
+        .values()
+        .filter(|g| !g.disable)
+        .filter_map(|g| g.interface.clone())
+        .collect();
+    vrrp_interfaces.sort();
+    vrrp_interfaces.dedup();
+
     FirewallPlan {
         iface_to_zone,
         zone_chains,
@@ -219,6 +232,7 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         wan_bogon_protection: config.firewall.wan_bogon_protection,
         flowtable_offload: config.firewall.flowtable_offload,
         object_names,
+        vrrp_interfaces,
     }
 }
 

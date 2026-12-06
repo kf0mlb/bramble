@@ -138,3 +138,4 @@ Every protocol and service implemented in Bramble must conform to its governing 
 | **0.11.0** | Milestone 11 (Conntrack Sync, ACMEv2 TLS, FQDN/schedule firewall, BFD & BGP policy, GRE/VTI/VXLAN tunnels, `.pcap`/traffic graphs, OSPFv3/MP-BGP IPv6, IGMP proxy/PIM-SM) + Milestone 12 hardening & runtime/kernel wiring items. |
 | **0.11.1** | Large EDL `nf_tables` batch chunking, `spawn_blocking` offload, EDL deduplication, and Web UI navigation/page reorganization with collapsible sidebar sections. |
 | **0.11.2** | 1s live CPU/memory System Monitor on Dashboard, Web UI candidate-config/modal-clear/commit-history diff fixes, and CI `smoke_test.sh` `SIGPIPE` fix. |
+| **0.11.3** | Pure-Rust `ctnetlink` conntrack reader fallback (`show conntrack`, `conntrack-sync`, `netflow`, `metrics`, `qos`), `IP_FREEBIND` on `dns-forwarder` for VRRP VIPs, and automatic VRRP (`ip proto 112`) `input` rules. |

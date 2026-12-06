@@ -228,6 +228,15 @@ fn build_ruleset_batch<'a>(
     batch.add(&input_chain, MsgType::Add);
     add_lo_accept(&mut batch, &input_chain, true)?;
     add_conntrack_rules(&mut batch, &input_chain)?;
+    for vrrp_if in &plan.vrrp_interfaces {
+        let mut r = Rule::new(&input_chain);
+        r.add_expr(&nft_expr!(meta iifname));
+        r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(vrrp_if)?.as_slice()));
+        r.add_expr(&nft_expr!(meta l4proto));
+        r.add_expr(&Cmp::new(CmpOp::Eq, &[112u8][..]));
+        r.add_expr(&Verdict::Accept);
+        batch.add(&r, MsgType::Add);
+    }
     if plan.syn_flood_protection {
         add_syn_flood_protection(&mut batch, &input_chain);
     }
