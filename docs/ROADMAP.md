@@ -23,6 +23,9 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
 - [ ] RISC-V (`riscv64gc-unknown-linux-gnu` / `musl`) experimental/testing target (e.g., Orange Pi R2S with SpacemiT K1 + dual RTL8125BG 2.5GbE)
 
+### Future Enhancements
+- [ ] Configurable SYN flood protection thresholds (adjustable `rate`/`burst` and optional WAN-only vs. global chain scope instead of fixed `25/s` `burst 50`)
+
 ---
 
 ## Completed Milestones & Passes
