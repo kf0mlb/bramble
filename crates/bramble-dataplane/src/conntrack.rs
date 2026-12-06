@@ -225,7 +225,10 @@ pub fn parse_ctnetlink_payload(payload: &[u8], l3_family: u8) -> Option<String> 
 fn dump_ctnetlink_proc_format() -> Result<String, DataplaneError> {
     let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_NETFILTER) };
     if fd < 0 {
-        return Err(DataplaneError::Io(std::io::Error::last_os_error()));
+        return Err(DataplaneError::Netlink(format!(
+            "ctnetlink socket: {}",
+            std::io::Error::last_os_error()
+        )));
     }
 
     let tv = libc::timeval {
@@ -268,7 +271,7 @@ fn dump_ctnetlink_proc_format() -> Result<String, DataplaneError> {
     if sent < 0 {
         let err = std::io::Error::last_os_error();
         unsafe { libc::close(fd) };
-        return Err(DataplaneError::Io(err));
+        return Err(DataplaneError::Netlink(format!("ctnetlink send: {err}")));
     }
 
     let mut out = String::new();
@@ -295,7 +298,10 @@ fn dump_ctnetlink_proc_format() -> Result<String, DataplaneError> {
                     let errno = i32::from_ne_bytes(slice[16..20].try_into().unwrap());
                     if errno < 0 {
                         unsafe { libc::close(fd) };
-                        return Err(DataplaneError::Io(std::io::Error::from_raw_os_error(-errno)));
+                        return Err(DataplaneError::Netlink(format!(
+                            "ctnetlink dump: {}",
+                            std::io::Error::from_raw_os_error(-errno)
+                        )));
                     }
                 }
             } else if msg_len > 20 {
