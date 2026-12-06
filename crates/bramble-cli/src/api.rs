@@ -224,6 +224,8 @@ fn apply_commit_and_reconcile(
 fn build_telemetry_snapshot(
     store: &Arc<Mutex<ConfigStore>>,
     services: Option<&Arc<ServiceManager>>,
+    sys_metrics: &crate::sysmon::SystemMetricsHistory,
+    traffic_history: &crate::sysmon::TrafficHistory,
 ) -> serde_json::Value {
     let guard = store.lock().expect("config store lock");
     let running = guard.running();
@@ -261,6 +263,8 @@ fn build_telemetry_snapshot(
         "dhcp_active_leases": leases,
         "ipsec_tunnels_up": ipsec_up,
         "bgp_peers_established": bgp_est,
+        "sys_sample": sys_metrics.latest(),
+        "traffic_latest": traffic_history.latest(),
     })
 }
 
@@ -398,6 +402,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     services: Option<Arc<ServiceManager>>,
     cors: Option<String>,
     traffic_history: crate::sysmon::TrafficHistory,
+    sys_metrics: crate::sysmon::SystemMetricsHistory,
 ) {
     let mut buf = vec![0u8; 65536];
     let Ok(n) = stream.read(&mut buf).await else {
@@ -559,12 +564,17 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 return;
             }
             loop {
-                let snap = build_telemetry_snapshot(&store, services.as_ref());
+                let snap = build_telemetry_snapshot(
+                    &store,
+                    services.as_ref(),
+                    &sys_metrics,
+                    &traffic_history,
+                );
                 let frame = encode_ws_text_frame(&snap.to_string());
                 if stream.write_all(&frame).await.is_err() {
                     break;
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
             return;
         }
@@ -718,7 +728,16 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
         },
         ("GET", "/api/v1/system/status") => {
-            let snap = build_telemetry_snapshot(&store, services.as_ref());
+            let snap = build_telemetry_snapshot(
+                &store,
+                services.as_ref(),
+                &sys_metrics,
+                &traffic_history,
+            );
+            json_resp("200 OK", &snap.to_string(), cors_ref)
+        }
+        ("GET", "/api/v1/system/metrics") => {
+            let snap = sys_metrics.snapshot();
             json_resp("200 OK", &snap.to_string(), cors_ref)
         }
         ("GET", "/api/v1/interfaces") => {
@@ -1065,11 +1084,14 @@ pub async fn run_api_server(
     OsRng.fill_bytes(&mut secret);
 
     let traffic_history = crate::sysmon::TrafficHistory::new();
+    let sys_metrics = crate::sysmon::SystemMetricsHistory::new();
     let th_bg = traffic_history.clone();
+    let sm_bg = sys_metrics.clone();
     tokio::spawn(async move {
         loop {
             th_bg.sample_proc_net_dev();
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            sm_bg.sample_proc();
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
 
@@ -1153,14 +1175,15 @@ pub async fn run_api_server(
                     let sv = services.clone();
                     let cr = cors.clone();
                     let th = traffic_history.clone();
+                    let sm = sys_metrics.clone();
                     if let Some(tls_cfg) = cached_tls.clone() {
                         tokio::spawn(async move {
                             if let Ok(tls) = TlsStream::new(stream, tls_cfg) {
-                                handle_http_client(tls, secret, st, cp, sv, cr, th).await;
+                                handle_http_client(tls, secret, st, cp, sv, cr, th, sm).await;
                             }
                         });
                     } else {
-                        tokio::spawn(handle_http_client(stream, secret, st, cp, sv, cr, th));
+                        tokio::spawn(handle_http_client(stream, secret, st, cp, sv, cr, th, sm));
                     }
                 }
                 Ok(Err(_)) | Err(_) => {}

@@ -557,6 +557,14 @@ impl TrafficHistory {
         }
     }
 
+    pub fn latest(&self) -> BTreeMap<String, TrafficSample> {
+        let g = self.inner.lock().expect("traffic history lock");
+        g.series
+            .iter()
+            .filter_map(|(k, q)| q.back().map(|s| (k.clone(), s.clone())))
+            .collect()
+    }
+
     pub fn snapshot(&self, iface: Option<&str>) -> serde_json::Value {
         let g = self.inner.lock().expect("traffic history lock");
         let interfaces: Vec<String> = g.prev.keys().cloned().collect();
@@ -580,6 +588,78 @@ impl TrafficHistory {
             "interfaces": interfaces,
             "series": series,
         })
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SystemMetricsSample {
+    pub ts: u64,
+    pub cpu_pct: f64,
+    pub mem_used_pct: f64,
+    pub mem_used_kb: u64,
+    pub mem_total_kb: u64,
+}
+
+#[derive(Default)]
+struct SystemMetricsHistoryInner {
+    prev_cpu: Option<CpuSample>,
+    samples: std::collections::VecDeque<SystemMetricsSample>,
+}
+
+/// Ring-buffered CPU and memory utilization history (last 120 samples).
+#[derive(Clone, Default)]
+pub struct SystemMetricsHistory {
+    inner: std::sync::Arc<std::sync::Mutex<SystemMetricsHistoryInner>>,
+}
+
+impl SystemMetricsHistory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record_proc(&self, stat_contents: &str, meminfo_contents: &str, now_secs: u64) {
+        let (cur_cpu, _) = parse_proc_stat(stat_contents);
+        let mem = parse_proc_meminfo(meminfo_contents);
+        let mut g = self.inner.lock().expect("system metrics history lock");
+        if let Some(prev_cpu) = g.prev_cpu {
+            let cpu_pct = (cpu_usage_pct(prev_cpu, cur_cpu) * 10.0).round() / 10.0;
+            let mem_used_pct = (mem.used_pct() * 10.0).round() / 10.0;
+            g.samples.push_back(SystemMetricsSample {
+                ts: now_secs,
+                cpu_pct,
+                mem_used_pct,
+                mem_used_kb: mem.used_kb(),
+                mem_total_kb: mem.total_kb,
+            });
+            while g.samples.len() > 120 {
+                g.samples.pop_front();
+            }
+        }
+        g.prev_cpu = Some(cur_cpu);
+    }
+
+    pub fn sample_proc(&self) {
+        if let (Ok(stat), Ok(meminfo)) = (
+            std::fs::read_to_string("/proc/stat"),
+            std::fs::read_to_string("/proc/meminfo"),
+        ) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            self.record_proc(&stat, &meminfo, now);
+        }
+    }
+
+    pub fn latest(&self) -> Option<SystemMetricsSample> {
+        let g = self.inner.lock().expect("system metrics history lock");
+        g.samples.back().cloned()
+    }
+
+    pub fn snapshot(&self) -> serde_json::Value {
+        let g = self.inner.lock().expect("system metrics history lock");
+        let samples: Vec<SystemMetricsSample> = g.samples.iter().cloned().collect();
+        serde_json::json!({ "samples": samples })
     }
 }
 
@@ -613,6 +693,17 @@ mod tests {
         let eth0 = &net["eth0"];
         assert_eq!(eth0.rx_bytes, 1_000_000);
         assert_eq!(eth0.tx_bytes, 2_000_000);
+
+        let sys_hist = SystemMetricsHistory::new();
+        let meminfo = "MemTotal:        4000000 kB\nMemAvailable:    1000000 kB\n";
+        sys_hist.record_proc(stat1, meminfo, 1000);
+        assert!(sys_hist.latest().is_none());
+        sys_hist.record_proc(stat2, meminfo, 1001);
+        let latest = sys_hist.latest().expect("second sample records CPU delta");
+        assert!((latest.cpu_pct - 66.7).abs() < 0.2);
+        assert!((latest.mem_used_pct - 75.0).abs() < 0.1);
+        assert_eq!(latest.mem_used_kb, 3_000_000);
+        assert_eq!(latest.mem_total_kb, 4_000_000);
         assert_eq!(eth0.rx_errors, 2);
         assert_eq!(eth0.tx_errors, 1);
     }
