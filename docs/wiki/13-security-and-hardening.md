@@ -43,7 +43,10 @@ Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
 
 | Gap | Consequence |
 | :--- | :--- |
-| REST API is plain HTTP | Bearer tokens and the login password are readable on the wire |
+| REST API is plain HTTP unless ACME is configured | Without `service api acme`, bearer tokens and the login password are readable on the wire. There is no static cert/key option and no self-signed fallback |
+| ACME state is not persistent | `state_dir` defaults to tmpfs, so the account key and certificate are lost on every reboot and re-issued — enough reboots in a week exhausts Let's Encrypt issuance |
+| ACME private keys are world-readable | The account key and `key.pem` are written with default permissions; nothing in the codebase sets a mode on a secret file |
+| Conntrack sync is unauthenticated | No HMAC, no encryption, and it injects state into the receiving kernel's conntrack table |
 | Upgrade bundles unsigned | A compromised download host can serve a backdoored image, unless you pin a digest out of band |
 | Published default password | `admin` / `bramble` on every freshly flashed box, with no forced change on first login |
 | No kernel-path test coverage | Netlink and `nf_tables` emission are verified by hand, not by CI |
@@ -118,7 +121,18 @@ bramble# set service api cors-allow-origin "https://dash.internal.example"
 bramble# commit
 ```
 
-- Bind the API to a management address. It speaks plain HTTP; reach it over WireGuard or an SSH tunnel, never across an untrusted zone.
+- Bind the API to a management address. Without ACME it speaks plain HTTP; reach it over WireGuard or an SSH tunnel, never across an untrusted zone.
+- If you enable ACME, point `state_dir` at the persistent partition and tighten the directory yourself:
+
+```
+bramble# set service api acme enable true
+bramble# set service api acme domain router.example.net
+bramble# set service api acme state-dir /config/acme
+bramble# commit
+```
+
+  The default, `/var/lib/bramble/acme`, is on tmpfs — the account key and certificate are discarded at every reboot and re-issued, which burns Let's Encrypt's duplicate-certificate allowance (5 per week) after about five reboots. The files are also written world-readable, so restrict the directory out of band until Bramble sets the mode itself.
+- Keep conntrack sync on a dedicated point-to-point link between the HA pair, or inside WireGuard. It is unauthenticated, so anything that can reach the port can insert conntrack state and bypass `ct state new` rules.
 - Prefer SSH keys over passwords.
 - Do not set `cors-allow-origin` to `*`.
 - Make sure no `wan → local` policy permits the API port, SSH, or SNMP. The defaults do not; check anything you added.
@@ -187,7 +201,9 @@ Ordered by how much each one moves the needle.
 
 | # | Work | Closes |
 | :--- | :--- | :--- |
-| 1 | **TLS on the REST API** — self-signed by default, configurable cert/key, HTTP redirect or refusal | Plaintext tokens and passwords; the single largest gap |
+| 1 | **TLS on the REST API without ACME** — self-signed by default, configurable static cert/key, HTTP redirect or refusal. ACMEv2 covers the case where the box has a public name and reachable port 80; nothing covers a private management address | Plaintext tokens and passwords on any box that cannot use ACME |
+| 1b | **Persist and protect ACME state** — default `state_dir` under `/config`, and `0600` on the account key and `key.pem` | Certificate re-issue storms after reboot; private keys readable by any local account |
+| 1c | **Authenticate conntrack sync** — a pre-shared key and an HMAC over each update | Unauthenticated conntrack injection on the HA link |
 | 2 | **Signed upgrade bundles** — detached signature over the archive, release public key embedded in the image, unsigned bundles refused without an explicit override | Unauthenticated software distribution |
 | 3 | **Forced password change on first login** — the seeded account cannot do anything but change its own password until it has | The published default credential |
 | 4 | **Authentication rate limiting and lockout** on SSH, console, and the API, with a syslog event per failure | Unlimited credential guessing |

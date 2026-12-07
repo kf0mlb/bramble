@@ -20,20 +20,24 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
 2. **[System & Interfaces](02-system-and-interfaces.md)**
    - `system`: Hostname, domain, IANA timezone, local users, Argon2id passwords, SSH public keys, login banners, NTP, SSH port, RFC 5424 syslog
    - `interfaces`: Ethernet & `hw-id` MAC pinning, 802.1Q VLANs (`vif`), PPPoE client, LACP bonding (`802.3ad` & other modes), Layer-2 bridging (STP), and WireGuard interfaces
+   - Overlay tunnel interfaces: GRE, VTI, and VXLAN
 3. **[Firewall & NAT](03-firewall-and-nat.md)**
    - Zone-based firewall model (`local` built-in zone, implicit `established,related` + `invalid` drop, `nf_tables` verdict maps)
    - Address groups, port groups, per-rule logging, hit counters, and rate limiting
    - Security presets: SYN-flood protection, WAN bogon/martian protection, `nf_tables` flowtable offload
    - External Dynamic Lists (EDLs) & GeoIP/ASN prefix sets
+   - FQDN address objects and time-based rule schedules
    - Source NAT (masquerade / SNAT), Destination NAT (port forwarding), and Hairpin NAT
 4. **[Routing & High Availability](04-routing-and-ha.md)**
    - Static routes and administrative distance
    - Policy-Based Routing (PBR) and custom routing tables
    - Dual-WAN failover with ICMP/TCP health probes and conntrack flushing
    - ECMP weighted multipath load balancing
-   - Dynamic routing: BGP-4, OSPFv2, and RIPv2
+   - Dynamic routing: BGP-4/MP-BGP, OSPFv2, OSPFv3, and RIPv2
+   - BFD sub-second liveness, prefix-lists, route-maps, and BGP communities
+   - Multicast routing: IGMP proxy and PIM-SM
    - IPv6 Router Advertisements (RA) and DHCPv6 Prefix Delegation (DHCPv6-PD)
-   - VRRP active/passive High Availability
+   - VRRP active/passive High Availability and conntrack synchronisation
 5. **[Services & VPN](05-services-and-vpn.md)**
    - Built-in DHCPv4 server (pools, static mappings, custom DHCP options, VRRP lease sync)
    - Built-in DNS forwarder (ordered upstream failover, DHCP hostname registration, DNS blocklists / RPZ sinkhole)
@@ -77,6 +81,12 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
 
 > [!IMPORTANT]
 > Bramble today is a **homelab and lab-network router**, and production capability is the goal rather than a current claim. Read [Security & Hardening](13-security-and-hardening.md) and [Feature Status & Known Limitations](12-feature-status-and-limitations.md) before putting it at an edge that matters.
+
+---
+
+## Lab Walkthroughs
+
+Step-by-step builds against real topologies live in [`docs/labs/`](../labs/): OSPF/BGP, VRRP, IPsec and WireGuard, overlay tunnels, multi-WAN, advanced routing policy, firewall, and IPv6. [`lab_notes.md`](../labs/lab_notes.md) holds the shared topology and the running observations.
 
 ---
 

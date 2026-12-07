@@ -299,3 +299,175 @@ bramble# commit
 Group | Interface | VRID | Prio | State  | Master IP  | Trans | VIPs
 lan1  | eth1      | 10   | 200  | MASTER | 10.10.1.2  | 1     | 10.10.1.1/24
 ```
+
+---
+
+## 4.8 OSPFv3 for IPv6 (`routing ospfv3`)
+
+A separate daemon from OSPFv2, speaking OSPFv3 (RFC 5340) over raw IPv6 to `ff02::5`.
+
+| Parameter | Values | Explanation |
+| :--- | :--- | :--- |
+| `router-id` | IPv4-format ID | 32-bit router ID. Defaults to `0.0.0.1` if unset — set it explicitly. |
+| `area <id> interface <ifname>` | interface name, repeatable | Interfaces to run OSPFv3 on. Unlike OSPFv2 there is no `network` statement; membership is named directly. |
+| `passive-interface <ifname>` | interface name, repeatable | Advertise the interface but send no Hellos on it. |
+
+```
+bramble# set routing ospfv3 router-id 10.10.1.1
+bramble# set routing ospfv3 area 0.0.0.0 interface eth1
+bramble# set routing ospfv3 passive-interface eth2
+bramble# commit
+```
+
+Check with `show ospfv3`.
+
+> [!IMPORTANT]
+> **Interfaces are bound once, at daemon start.** The multicast group is joined for each configured interface when `brambled` starts; an interface that does not exist yet at that moment is never picked up. Create tunnels, VLANs and bonds before enabling OSPFv3 on them, and restart `brambled` (or reboot) after adding one. OSPFv2 re-scans every 15 seconds; OSPFv3 does not.
+
+> [!WARNING]
+> Two gaps worth knowing before you build a topology on it:
+>
+> - The Interface ID in every Hello is hard-coded to `1`. RFC 5340 §A.3.2 expects it to be unique per interface, and neighbours key on Router-ID plus Interface ID. Running OSPFv3 on **two interfaces toward the same neighbour** will collide. One interface per neighbour pair is safe.
+> - DR/BDR election is not implemented — Hellos carry priority 1 and an unspecified DR and BDR. On a broadcast segment with more than two routers, behaviour is not RFC-conformant.
+>
+> `set routing ospfv3 default-information originate` is accepted, rendered and completed, but the daemon never reads it. No default route is originated. See [Feature Status §12.4](12-feature-status-and-limitations.md).
+
+---
+
+## 4.9 BFD (`routing bfd`)
+
+Bidirectional Forwarding Detection (RFC 5880) gives sub-second liveness detection to BGP peers, far faster than BGP's own hold timer.
+
+| Parameter | Values | Default | Explanation |
+| :--- | :--- | :--- | :--- |
+| `peer <ip> min-tx` | milliseconds | 300 | Desired minimum transmit interval. |
+| `peer <ip> min-rx` | milliseconds | 300 | Required minimum receive interval. |
+| `peer <ip> multiplier` | integer | 3 | Detect-multiplier; the session drops after this many missed intervals. |
+| `peer <ip> source-address` | IP address | — | Source for control packets, when the route to the peer would pick the wrong one. |
+| `peer <ip> disable` | — | — | Keep the configuration, stop the session. |
+
+```
+bramble# set routing bfd peer 172.30.19.148 min-tx 200
+bramble# set routing bfd peer 172.30.19.148 min-rx 200
+bramble# set routing bfd peer 172.30.19.148 multiplier 3
+bramble# commit
+```
+
+Check with `show bfd`.
+
+A BFD peer on its own only produces a session and a status line. To make BGP act on it, enable BFD on the neighbour as well, and give the BFD peer the **same address** as the BGP neighbour:
+
+```
+bramble# set routing bfd peer 172.30.19.148 min-tx 200
+bramble# set routing bgp 65001 neighbor 172.30.19.148 bfd
+bramble# commit
+```
+
+With both in place, an established BGP session is torn down as soon as its BFD peer reports `Down`, logged as `BGP neighbor <ip>: BFD peer Down; tearing down session`, instead of waiting out the BGP hold timer. Without `neighbor <ip> bfd`, the BFD session runs and is displayed but influences nothing.
+
+---
+
+## 4.10 Route Policy (`routing prefix-list`, `routing route-map`)
+
+Prefix-lists filter by prefix; route-maps act on what survives. Both are attached to a BGP neighbour.
+
+### Prefix-lists
+
+| Parameter | Values | Explanation |
+| :--- | :--- | :--- |
+| `rule <n> action` | `permit` \| `deny` | Verdict for a matching prefix. Rules are evaluated in ascending numeric order. |
+| `rule <n> prefix` | `<network>/<len>` | The prefix to match. |
+| `rule <n> ge` | prefix length | Match prefixes at least this long. |
+| `rule <n> le` | prefix length | Match prefixes at most this long. |
+
+### Route-maps
+
+| Parameter | Values | Explanation |
+| :--- | :--- | :--- |
+| `rule <n> action` | `permit` \| `deny` | Whether a matching route is accepted. |
+| `rule <n> match prefix-list` | prefix-list name | Match routes the named prefix-list permits. |
+| `rule <n> match community` | `<asn>:<value>` | Match a BGP community. |
+| `rule <n> set local-preference` | integer | Set LOCAL_PREF on accepted routes. |
+| `rule <n> set metric` | integer | Set MED. |
+| `rule <n> set as-path-prepend` | count | Prepend the local ASN this many times. |
+| `rule <n> set community` | `<asn>:<value>` | Attach a community. |
+
+```
+bramble# set routing prefix-list customer rule 10 action permit
+bramble# set routing prefix-list customer rule 10 prefix 10.10.0.0/16
+bramble# set routing prefix-list customer rule 10 le 24
+bramble# set routing route-map from-customer rule 10 action permit
+bramble# set routing route-map from-customer rule 10 match prefix-list customer
+bramble# set routing route-map from-customer rule 10 set local-preference 200
+bramble# set routing bgp 65001 neighbor 172.30.19.148 route-map-in from-customer
+bramble# commit
+```
+
+`route-map-out` applies the same way to advertisements. For IPv6, add `ipv6-unicast` to the neighbour and advertise with `ipv6-network`:
+
+```
+bramble# set routing bgp 65001 neighbor 2001:db8::1 ipv6-unicast
+bramble# set routing bgp 65001 ipv6-network 2001:db8:10::/48
+```
+
+---
+
+## 4.11 Multicast Routing (`routing igmp-proxy`, `routing pim`)
+
+Two mechanisms, meant for different topologies. Use one or the other, not both on the same interfaces.
+
+### IGMP proxy
+
+The simple case: one upstream, one or more downstreams, no multicast routing protocol on the wire.
+
+```
+bramble# set routing igmp-proxy enable true
+bramble# set routing igmp-proxy interface eth0 role upstream
+bramble# set routing igmp-proxy interface eth1 role downstream
+bramble# set routing igmp-proxy interface eth1 alt-subnet 10.10.1.0/24
+bramble# commit
+```
+
+`role` is `upstream` or `downstream`; `alt-subnet` whitelists additional source subnets; `threshold` sets the minimum TTL a packet needs to be forwarded.
+
+### PIM-SM
+
+```
+bramble# set routing pim enable true
+bramble# set routing pim interface eth1
+bramble# set routing pim rp 10.10.1.1
+bramble# set routing pim rp 10.10.1.1 group 239.0.0.0/8
+bramble# set routing pim spt-threshold 0
+bramble# commit
+```
+
+The rendezvous point is static — there is no BSR or Auto-RP, so every router in the domain must be configured with the same RP. Check both with `show multicast`.
+
+---
+
+## 4.12 Conntrack Synchronisation (`service conntrack-sync`)
+
+VRRP moves the address; conntrack sync moves the connection state behind it, so established sessions survive a failover instead of being dropped by the new master's `ct state` rules.
+
+| Parameter | Values | Explanation |
+| :--- | :--- | :--- |
+| `enable` | `true` \| `false` | Turn the service on. |
+| `interface` | interface name | Interface carrying sync traffic. Use a dedicated link or a trusted LAN. |
+| `peer-address` | IP address | The other node. |
+| `port` | `1`–`65535` | UDP port for the sync stream. |
+| `sync-interval` | seconds | How often state is pushed. |
+| `disable` | — | Keep the configuration, stop the service. |
+
+```
+bramble# set service conntrack-sync enable true
+bramble# set service conntrack-sync interface eth2
+bramble# set service conntrack-sync peer-address 10.10.254.2
+bramble# set service conntrack-sync port 3780
+bramble# set service conntrack-sync sync-interval 1
+bramble# commit
+```
+
+Check with `show conntrack-sync`.
+
+> [!WARNING]
+> The sync stream is **unauthenticated and unencrypted**, and it injects conntrack entries into the receiving kernel. Anyone who can send to that port can create state that bypasses `ct state new` rules. Put it on a dedicated point-to-point link between the two nodes, or inside WireGuard, and make sure the firewall does not accept it from anywhere else.

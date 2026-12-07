@@ -37,9 +37,22 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [x] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF, and Hello parameter validation (§10.5)
 - [x] Ship IPv6 RA (`RFC 4861`/`8106`) & DHCPv6-PD (`RFC 8415`) — no stubs in a 1.0 schema
 - [x] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
-- [x] CI check (`scripts/check_schema_readers.py`) that every schema leaf has a reader outside `bramble-config`
+- [~] CI check (`scripts/check_schema_readers.py`) that every schema leaf has a reader outside `bramble-config` — **lands but does not yet deliver the guarantee.** It matches field *names* across the whole reader corpus, not fields on a given struct, and counts any `name,` / `name}` as a read. `Ospfv3Config::default_information_originate` is orphaned and the check still passes. Make it struct-aware before relying on a green run.
 - [x] **`boot-ok` gated on usability:** `confirm_boot_ok` runs only after config load + dataplane + service reconcile, and `update system image` pre-validates running & saved config before flashing
 - [x] **Milestone 11 runtime/kernel wiring:** OSPFv3 DD/LSR/LSU/LSAck FSM + `rtnetlink` IPv6 routes, MP-BGP `[::]:179` + `MP_REACH_NLRI` IPv6 routes, and Linux `MRT_INIT`/`MRT_ADD_VIF`/`MRT_ADD_MFC` kernel multicast forwarding
+
+### Open defects found reviewing 0.10.1 → 0.11.6
+
+Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_VERIFICATION.md) and [Feature Status §12.7](wiki/12-feature-status-and-limitations.md).
+
+- [ ] `render_curly` emits the `bfd`, `prefix-list` and `route-map` blocks four times, three of them nested inside `firewall`, `service` and `vpn`. `render_commands` and `render_json` are correct; `show configuration` and `compare` are not. Add a test asserting each block opener appears once
+- [ ] Per-tunnel `vpn ipsec site-to-site peer <ip> tunnel <id> esp-group` is accepted, rendered, completed and described as an override — and ignored. The peer `default-esp-group` is resolved before the tunnel loop
+- [ ] `routing ospfv3 default-information originate` is accepted and never read
+- [ ] OSPFv3 binds interfaces once at daemon start with no re-scan, and hard-codes the Hello Interface ID to `1` (RFC 5340 §A.3.2 wants it unique per interface)
+- [ ] ACME `state_dir` defaults to tmpfs, so the account key and certificate are discarded every reboot and re-issued — about five reboots exhausts Let's Encrypt's duplicate-certificate allowance. Default it under `/config`
+- [ ] ACME writes the account key and `key.pem` with default permissions (world-readable). No code path in the workspace sets a mode on a secret file
+- [ ] Conntrack sync has no authentication or encryption and injects state into the receiving kernel
+- [ ] FQDN firewall objects keep `A` records only, so a rule naming an IPv6-capable host leaves its v6 path unmatched
 
 ### Milestone 11 (0.11.0) — Enterprise Routing, HA & Observability
 - [x] Stateful Conntrack Sync (`ctnetlink` session replication across VRRP HA pairs)

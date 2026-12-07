@@ -190,3 +190,66 @@ through a counting reader.
   - [ ] Web UI `.pcap` export & time-series graphs (`GET /api/v1/traffic/history`, `POST /api/v1/diag/pcap`)
   - [ ] IPv6 dynamic routing (`set routing ospfv3 ...`, `set routing bgp <asn> ipv6-network ...`, `show ospfv3`)
   - [ ] Multicast routing (`set routing igmp-proxy ...`, `set routing pim ...`, `show multicast`)
+
+## 17. Defects Found Reviewing 0.10.1 → 0.11.6
+Each item below is a current defect, not a regression test for a fix. Re-run these after the fix lands.
+
+### 17.1 `render_curly` repeats BFD / prefix-list / route-map blocks
+`render_curly` emits the `bfd`, `prefix-list` and `route-map` blocks four times — inside `firewall { }`,
+`routing { }`, `service { }` and `vpn { }`. Only the `routing` copy belongs. `render_commands` and
+`render_json` are correct. `7bf1bd8` removed one of five copies; three remain.
+
+- [ ] With one BFD peer, one prefix-list and one route-map configured, `show configuration` must print each block exactly once, under `routing`
+- [ ] The same blocks must not appear under `firewall`, `service` or `vpn`
+- [ ] `compare` after changing an unrelated setting must not show the duplicated blocks
+- [ ] `show configuration commands | match "bfd peer"` must print one line per peer (already correct — confirm it stays so)
+- [ ] Unit test to add: render a config carrying all three objects and assert each block opener occurs once in `render_curly`
+
+### 17.2 Per-tunnel `esp-group` is accepted and ignored
+`ipsec.rs` resolves the ESP group once per peer from `default-esp-group`, before iterating tunnels, so
+`vpn ipsec site-to-site peer <ip> tunnel <id> esp-group <name>` changes nothing.
+
+- [ ] Configure a peer whose `default-esp-group` uses `aes128`/`sha1` and a tunnel overriding it to `aes256`/`sha256`; the installed SA must use the tunnel's group
+- [ ] `show vpn ipsec sa` must report the per-tunnel algorithms, not the peer default
+- [ ] Two tunnels to one peer with different `esp-group` values must install two SAs with different algorithms
+- [ ] Unit test to add: assert the resolved ESP proposal for a tunnel with an override differs from the peer default
+
+### 17.3 `routing ospfv3 default-information originate` is accepted and ignored
+Declared on `Ospfv3Config`, never read by `ospfv3.rs`.
+
+- [ ] With the flag set and a default route present, an OSPFv3 neighbour must receive a default route
+- [ ] Unit test to add: assert `Ospfv3Config::default_information_originate` is read on the OSPFv3 path
+
+### 17.4 `scripts/check_schema_readers.py` does not deliver its guarantee
+The check matches field **names** across the whole reader corpus rather than fields on a given struct, and
+counts any `name,` or `name}` as a read. `default_information_originate` is declared on three structs and
+read on two, and the check still reports all 256 fields covered.
+
+- [ ] Make the check struct-aware, or at minimum fail when a field name is declared on more structs than it has distinct reader receivers
+- [ ] After tightening it, re-run against 0.11.6 and triage every new failure before merging the stricter version
+- [ ] Confirm it fails on a deliberately orphaned field added to one struct whose name exists elsewhere
+
+### 17.5 OSPFv3 interface binding and Interface ID
+- [ ] Interfaces are joined once before the main loop; add an interface after `brambled` starts and confirm it is never used, then confirm the fix picks it up within one re-scan interval
+- [ ] Every Hello carries `interface_id: 1`; with two OSPFv3 interfaces toward one neighbour, confirm the collision, then confirm unique IDs after the fix
+- [ ] OSPFv2's 15-second re-scan is the model to follow
+
+### 17.6 ACME state is not persistent and keys are world-readable
+`state_dir` defaults to `/var/lib/bramble/acme` on the initramfs tmpfs; only `/config` persists.
+
+- [ ] Issue a staging certificate, reboot, and confirm a *new* account key and certificate are created rather than the cached pair being loaded
+- [ ] Set `state-dir /config/acme`, reboot, and confirm `loaded cached ACME certificate` appears in the log
+- [ ] `ls -l` the state directory: `account.pkcs8` and `key.pem` must not be world-readable
+- [ ] Count issuances against Let's Encrypt's 5-per-week duplicate-certificate limit before testing on a real domain; use `staging true`
+
+### 17.7 Conntrack sync is unauthenticated
+No HMAC, no encryption, and received entries are injected into the kernel conntrack table.
+
+- [ ] From a third host on the sync interface, send a crafted update and confirm it is accepted (demonstrates the exposure)
+- [ ] Confirm the documented mitigation works: sync on a dedicated point-to-point link with a firewall rule permitting the port only from the peer address
+
+### 17.8 FQDN objects are IPv4-only
+The resolver keeps `A` records and discards `AAAA`.
+
+- [ ] A rule naming an IPv6-only host must be confirmed never to match
+- [ ] A dual-stack host must be confirmed to match on IPv4 only, leaving the v6 path of that rule unfiltered

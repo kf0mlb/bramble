@@ -334,3 +334,48 @@ interface: wg0
 peer: pExampleLaptopPubKey...= (laptop)
   allowed ips: 10.99.0.2/32
 ```
+
+---
+
+### Overlay Tunnels (`interfaces tunnel <ifname>`)
+
+One interface type covers three encapsulations, selected by `encapsulation`. The tunnel is created through `rtnetlink` like any other link, so it appears in `show interfaces`, can join a firewall zone, and can carry addresses and routes.
+
+| Parameter | Values | Applies to | Explanation |
+| :--- | :--- | :--- | :--- |
+| `encapsulation` | `gre` \| `vti` \| `vxlan` | all | Required. `gre` is a plain IP-in-IP GRE tunnel, `vti` is an IPsec-bound virtual tunnel interface, `vxlan` is a layer-2 overlay. |
+| `local-ip` | IPv4 address | all | The underlay source address. Must be an address this router actually holds. |
+| `remote-ip` | IPv4 address | GRE, VTI, unicast VXLAN | The underlay peer. |
+| `address` | `<ip>/<len>` | all | Overlay address, repeatable. |
+| `key` | `0`–`4294967295` | GRE, VTI | GRE key / VTI mark. Both ends must agree. |
+| `vni` | `0`–`16777215` | VXLAN | VXLAN network identifier. |
+| `port` | `1`–`65535` | VXLAN | UDP destination port (4789 is the IANA assignment). |
+| `ttl` | `1`–`255` | all | Outer header TTL. |
+| `mtu` | integer | all | Overlay MTU. Leave room for the outer header — 1476 for GRE over a 1500-byte underlay, 1450 for VXLAN. |
+| `disable` | — | all | Keep the configuration, leave the link down. |
+
+```
+bramble# set interfaces tunnel tun0 encapsulation gre
+bramble# set interfaces tunnel tun0 local-ip 203.0.113.10
+bramble# set interfaces tunnel tun0 remote-ip 198.51.100.20
+bramble# set interfaces tunnel tun0 address 10.255.0.1/30
+bramble# set interfaces tunnel tun0 mtu 1476
+bramble# commit
+```
+
+A VXLAN segment instead:
+
+```
+bramble# set interfaces tunnel vxlan0 encapsulation vxlan
+bramble# set interfaces tunnel vxlan0 local-ip 10.10.1.1
+bramble# set interfaces tunnel vxlan0 remote-ip 10.10.2.1
+bramble# set interfaces tunnel vxlan0 vni 100
+bramble# set interfaces tunnel vxlan0 port 4789
+bramble# commit
+```
+
+> [!NOTE]
+> The kernel modules (`ip_gre`, `ip_vti`, `vxlan`) are bundled in the image from 0.11.5. An image older than that cannot create these links, and the commit fails with a netlink error naming the missing kind.
+
+> [!WARNING]
+> A tunnel carries no security of its own. GRE and VXLAN are plaintext on the wire. Use `vti` bound to an IPsec SA, or run the tunnel inside WireGuard, when the underlay is not trusted.

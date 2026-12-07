@@ -206,7 +206,72 @@ blocked_countries | 4        | KP      | 2026-11-30 22:36:00 UTC
 
 ---
 
-## 3.5 Network Address Translation (`nat`)
+## 3.5 FQDN Address Objects & Time-Based Schedules
+
+Two object types let a rule match something other than a fixed address: a hostname that resolves to changing addresses, and a time window.
+
+### FQDN objects (`firewall fqdn <name>`)
+
+| Parameter | Values | Explanation |
+| :--- | :--- | :--- |
+| `hostname` | DNS name, repeatable | Names to resolve into the set. |
+| `refresh` | seconds | How often to re-resolve. Floored at 30 s; the default is 300 s. |
+| `description` | text | Free-form label. |
+
+The object is referenced from a policy rule as a source or destination:
+
+```
+bramble# set firewall fqdn updates hostname updates.example.net
+bramble# set firewall fqdn updates refresh 600
+bramble# set firewall policy from lan to wan rule 40 destination fqdn updates
+bramble# set firewall policy from lan to wan rule 40 action accept
+bramble# commit
+```
+
+Resolution runs in `brambled`, not at commit, and writes the addresses into an `nf_tables` set. A name that does not resolve yields an empty set, and a rule matching an empty set never matches — it does not fail open.
+
+> [!WARNING]
+> **FQDN objects are IPv4-only.** The resolver keeps `A` records and discards `AAAA`. A rule naming a host that publishes only IPv6 will never match, and a dual-stack host is matched on its IPv4 addresses alone. On an `inet` table that silently leaves the v6 path unfiltered for that rule.
+
+> [!NOTE]
+> Matching by name is only as trustworthy as the DNS answer. A host whose name resolves differently for the router than for the client will be filtered on addresses the client never uses. Do not rely on FQDN objects to block traffic an adversary controls — use them for convenience against cooperative endpoints.
+
+### Schedules (`firewall schedule <name>`)
+
+| Parameter | Values | Explanation |
+| :--- | :--- | :--- |
+| `days` | `mon` `tue` `wed` `thu` `fri` `sat` `sun`, repeatable | Days the window applies to. Empty means every day. |
+| `start-time` | `HH:MM` | Start of the window, router local time (`system time-zone`). |
+| `stop-time` | `HH:MM` | End of the window. |
+| `description` | text | Free-form label. |
+
+```
+bramble# set firewall schedule workday days mon
+bramble# set firewall schedule workday days tue
+bramble# set firewall schedule workday days wed
+bramble# set firewall schedule workday days thu
+bramble# set firewall schedule workday days fri
+bramble# set firewall schedule workday start-time 09:00
+bramble# set firewall schedule workday stop-time 17:00
+bramble# set firewall policy from lan to wan rule 50 schedule workday
+bramble# set firewall policy from lan to wan rule 50 action accept
+bramble# commit
+```
+
+A rule carrying a schedule is **compiled out of the ruleset entirely** while the window is closed, rather than being present with a time match. `brambled` re-evaluates every schedule on a 15-second tick and re-applies the firewall when any of them changes state, logging `reconciled firewall rules on schedule transition`.
+
+Two consequences follow from that design:
+
+- A transition takes effect up to 15 seconds late. Do not use schedules where the boundary must be exact.
+- `show firewall` and `show firewall statistics` do not list a scheduled rule while its window is closed, because the rule genuinely is not installed. That is not a display bug.
+
+Schedules read the router's local time, so `system time-zone` must be right. A box left on UTC will open its windows at the wrong hour.
+
+---
+
+---
+
+## 3.6 Network Address Translation (`nat`)
 
 ### Source NAT (`nat source rule <num>`)
 
