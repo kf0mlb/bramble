@@ -27,7 +27,8 @@ if [ -d "/lib/modules/$KVER" ]; then
         nf_flow_table nf_flow_table_inet nft_flow_offload \
         sch_cake sch_htb sch_fq_codel sch_ingress ifb act_mirred cls_matchall cls_u32 \
         ppp_generic pppox pppoe \
-        wireguard; do
+        wireguard \
+        ip_gre ip_vti vxlan; do
         modprobe "$mod" 2>/dev/null || true
     done
 fi

@@ -79,6 +79,7 @@ if [[ -d "/lib/modules/$KVER/kernel" ]]; then
         sch_cake sch_htb sch_fq_codel sch_ingress ifb act_mirred cls_matchall cls_u32
         ppp_generic pppox pppoe
         wireguard
+        ip_gre ip_vti vxlan
         xfrm_user esp4 xfrm_algo
     )
     for mod in "${REQ_MODS[@]}"; do
