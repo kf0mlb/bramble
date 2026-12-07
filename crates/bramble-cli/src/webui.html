@@ -786,8 +786,8 @@ async function renderTab() {
           <tbody>${nw.map(([h, c2]) => `<tr><td>${esc(h)}</td><td>${esc(c2.mode)} ${c2.port?':'+c2.port:''}</td><td>${c2.interval_secs}s / ${c2.timeout_secs}s</td><td>${esc(c2.description||'-')}</td>${rowActs(`openNetwatchModal('${esc(h)}')`, `confirmDelPath('Delete Netwatch ${esc(h)}?', ['service','netwatch','host','${esc(h)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No Netwatch hosts</td></tr>'}</tbody></table>
         </div>`;
     } else if (['fwpol', 'nat', 'fwobjects', 'fwschedules', 'fwedl', 'fwgeoip', 'fwsettings'].includes(activeTab)) {
-      const [fwRes, natRes] = await Promise.all([api('/api/v1/firewall'), api('/api/v1/nat')]);
-      const fw = fwRes.firewall || {};
+      const fwRes = await api('/api/v1/firewall');
+      const fw = (cfg && cfg.firewall) || fwRes.firewall || {};
       const edlStatus = fwRes.edl_status || [];
       const geoipStatus = fwRes.geoip_status || [];
       const zones = Object.entries(fw.zones || {});
@@ -812,8 +812,9 @@ async function renderTab() {
       };
       const fmtTs = (ts) => ts ? new Date(ts * 1000).toLocaleString() : 'never';
       window._fwPols = Object.fromEntries(pols.map(x => [`${x.fz}|${x.tz}|${x.rnum}`, x]));
-      const snat = Object.entries((natRes.nat || {}).source || {});
-      const dnat = Object.entries((natRes.nat || {}).destination || {});
+      const natCfg = (cfg && cfg.nat) || {};
+      const snat = Object.entries(natCfg.source || {});
+      const dnat = Object.entries(natCfg.destination || {});
       window._snatMap = Object.fromEntries(snat);
       window._dnatMap = Object.fromEntries(dnat);
       const addrGroups = Object.entries((fw.group || {}).address_group || {});

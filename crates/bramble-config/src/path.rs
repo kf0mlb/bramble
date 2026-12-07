@@ -5028,6 +5028,38 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("passive-interface", "Suppress OSPF Hellos on interface"),
             PathOption::new("default-information", "Originate default route"),
         ],
+        ["routing", "ospf", "area"] => config
+            .routing
+            .ospf
+            .area
+            .keys()
+            .map(|a| PathOption::new(a, "Configured OSPF area"))
+            .collect(),
+        ["routing", "ospf", "area", _] => vec![
+            PathOption::new("network", "Bind IPv4 CIDR network to OSPF area"),
+        ],
+        ["routing", "ospf", "area", area_id, "network"] => config
+            .routing
+            .ospf
+            .area
+            .get(*area_id)
+            .map(|a| {
+                a.network
+                    .iter()
+                    .map(|n| PathOption::new(n, "Configured OSPF network"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ["routing", "ospf", "passive-interface"] => config
+            .routing
+            .ospf
+            .passive_interface
+            .iter()
+            .map(|i| PathOption::new(i, "Configured passive interface"))
+            .collect(),
+        ["routing", "ospf", "default-information"] => vec![
+            PathOption::new("originate", "Originate default route 0.0.0.0/0"),
+        ],
         ["routing", "ospfv3"] => vec![
             PathOption::new("router-id", "OSPFv3 32-bit router-id (e.g. 1.1.1.1)"),
             PathOption::new("area", "OSPFv3 area ID (e.g. 0.0.0.0)"),

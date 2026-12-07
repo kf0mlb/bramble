@@ -3045,6 +3045,77 @@ impl Default for OspfNbrRfcState {
 type OspfNeighborMap = Arc<Mutex<HashMap<(String, Ipv4Addr), OspfNeighborEntry>>>;
 type OspfLearnedRoutes = Arc<Mutex<HashMap<(String, Ipv4Addr), Vec<(Ipv4Addr, u8)>>>>;
 
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct OspfDdStepOutcome {
+    need_lsr: Vec<(u8, Ipv4Addr, Ipv4Addr)>,
+    send_dd_ack: Option<(u8, u32, Vec<OspfLsaHeader>)>,
+    reached_full: bool,
+}
+
+/// Advance the OSPFv2 Database Description state machine for one received DD packet (RFC 2328 §10.6).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn step_ospf_dd(
+    router_id: Ipv4Addr,
+    nbr_rid: Ipv4Addr,
+    dd: &OspfDdParsed,
+    db: &OspfLsdb,
+    rfc_st: &mut OspfNbrRfcState,
+    state: &mut OspfNbrState,
+) -> OspfDdStepOutcome {
+    let mut need_lsr: Vec<(u8, Ipv4Addr, Ipv4Addr)> = Vec::new();
+    let mut send_dd_ack: Option<(u8, u32, Vec<OspfLsaHeader>)> = None;
+    let mut reached_full = false;
+
+    if (dd.flags & 0x04) != 0 && (dd.flags & 0x01) != 0 {
+        // ExStart negotiation (I=1, MS=1).
+        if nbr_rid > router_id {
+            rfc_st.is_master = false;
+            rfc_st.dd_seq = dd.seq;
+            *state = OspfNbrState::Exchange;
+            send_dd_ack = Some((0x00, dd.seq, db.headers()));
+        } else {
+            rfc_st.is_master = true;
+            send_dd_ack = Some((0x07, rfc_st.dd_seq, Vec::new()));
+        }
+    } else {
+        for h in &dd.headers {
+            let need = db
+                .lsas
+                .get(&h.key())
+                .is_none_or(|cur| lsa_is_newer(h, &cur.header));
+            if need {
+                need_lsr.push(h.key());
+            }
+        }
+        let was_full = *state == OspfNbrState::Full;
+        if (dd.flags & 0x02) == 0 && need_lsr.is_empty() {
+            *state = OspfNbrState::Full;
+            reached_full = !was_full;
+        } else if !need_lsr.is_empty() {
+            *state = OspfNbrState::Loading;
+        } else {
+            *state = OspfNbrState::Exchange;
+        }
+
+        if !rfc_st.is_master {
+            // Per RFC 2328 §10.6, a Slave must acknowledge every Master DD packet
+            // (including the final packet with M=0) by echoing dd.seq with I=0, M=0, MS=0.
+            rfc_st.dd_seq = dd.seq;
+            send_dd_ack = Some((0x00, dd.seq, Vec::new()));
+        } else if (dd.flags & 0x02) != 0 {
+            rfc_st.dd_seq = rfc_st.dd_seq.wrapping_add(1);
+            send_dd_ack = Some((0x01, rfc_st.dd_seq, Vec::new()));
+        }
+    }
+
+    OspfDdStepOutcome {
+        need_lsr,
+        send_dd_ack,
+        reached_full,
+    }
+}
+
 /// Forget every neighbour on `ifname` and withdraw the routes they taught us.
 ///
 /// Called when an interface stops being OSPF-enabled — its address was removed, or a DHCP lease
@@ -3702,52 +3773,32 @@ async fn run_ospf_interface_linux(
                         }
                         2 => {
                             if let Some(dd) = decode_ospf_dd_body(body) {
-                                let mut need_lsr: Vec<(u8, Ipv4Addr, Ipv4Addr)> = Vec::new();
-                                let mut send_dd_ack: Option<(u8, u32, Vec<OspfLsaHeader>)> = None;
-                                let mut reached_full = false;
+                                let mut outcome = OspfDdStepOutcome {
+                                    need_lsr: Vec::new(),
+                                    send_dd_ack: None,
+                                    reached_full: false,
+                                };
                                 {
                                     let mut guard = neighbors.lock().expect("ospf neighbor lock");
                                     if let Some(entry) = guard.get_mut(&key) {
                                         entry.last_seen = Instant::now();
                                         let rfc_st = nbr_rfc.entry(src_ip).or_default();
                                         let db = lsdb.lock().expect("ospf lsdb lock");
-                                        if (dd.flags & 0x04) != 0 && (dd.flags & 0x01) != 0 {
-                                            if rid > router_id {
-                                                rfc_st.is_master = false;
-                                                rfc_st.dd_seq = dd.seq;
-                                                entry.state = OspfNbrState::Exchange;
-                                                send_dd_ack = Some((0x00, dd.seq, db.headers()));
-                                            } else {
-                                                rfc_st.is_master = true;
-                                                send_dd_ack = Some((0x07, rfc_st.dd_seq, Vec::new()));
-                                            }
-                                        } else {
-                                            for h in &dd.headers {
-                                                let need = db
-                                                    .lsas
-                                                    .get(&h.key())
-                                                    .is_none_or(|cur| lsa_is_newer(h, &cur.header));
-                                                if need {
-                                                    need_lsr.push(h.key());
-                                                }
-                                            }
-                                            if (dd.flags & 0x02) == 0 && need_lsr.is_empty() {
-                                                entry.state = OspfNbrState::Full;
-                                                reached_full = true;
-                                            } else if !need_lsr.is_empty() {
-                                                entry.state = OspfNbrState::Loading;
-                                            } else {
-                                                entry.state = OspfNbrState::Exchange;
-                                            }
-                                            if !rfc_st.is_master && (dd.flags & 0x02) != 0 {
-                                                send_dd_ack = Some((0x00, dd.seq, Vec::new()));
-                                            } else if rfc_st.is_master && (dd.flags & 0x02) != 0 {
-                                                rfc_st.dd_seq = rfc_st.dd_seq.wrapping_add(1);
-                                                send_dd_ack = Some((0x01, rfc_st.dd_seq, Vec::new()));
-                                            }
-                                        }
+                                        outcome = step_ospf_dd(
+                                            router_id,
+                                            rid,
+                                            &dd,
+                                            &db,
+                                            rfc_st,
+                                            &mut entry.state,
+                                        );
                                     }
                                 }
+                                let OspfDdStepOutcome {
+                                    need_lsr,
+                                    send_dd_ack,
+                                    reached_full,
+                                } = outcome;
                                 if !passive {
                                     if let Some((flags, seq, hdrs)) = send_dd_ack {
                                         let pkt = encode_ospf_dd(
@@ -6093,6 +6144,45 @@ mod tests {
             v4_network(Ipv4Addr::new(172, 30, 19, 5), 0),
             Ipv4Addr::new(0, 0, 0, 0)
         );
+    }
+
+    #[test]
+    fn ospf_slave_acks_final_master_dd_with_m_clear() {
+        let our_rid = Ipv4Addr::new(10, 10, 1, 1);
+        let master_rid = Ipv4Addr::new(10, 10, 3, 1);
+        let db = OspfLsdb::default();
+        let mut rfc_st = OspfNbrRfcState::default();
+        let mut state = OspfNbrState::ExStart;
+
+        // 1. Master sends ExStart (I=1, M=1, MS=1) with seq=100.
+        let exstart = OspfDdParsed {
+            flags: 0x07,
+            seq: 100,
+            headers: Vec::new(),
+        };
+        let out1 = step_ospf_dd(our_rid, master_rid, &exstart, &db, &mut rfc_st, &mut state);
+        assert!(!rfc_st.is_master);
+        assert_eq!(state, OspfNbrState::Exchange);
+        assert_eq!(out1.send_dd_ack, Some((0x00, 100, Vec::new())));
+        assert!(!out1.reached_full);
+
+        // 2. Master sends final DD (I=0, M=0, MS=1) with seq=101.
+        // Slave must still reply with DD ACK (flags=0x00, seq=101) so Master exits Exchange.
+        let final_dd = OspfDdParsed {
+            flags: 0x01,
+            seq: 101,
+            headers: Vec::new(),
+        };
+        let out2 = step_ospf_dd(our_rid, master_rid, &final_dd, &db, &mut rfc_st, &mut state);
+        assert_eq!(state, OspfNbrState::Full);
+        assert!(out2.reached_full);
+        assert_eq!(rfc_st.dd_seq, 101);
+        assert_eq!(out2.send_dd_ack, Some((0x00, 101, Vec::new())));
+
+        // 3. Duplicate final DD retransmit still gets ACKed without re-triggering reached_full.
+        let out3 = step_ospf_dd(our_rid, master_rid, &final_dd, &db, &mut rfc_st, &mut state);
+        assert!(!out3.reached_full);
+        assert_eq!(out3.send_dd_ack, Some((0x00, 101, Vec::new())));
     }
 
     /// Build a config with one OSPF area covering `network`, and the given interface addresses.
