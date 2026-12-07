@@ -28,7 +28,8 @@ if [ -d "/lib/modules/$KVER" ]; then
         sch_cake sch_htb sch_fq_codel sch_ingress ifb act_mirred cls_matchall cls_u32 \
         ppp_generic pppox pppoe \
         wireguard \
-        ip_gre ip_vti vxlan; do
+        ip_gre ip_vti vxlan \
+        mpls_router mpls_iptunnel mpls_gso; do
         modprobe "$mod" 2>/dev/null || true
     done
 fi

@@ -8,16 +8,16 @@
 
 ### Milestone 14 (0.14.0) — Extended Open-Standard (RFC) Routing Suite
 > **Scope boundary:** Published, open IETF/ISO routing standards only. IoT/wireless mesh protocols (`RPL` RFC 6550, `OLSRv2` RFC 7181) are outside Bramble's wired edge/appliance scope, and vendor-origin protocols (`EIGRP` RFC 7868, `HSRP` RFC 2281) are excluded to avoid vendor lock-in.
-- [ ] **Babel** (`RFC 8966`, HMAC authentication `RFC 8967`, IPv4-over-IPv6 next-hops `RFC 9229`)
-- [ ] **IS-IS** (`ISO/IEC 10589`, `RFC 1195`, IPv6 `RFC 5308`, Multi-Topology `RFC 5120`)
-- [ ] **RPKI-to-Router (RTR)** (`RFC 8210`) for BGP route-origin validation (`ROA`) in route-maps
-- [ ] **BGP EVPN** (`RFC 7432`, `RFC 8365`) control plane for VXLAN overlays
-- [ ] **RIPng** (`RFC 2080`) for IPv6 RIP parity
-- [ ] **MLDv2 Proxy** (`RFC 3810`, `RFC 4605`) & **PIM-SM BSR** (`RFC 5059`) dynamic RP discovery
-- [ ] **MPLS / LDP** (`RFC 5036`) label distribution
-- [ ] **RSVP-TE** (`RFC 3209`) traffic engineering
-- [ ] **Segment Routing — SR-MPLS & SRv6** (`RFC 8402`, `RFC 8986`)
-- [ ] **NHRP** (`RFC 2332`) for dynamic multipoint GRE/IPsec overlays
+- [x] **Babel** (`RFC 8966`, HMAC authentication `RFC 8967`, IPv4-over-IPv6 next-hops `RFC 9229`)
+- [x] **IS-IS** (`ISO/IEC 10589`, `RFC 1195`, IPv6 `RFC 5308`, Multi-Topology `RFC 5120`)
+- [x] **RPKI-to-Router (RTR)** (`RFC 8210`) for BGP route-origin validation (`ROA`) in route-maps
+- [x] **BGP EVPN** (`RFC 7432`, `RFC 8365`) control plane for VXLAN overlays
+- [x] **RIPng** (`RFC 2080`) for IPv6 RIP parity
+- [x] **MLDv2 Proxy** (`RFC 3810`, `RFC 4605`) & **PIM-SM BSR** (`RFC 5059`) dynamic RP discovery
+- [x] **MPLS / LDP** (`RFC 5036`) label distribution
+- [x] **RSVP-TE** (`RFC 3209`) traffic engineering
+- [x] **Segment Routing — SR-MPLS & SRv6** (`RFC 8402`, `RFC 8986`)
+- [x] **NHRP** (`RFC 2332`) for dynamic multipoint GRE/IPsec overlays
 
 ### Milestone 15 (1.0.0) — Production Readiness
 See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the full bar and rationale.

@@ -379,10 +379,15 @@
       <div class="nav-items">
         <div class="nav-item" data-tab="routing" onclick="openTab('routing')">Static &amp; PBR</div>
         <div class="nav-item" data-tab="ipv6" onclick="openTab('ipv6')">IPv6 (RA / PD)</div>
-        <div class="nav-item" data-tab="bgp" onclick="openTab('bgp')">BGP / MP-BGP</div>
+        <div class="nav-item" data-tab="bgp" onclick="openTab('bgp')">BGP / EVPN / RPKI</div>
         <div class="nav-item" data-tab="ospf" onclick="openTab('ospf')">OSPFv2 &amp; OSPFv3</div>
-        <div class="nav-item" data-tab="rip" onclick="openTab('rip')">RIPv2</div>
+        <div class="nav-item" data-tab="isis" onclick="openTab('isis')">IS-IS</div>
+        <div class="nav-item" data-tab="babel" onclick="openTab('babel')">Babel</div>
+        <div class="nav-item" data-tab="rip" onclick="openTab('rip')">RIPv2 &amp; RIPng</div>
         <div class="nav-item" data-tab="bfd" onclick="openTab('bfd')">BFD</div>
+        <div class="nav-item" data-tab="nhrp" onclick="openTab('nhrp')">NHRP</div>
+        <div class="nav-item" data-tab="mpls" onclick="openTab('mpls')">MPLS &amp; RSVP-TE</div>
+        <div class="nav-item" data-tab="sr" onclick="openTab('sr')">Segment Routing</div>
         <div class="nav-item" data-tab="multicast" onclick="openTab('multicast')">Multicast</div>
       </div>
     </div>
@@ -1220,6 +1225,7 @@ async function renderTab() {
             if (x.n.ebgp_multihop != null) tags.push('ttl:' + x.n.ebgp_multihop);
             if (x.n.bfd) tags.push('BFD');
             if (x.n.ipv6_unicast) tags.push('v6');
+            if (x.n.evpn) tags.push('EVPN');
             if (x.n.extended_nexthop) tags.push('ext-nh');
             if (x.n.interface) tags.push('if:' + x.n.interface);
             if (x.n.password) tags.push('MD5');
@@ -1236,6 +1242,19 @@ async function renderTab() {
             ${routeMaps.map(([n, rm]) => `<tr><td>Route-Map</td><td>${esc(n)}</td><td>${Object.keys(rm.rule||{}).length} rule(s)</td>${rowActs(null, `confirmDelPath('Delete route-map ${esc(n)}?', ['routing','route-map','${esc(n)}'])`)}</tr>`).join('')}
             ${(!pfxLists.length && !routeMaps.length) ? '<tr><td colspan="4">No BGP prefix-lists or route-maps configured</td></tr>' : ''}
           </tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('BGP EVPN VXLAN Control Plane (RFC 7432 / 8365)', `<button class="icon-btn primary" title="Add / Configure EVPN VNI" onclick="openEvpnVniModal()">+</button>`)}
+          <table><thead><tr><th>Local AS</th><th>VNI</th><th>VXLAN If</th><th>RD</th><th>Import / Export RT</th><th>Local VTEP</th><th class="act-col"></th></tr></thead>
+          <tbody>${bgps.flatMap(([asn, b]) => Object.entries((b.evpn || {}).vni || {}).map(([vni, v]) => `<tr><td>${esc(asn)}</td><td>${esc(vni)}</td><td>${esc(v.vxlan_interface||`vxlan${vni}`)}</td><td>${esc(v.rd||'auto')}</td><td>${esc([...(v.import_rt||[]), ...(v.export_rt||[])].join(', ')||`${asn}:${vni}`)}</td><td>${esc(v.vtep_ip||'-')}</td>${rowActs(null, `confirmDelPath('Delete EVPN VNI ${esc(vni)}?', ['routing','bgp','${esc(asn)}','evpn','vni','${esc(vni)}'])`)}</tr>`)).join('') || '<tr><td colspan="7">No BGP EVPN VNIs configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.evpn || '')}</pre>
+        </div>
+        <div class="card">
+          ${cardHdr('RPKI-to-Router ROA Caches (RFC 8210)', `<button class="icon-btn primary" title="Add RPKI/RTR Cache" onclick="openRpkiModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">Status: <b>${(rt.rpki||{}).enable ? 'enabled' : 'disabled'}</b> | Poll Interval: <b>${(rt.rpki||{}).poll_interval_secs ?? 300}s</b></div>
+          <table><thead><tr><th>Cache Name</th><th>Host</th><th>Port</th><th>Preference</th><th class="act-col"></th></tr></thead>
+          <tbody>${Object.entries((rt.rpki||{}).cache || {}).map(([cn, cc]) => `<tr><td>${esc(cn)}</td><td>${esc(cc.host||'-')}</td><td>${cc.port??323}</td><td>${cc.preference??1}</td>${rowActs(null, `confirmDelPath('Delete RPKI cache ${esc(cn)}?', ['routing','rpki','cache','${esc(cn)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No RPKI/RTR validator caches configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.rpki || '')}</pre>
         </div>`;
     } else if (activeTab === 'ospf') {
       const dyn = await api('/api/v1/routing');
@@ -1278,16 +1297,23 @@ async function renderTab() {
       const dyn = await api('/api/v1/routing');
       const rt = (cfg && cfg.routing) || {};
       const rip = rt.rip || {};
+      const ripng = rt.ripng || {};
       window._rip = rip;
+      window._ripng = ripng;
       const ripRows = [
         ...(rip.network || []).map(v => ({ kind: 'network', v })),
         ...(rip.interface || []).map(v => ({ kind: 'interface', v })),
         ...(rip.passive_interface || []).map(v => ({ kind: 'passive-interface', v })),
         ...(rip.neighbor || []).map(v => ({ kind: 'neighbor', v })),
       ];
-      c.innerHTML = pageDesc('Configure RIPv2 distance-vector routing timers, advertised networks, interfaces, and unicast neighbors.')
+      const ripngRows = [
+        ...(ripng.network || []).map(v => ({ kind: 'network', v })),
+        ...(ripng.interface || []).map(v => ({ kind: 'interface', v })),
+        ...(ripng.passive_interface || []).map(v => ({ kind: 'passive-interface', v })),
+      ];
+      c.innerHTML = pageDesc('Configure RIPv2 (IPv4, UDP/520) and RIPng (RFC 2080, IPv6, UDP/521) distance-vector routing timers, advertised networks, and interfaces.')
         + `<div class="card">
-          ${cardHdr('RIPv2', `<button class="icon-btn primary" title="Configure / Add RIPv2" onclick="openRipModal()">+</button>`)}
+          ${cardHdr('RIPv2 (IPv4)', `<button class="icon-btn primary" title="Configure / Add RIPv2" onclick="openRipModal()">+</button>`)}
           <div style="color:var(--muted);margin-bottom:8px">
             Update Interval: <b>${rip.update_interval??30}s</b> |
             Route Timeout: <b>${rip.route_timeout??180}s</b> |
@@ -1296,6 +1322,60 @@ async function renderTab() {
           <table><thead><tr><th>Type</th><th>Value</th><th class="act-col"></th></tr></thead>
           <tbody>${ripRows.map(x => `<tr><td>${esc(x.kind)}</td><td>${esc(x.v)}</td>${rowActs(null, `confirmDelPath('Delete RIP ${esc(x.kind)} ${esc(x.v)}?', ['routing','rip','${esc(x.kind)}','${esc(x.v)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No RIPv2 networks, interfaces, or neighbors configured</td></tr>'}</tbody></table>
           <pre style="margin-top:8px">${esc(dyn.rip)}</pre>
+        </div>
+        <div class="card">
+          ${cardHdr('RIPng (RFC 2080 — IPv6)', `<button class="icon-btn primary" title="Configure / Add RIPng" onclick="openRipngModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            Update Interval: <b>${ripng.update_interval??30}s</b> |
+            Route Timeout: <b>${ripng.route_timeout??180}s</b> |
+            Default Originate (::/0): <b>${ripng.default_information_originate ? 'on' : 'off'}</b>
+          </div>
+          <table><thead><tr><th>Type</th><th>Value</th><th class="act-col"></th></tr></thead>
+          <tbody>${ripngRows.map(x => `<tr><td>${esc(x.kind)}</td><td>${esc(x.v)}</td>${rowActs(null, `confirmDelPath('Delete RIPng ${esc(x.kind)} ${esc(x.v)}?', ['routing','ripng','${esc(x.kind)}','${esc(x.v)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No RIPng IPv6 networks or interfaces configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.ripng || '')}</pre>
+        </div>`;
+    } else if (activeTab === 'babel') {
+      const dyn = await api('/api/v1/routing');
+      const rt = (cfg && cfg.routing) || {};
+      const b = rt.babel || {};
+      const bIfs = Object.entries(b.interface || {});
+      window._babel = b;
+      window._babelIfs = Object.fromEntries(bIfs);
+      c.innerHTML = pageDesc('Configure Babel (RFC 8966) loop-avoiding routing with optional RFC 8967 HMAC-SHA256 authentication and RFC 9229 IPv4-over-IPv6 next-hops.')
+        + `<div class="card">
+          ${cardHdr('Babel (RFC 8966 / 8967 / 9229)', `<button class="icon-btn" title="Babel Global Settings" onclick="openBabelGlobalModal()">&#x270E;</button><button class="icon-btn primary" title="Add Babel Interface" onclick="openBabelIfModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            Status: <b>${b.enable ? 'enabled' : 'disabled'}</b> |
+            Router ID: <b>${esc(b.router_id || 'auto')}</b> |
+            HMAC Auth: <b>${b.hmac_key ? 'configured' : 'off'}</b> |
+            IPv4-via-IPv6: <b>${b.ipv4_via_ipv6 !== false ? 'on' : 'off'}</b> |
+            Redistribute: <b>${[b.redistribute_connected ? 'connected' : '', b.redistribute_static ? 'static' : ''].filter(Boolean).join(', ') || 'none'}</b>
+          </div>
+          <table><thead><tr><th>Interface</th><th>Mode</th><th>Hello (ms)</th><th>Update (ms)</th><th>RX Cost</th><th>Split Horizon</th><th class="act-col"></th></tr></thead>
+          <tbody>${bIfs.map(([ifn, ic]) => `<tr><td>${esc(ifn)}</td><td>${ic.wired !== false ? 'wired' : 'wireless'}</td><td>${ic.hello_interval_ms??4000}</td><td>${ic.update_interval_ms??16000}</td><td>${ic.rxcost??96}</td><td>${ic.split_horizon !== false ? 'on' : 'off'}</td>${rowActs(`openBabelIfModal('${esc(ifn)}')`, `confirmDelPath('Delete Babel interface ${esc(ifn)}?', ['routing','babel','interface','${esc(ifn)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No Babel interfaces configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.babel || '')}</pre>
+        </div>`;
+    } else if (activeTab === 'isis') {
+      const dyn = await api('/api/v1/routing');
+      const rt = (cfg && cfg.routing) || {};
+      const isis = rt.isis || {};
+      const iIfs = Object.entries(isis.interface || {});
+      window._isis = isis;
+      window._isisIfs = Object.fromEntries(iIfs);
+      c.innerHTML = pageDesc('Configure IS-IS (ISO/IEC 10589, RFC 1195, RFC 5308 IPv6, RFC 5120 Multi-Topology) link-state routing over Ethernet LLC.')
+        + `<div class="card">
+          ${cardHdr('IS-IS (ISO 10589 / RFC 5308 / RFC 5120)', `<button class="icon-btn" title="IS-IS Global Settings" onclick="openIsisGlobalModal()">&#x270E;</button><button class="icon-btn primary" title="Add IS-IS Interface" onclick="openIsisIfModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            Status: <b>${isis.enable ? 'enabled' : 'disabled'}</b> |
+            NET: <b>${esc(isis.net || '-')}</b> |
+            Level: <b>${esc(isis.level || 'level-1-2')}</b> |
+            Metric Style: <b>${esc(isis.metric_style || 'wide')}</b> |
+            MT-IPv6: <b>${isis.multi_topology !== false ? 'on' : 'off'}</b> |
+            Auth: <b>${isis.password ? 'configured' : 'off'}</b>
+          </div>
+          <table><thead><tr><th>Interface</th><th>Metric</th><th>Priority</th><th>Hello (s)</th><th>Multiplier</th><th>Mode</th><th>Passive</th><th class="act-col"></th></tr></thead>
+          <tbody>${iIfs.map(([ifn, ic]) => `<tr><td>${esc(ifn)}</td><td>${ic.metric??10}</td><td>${ic.priority??64}</td><td>${ic.hello_interval??10}</td><td>${ic.hello_multiplier??3}</td><td>${ic.point_to_point ? 'P2P' : 'Broadcast'}</td><td>${ic.passive ? 'yes' : 'no'}</td>${rowActs(`openIsisIfModal('${esc(ifn)}')`, `confirmDelPath('Delete IS-IS interface ${esc(ifn)}?', ['routing','isis','interface','${esc(ifn)}'])`)}</tr>`).join('') || '<tr><td colspan="8">No IS-IS interfaces configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.isis || '')}</pre>
         </div>`;
     } else if (activeTab === 'bfd') {
       const rt = (cfg && cfg.routing) || {};
@@ -1307,25 +1387,132 @@ async function renderTab() {
           <table><thead><tr><th>Peer IP</th><th>Min TX (ms)</th><th>Min RX (ms)</th><th>Multiplier</th><th>Source IP</th><th>Status</th><th class="act-col"></th></tr></thead>
           <tbody>${bfdPeers.map(([p, b]) => `<tr><td>${esc(p)}</td><td>${b.min_tx_ms}</td><td>${b.min_rx_ms}</td><td>${b.multiplier}</td><td>${esc(b.source_address||'auto')}</td><td>${b.disable?'disabled':'enabled'}</td>${rowActs(`openBfdModal('${esc(p)}')`, `confirmDelPath('Delete BFD peer ${esc(p)}?', ['routing','bfd','peer','${esc(p)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No BFD peers configured</td></tr>'}</tbody></table>
         </div>`;
+    } else if (activeTab === 'nhrp') {
+      const dyn = await api('/api/v1/routing');
+      const rt = (cfg && cfg.routing) || {};
+      const nhrp = rt.nhrp || {};
+      const nIfs = Object.entries(nhrp.interface || {});
+      window._nhrp = nhrp;
+      window._nhrpIfs = Object.fromEntries(nIfs);
+      c.innerHTML = pageDesc('Configure NHRP (RFC 2332) Next Hop Resolution Protocol for dynamic multipoint GRE/IPsec hub-and-spoke overlays.')
+        + `<div class="card">
+          ${cardHdr('NHRP (RFC 2332) Overlay Interfaces', `<button class="icon-btn primary" title="Configure NHRP Interface" onclick="openNhrpModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">Status: <b>${nhrp.enable ? 'enabled' : 'disabled'}</b></div>
+          <table><thead><tr><th>Interface</th><th>Network ID</th><th>Holdtime</th><th>NHS Peers</th><th>Static Maps</th><th>Redirect / Shortcut</th><th class="act-col"></th></tr></thead>
+          <tbody>${nIfs.map(([ifn, nc]) => `<tr><td>${esc(ifn)}</td><td>${nc.network_id??1}</td><td>${nc.holdtime??300}s</td><td>${esc((nc.nhs||[]).join(', ')||'-')}</td><td>${esc(Object.entries(nc.map||{}).map(([p,n])=>`${p}->${n}`).join(', ')||'-')}</td><td>${nc.redirect?'redirect ':''}${nc.shortcut?'shortcut':''}${(!nc.redirect&&!nc.shortcut)?'-':''}</td>${rowActs(`openNhrpModal('${esc(ifn)}')`, `confirmDelPath('Delete NHRP interface ${esc(ifn)}?', ['routing','nhrp','interface','${esc(ifn)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No NHRP interfaces configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.nhrp || '')}</pre>
+        </div>`;
+    } else if (activeTab === 'mpls') {
+      const dyn = await api('/api/v1/routing');
+      const rt = (cfg && cfg.routing) || {};
+      const mpls = rt.mpls || {};
+      const ldp = mpls.ldp || {};
+      const lsps = Object.entries(mpls.static_lsp || {});
+      const rsvp = rt.rsvp_te || {};
+      const tuns = Object.entries(rsvp.tunnel || {});
+      window._mpls = mpls;
+      window._mplsLsps = Object.fromEntries(lsps);
+      window._rsvp = rsvp;
+      window._rsvpTuns = Object.fromEntries(tuns);
+      c.innerHTML = pageDesc('Configure MPLS (AF_MPLS) forwarding, LDP (RFC 5036) dynamic label distribution, static LSPs, and RSVP-TE (RFC 3209) traffic-engineered tunnels.')
+        + `<div class="card">
+          ${cardHdr('MPLS &amp; LDP (RFC 5036)', `<button class="icon-btn" title="MPLS / LDP Global Settings" onclick="openMplsGlobalModal()">&#x270E;</button><button class="icon-btn primary" title="Add Static LSP" onclick="openMplsLspModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            MPLS: <b>${mpls.enable ? 'enabled' : 'disabled'}</b> |
+            Platform Labels: <b>${mpls.platform_labels ?? 100000}</b> |
+            Interfaces: <b>${esc((mpls.interface || []).join(', ') || 'none')}</b> |
+            LDP: <b>${ldp.enable ? `enabled (LSR-ID ${esc(ldp.router_id || 'auto')}, transport ${esc(ldp.transport_address || 'auto')})` : 'disabled'}</b>
+          </div>
+          <table><thead><tr><th>Static LSP</th><th>In Label</th><th>Prefix</th><th>Out Label</th><th>Next Hop</th><th>Interface</th><th class="act-col"></th></tr></thead>
+          <tbody>${lsps.map(([n, l]) => `<tr><td>${esc(n)}</td><td>${l.in_label ?? '-'}</td><td>${esc(l.prefix || '-')}</td><td>${l.out_label ?? 'pop'}</td><td>${esc(l.next_hop || '-')}</td><td>${esc(l.interface || '-')}</td>${rowActs(`openMplsLspModal('${esc(n)}')`, `confirmDelPath('Delete static LSP ${esc(n)}?', ['routing','mpls','static-lsp','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No static LSPs configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.mpls || '')}</pre>
+        </div>
+        <div class="card">
+          ${cardHdr('RSVP-TE (RFC 3209) Traffic Engineering', `<button class="icon-btn" title="RSVP-TE Global Settings" onclick="openRsvpGlobalModal()">&#x270E;</button><button class="icon-btn primary" title="Add RSVP-TE Tunnel" onclick="openRsvpTunnelModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            Status: <b>${rsvp.enable ? 'enabled' : 'disabled'}</b> |
+            Router ID: <b>${esc(rsvp.router_id || 'auto')}</b> |
+            Refresh: <b>${rsvp.refresh_interval ?? 30}s</b> |
+            Interfaces: <b>${esc((rsvp.interface || []).join(', ') || 'none')}</b>
+          </div>
+          <table><thead><tr><th>Tunnel</th><th>ID</th><th>Destination</th><th>Bandwidth (kbps)</th><th>Prio (S/H)</th><th>Explicit Path (ERO)</th><th class="act-col"></th></tr></thead>
+          <tbody>${tuns.map(([n, t]) => `<tr><td>${esc(n)}</td><td>${t.tunnel_id}</td><td>${esc(t.destination)}</td><td>${t.bandwidth_kbps ?? '-'}</td><td>${t.setup_priority ?? 7}/${t.hold_priority ?? 7}</td><td>${esc((t.explicit_path || []).join(' -> ') || 'loose')}</td>${rowActs(`openRsvpTunnelModal('${esc(n)}')`, `confirmDelPath('Delete RSVP-TE tunnel ${esc(n)}?', ['routing','rsvp-te','tunnel','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No RSVP-TE tunnels configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.rsvp_te || '')}</pre>
+        </div>`;
+    } else if (activeTab === 'sr') {
+      const dyn = await api('/api/v1/routing');
+      const rt = (cfg && cfg.routing) || {};
+      const sr = rt.segment_routing || {};
+      const srv6 = sr.srv6 || {};
+      const pSids = Object.entries(sr.prefix_sid || {});
+      const lSids = Object.entries(srv6.local_sid || {});
+      const pols = Object.entries(srv6.policy || {});
+      window._sr = sr;
+      window._srv6LocalSids = Object.fromEntries(lSids);
+      window._srv6Policies = Object.fromEntries(pols);
+      c.innerHTML = pageDesc('Configure Segment Routing — SR-MPLS Global Block (SRGB) Prefix-SIDs (RFC 8402) and SRv6 (RFC 8986 / RFC 8754) locators, local SIDs, and encap/inline policies.')
+        + `<div class="card">
+          ${cardHdr('SR-MPLS (SRGB &amp; Prefix-SIDs)', `<button class="icon-btn" title="Segment Routing Global Settings" onclick="openSrGlobalModal()">&#x270E;</button><button class="icon-btn primary" title="Add Prefix-SID" onclick="openSrPrefixSidModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            SR-MPLS: <b>${sr.enable ? 'enabled' : 'disabled'}</b> |
+            SRGB: <b>${sr.srgb_start ?? 16000}..${(sr.srgb_start ?? 16000) + (sr.srgb_range ?? 8000)}</b> |
+            SRv6: <b>${srv6.enable ? `enabled (locator ${esc(srv6.locator || '-')})` : 'disabled'}</b>
+          </div>
+          <table><thead><tr><th>Prefix</th><th>SID Index</th><th>MPLS Label</th><th class="act-col"></th></tr></thead>
+          <tbody>${pSids.map(([pfx, idx]) => `<tr><td>${esc(pfx)}</td><td>${idx}</td><td>${(sr.srgb_start ?? 16000) + Number(idx)}</td>${rowActs(null, `confirmDelPath('Delete Prefix-SID ${esc(pfx)}?', ['routing','segment-routing','prefix-sid','${esc(pfx)}'])`)}</tr>`).join('') || '<tr><td colspan="4">No SR-MPLS Prefix-SIDs configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('SRv6 Local SIDs (RFC 8986 seg6local)', `<button class="icon-btn primary" title="Add SRv6 Local SID" onclick="openSrv6SidModal()">+</button>`)}
+          <table><thead><tr><th>Local SID (IPv6)</th><th>Action</th><th>Next Hop</th><th>Table</th><th>Interface</th><th class="act-col"></th></tr></thead>
+          <tbody>${lSids.map(([sid, sc]) => `<tr><td>${esc(sid)}</td><td>${esc(sc.action || 'end')}</td><td>${esc(sc.next_hop || '-')}</td><td>${sc.table ?? '-'}</td><td>${esc(sc.interface || '-')}</td>${rowActs(`openSrv6SidModal('${esc(sid)}')`, `confirmDelPath('Delete SRv6 local SID ${esc(sid)}?', ['routing','segment-routing','srv6','local-sid','${esc(sid)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No SRv6 local SIDs configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('SRv6 Steering Policies (RFC 8754 seg6)', `<button class="icon-btn primary" title="Add SRv6 Policy" onclick="openSrv6PolicyModal()">+</button>`)}
+          <table><thead><tr><th>Policy</th><th>Prefix</th><th>Mode</th><th>SID List</th><th class="act-col"></th></tr></thead>
+          <tbody>${pols.map(([nm, p]) => `<tr><td>${esc(nm)}</td><td>${esc(p.prefix || '-')}</td><td>${esc(p.mode || 'encap')}</td><td>${esc((p.sid_list || []).join(' -> ') || '-')}</td>${rowActs(`openSrv6PolicyModal('${esc(nm)}')`, `confirmDelPath('Delete SRv6 policy ${esc(nm)}?', ['routing','segment-routing','srv6','policy','${esc(nm)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No SRv6 policies configured</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.segment_routing || '')}</pre>
+        </div>`;
     } else if (activeTab === 'multicast') {
+      const dyn = await api('/api/v1/routing');
       const rt = (cfg && cfg.routing) || {};
       const igmp = rt.igmp_proxy || {};
       const igmpIfs = Object.entries(igmp.interface || {});
+      const mld = rt.mld_proxy || {};
+      const mldIfs = Object.entries(mld.interface || {});
       const pim = rt.pim || {};
       const pimRps = Object.entries(pim.rp || {});
-      window._igmpProxy = igmp; window._pim = pim;
-      c.innerHTML = pageDesc('Configure IGMPv2/v3 multicast proxying across subnets and PIM-SM sparse-mode Rendezvous Points.')
+      const bsr = pim.bsr || {};
+      const bsrGroups = bsr.rp_group || [];
+      window._igmpProxy = igmp; window._mldProxy = mld; window._pim = pim; window._pimBsr = bsr;
+      c.innerHTML = pageDesc('Configure IGMPv2/v3 (IPv4) and MLDv2 (IPv6) multicast proxies, PIM-SM static Rendezvous Points, and RFC 5059 PIM-SM BSR dynamic RP discovery.')
         + `<div class="card">
-          ${cardHdr('IGMP Proxy (RFC 2236 / RFC 3376)', `<button class="icon-btn primary" title="Add IGMP Proxy Interface" onclick="openIgmpProxyModal()">+</button>`)}
+          ${cardHdr('IGMP Proxy (RFC 2236 / RFC 3376 — IPv4)', `<button class="icon-btn primary" title="Add IGMP Proxy Interface" onclick="openIgmpProxyModal()">+</button>`)}
           <div style="color:var(--muted);margin-bottom:8px">Status: <b>${igmp.enable?'enabled':'disabled'}</b></div>
           <table><thead><tr><th>Interface</th><th>Role</th><th>Alt Subnets</th><th>TTL Threshold</th><th class="act-col"></th></tr></thead>
           <tbody>${igmpIfs.map(([ifn, ic]) => `<tr><td>${esc(ifn)}</td><td>${esc(ic.role||'downstream')}</td><td>${esc((ic.alt_subnet||[]).join(', ')||'-')}</td><td>${ic.threshold??1}</td>${rowActs(null, `confirmDelPath('Remove IGMP proxy interface ${esc(ifn)}?', ['routing','igmp-proxy','interface','${esc(ifn)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No IGMP proxy interfaces configured</td></tr>'}</tbody></table>
         </div>
         <div class="card">
+          ${cardHdr('MLDv2 Proxy (RFC 3810 / RFC 4605 — IPv6)', `<button class="icon-btn primary" title="Add MLDv2 Proxy Interface" onclick="openMldProxyModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">Status: <b>${mld.enable?'enabled':'disabled'}</b></div>
+          <table><thead><tr><th>Interface</th><th>Role</th><th>Alt Subnets</th><th>Hop Threshold</th><th class="act-col"></th></tr></thead>
+          <tbody>${mldIfs.map(([ifn, ic]) => `<tr><td>${esc(ifn)}</td><td>${esc(ic.role||'downstream')}</td><td>${esc((ic.alt_subnet||[]).join(', ')||'-')}</td><td>${ic.threshold??1}</td>${rowActs(null, `confirmDelPath('Remove MLDv2 proxy interface ${esc(ifn)}?', ['routing','mld-proxy','interface','${esc(ifn)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No MLDv2 proxy interfaces configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
           ${cardHdr('PIM-SM Multicast Routing (RFC 7761)', `<button class="icon-btn primary" title="Configure PIM-SM / Add RP" onclick="openPimModal()">+</button>`)}
           <div style="color:var(--muted);margin-bottom:8px">Status: <b>${pim.enable?'enabled':'disabled'}</b> | PIM Interfaces: <b>${esc((pim.interface||[]).join(', ')||'none')}</b> | SPT Threshold: <b>${pim.spt_threshold??'-'}</b></div>
           <table><thead><tr><th>Rendezvous Point (RP)</th><th>Multicast Group CIDRs</th><th class="act-col"></th></tr></thead>
-          <tbody>${pimRps.map(([rp, rc]) => `<tr><td>${esc(rp)}</td><td>${esc((rc.group||[]).join(', ')||'224.0.0.0/4')}</td>${rowActs(null, `confirmDelPath('Delete PIM RP ${esc(rp)}?', ['routing','pim','rp','${esc(rp)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No PIM-SM RPs configured</td></tr>'}</tbody></table>
+          <tbody>${pimRps.map(([rp, rc]) => `<tr><td>${esc(rp)}</td><td>${esc((rc.group||[]).join(', ')||'224.0.0.0/4')}</td>${rowActs(null, `confirmDelPath('Delete PIM RP ${esc(rp)}?', ['routing','pim','rp','${esc(rp)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No PIM-SM static RPs configured</td></tr>'}</tbody></table>
+        </div>
+        <div class="card">
+          ${cardHdr('PIM-SM BSR Dynamic RP Discovery (RFC 5059)', `<button class="icon-btn primary" title="Configure PIM-SM BSR" onclick="openPimBsrModal()">+</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px">
+            BSR: <b>${bsr.enable?'enabled':'disabled'}</b> |
+            C-BSR: <b>${bsr.candidate_bsr ? `${esc(bsr.bsr_address||'-')} (prio ${bsr.bsr_priority??64}, hash /${bsr.hash_mask_len??30})` : 'off'}</b> |
+            C-RP: <b>${bsr.candidate_rp ? `${esc(bsr.rp_address||'-')} (prio ${bsr.rp_priority??192}, hold ${bsr.rp_holdtime??150}s)` : 'off'}</b>
+          </div>
+          <table><thead><tr><th>C-RP Advertised Group CIDR</th><th class="act-col"></th></tr></thead>
+          <tbody>${bsrGroups.map(g => `<tr><td>${esc(g)}</td>${rowActs(null, `confirmDelPath('Delete C-RP group ${esc(g)}?', ['routing','pim','bsr','rp-group','${esc(g)}'])`)}</tr>`).join('') || '<tr><td colspan="2">Default 224.0.0.0/4 when Candidate-RP is active</td></tr>'}</tbody></table>
+          <pre style="margin-top:8px">${esc(dyn.multicast || '')}</pre>
         </div>`;
     } else if (activeTab === 'ipv6') {
       const ipv6 = (cfg && cfg.routing && cfg.routing.ipv6) || {};
@@ -2267,16 +2454,105 @@ function openRouteMapModal() {
   const body = fld('Route-Map Name', 'm-rm-n', '', 'ISP_IN') + fld('Rule #', 'm-rm-r', '10', '10')
     + selFld('Action', 'm-rm-a', 'permit', ['permit', 'deny'])
     + selFld('Match Prefix-List (opt)', 'm-rm-pl', '', Object.keys(window._pfxLists || {}), '', 'any')
+    + selFld('Match RPKI State (opt)', 'm-rm-rpki', '', ['valid', 'invalid', 'not-found'], '', 'any')
     + fld('Set Local-Pref (opt)', 'm-rm-lp', '', '200') + fld('Set Community (opt)', 'm-rm-cm', '', '65001:100');
   openFormModal('Add Route-Map Rule', body, async () => {
-    const n = val('m-rm-n'), r = val('m-rm-r'), a = val('m-rm-a'), pl = val('m-rm-pl'), lp = val('m-rm-lp'), cm = val('m-rm-cm');
+    const n = val('m-rm-n'), r = val('m-rm-r'), a = val('m-rm-a'), pl = val('m-rm-pl'), rpki = val('m-rm-rpki'), lp = val('m-rm-lp'), cm = val('m-rm-cm');
     if (!n || !r) throw new Error('Name and Rule # required');
     const base = ['routing', 'route-map', n, 'rule', r];
     await stageSetPath([...base, 'action', a], true);
     if (pl) await stageSetPath([...base, 'match', 'prefix-list', pl], true);
+    if (rpki) await stageSetPath([...base, 'match', 'rpki', rpki], true);
     if (lp) await stageSetPath([...base, 'set', 'local-preference', lp], true);
     if (cm) await stageSetPath([...base, 'set', 'community', cm], true);
     toast(`Staged route-map ${n}`);
+    await renderTab();
+  });
+}
+
+function openRpkiModal() {
+  const body = chkFld('Enable RPKI-to-Router Client', 'm-rpki-en', true)
+    + fld('Cache Name', 'm-rpki-name', '', 'stayrtr')
+    + fld('Host / IP', 'm-rpki-host', '', '10.0.0.50')
+    + fld('TCP Port', 'm-rpki-port', '323', '323')
+    + fld('Preference (lower wins)', 'm-rpki-pref', '1', '1')
+    + fld('Poll Interval (s)', 'm-rpki-poll', '300', '300');
+  openFormModal('Configure RPKI/RTR Validator Cache', body, async () => {
+    const en = document.getElementById('m-rpki-en')?.checked;
+    const name = val('m-rpki-name'), host = val('m-rpki-host'), port = val('m-rpki-port'), pref = val('m-rpki-pref'), poll = val('m-rpki-poll');
+    await stageSetPath(['routing', 'rpki', 'enable', en ? 'true' : 'false'], true);
+    if (poll) await stageSetPath(['routing', 'rpki', 'poll-interval', poll], true);
+    if (name && host) {
+      await stageSetPath(['routing', 'rpki', 'cache', name, 'host', host], true);
+      if (port) await stageSetPath(['routing', 'rpki', 'cache', name, 'port', port], true);
+      if (pref) await stageSetPath(['routing', 'rpki', 'cache', name, 'preference', pref], true);
+    }
+    toast('Staged RPKI/RTR configuration');
+    await renderTab();
+  });
+}
+
+function openEvpnVniModal() {
+  const firstAs = Object.keys(window._bgps || {})[0] || '65001';
+  const body = fld('Local BGP AS', 'm-ev-as', firstAs, '65001')
+    + fld('VNI (1-16777215)', 'm-ev-vni', '', '10010')
+    + fld('VXLAN Interface', 'm-ev-if', '', 'vxlan10010')
+    + fld('Local VTEP IPv4', 'm-ev-vtep', '', '192.0.2.10')
+    + fld('Route Distinguisher (opt)', 'm-ev-rd', '', '65001:10010')
+    + fld('Import/Export RT (opt)', 'm-ev-rt', '', '65001:10010')
+    + chkFld('Enable BGP EVPN & Advertise All VNIs', 'm-ev-en', true);
+  openFormModal('Configure BGP EVPN VNI', body, async () => {
+    const as = val('m-ev-as'), vni = val('m-ev-vni'), ifn = val('m-ev-if'), vtep = val('m-ev-vtep'), rd = val('m-ev-rd'), rt = val('m-ev-rt');
+    const en = document.getElementById('m-ev-en')?.checked;
+    if (!as) throw new Error('Local BGP AS required');
+    await stageSetPath(['routing', 'bgp', as, 'evpn', 'enable', en ? 'true' : 'false'], true);
+    await stageSetPath(['routing', 'bgp', as, 'evpn', 'advertise-all-vni', en ? 'true' : 'false'], true);
+    if (vni) {
+      const base = ['routing', 'bgp', as, 'evpn', 'vni', vni];
+      if (ifn) await stageSetPath([...base, 'vxlan-interface', ifn], true);
+      if (vtep) await stageSetPath([...base, 'vtep-ip', vtep], true);
+      if (rd) await stageSetPath([...base, 'rd', rd], true);
+      if (rt) {
+        await stageSetPath([...base, 'import-rt', rt], true);
+        await stageSetPath([...base, 'export-rt', rt], true);
+      }
+    }
+    toast('Staged BGP EVPN configuration');
+    await renderTab();
+  });
+}
+
+function openNhrpModal(ifn = '') {
+  const n = window._nhrp || {};
+  const ic = ifn ? (window._nhrpIfs || {})[ifn] || {} : {};
+  const body = chkFld('Enable NHRP (RFC 2332)', 'm-nh-en', n.enable !== false)
+    + selFld('Tunnel Interface', 'm-nh-if', ifn || (window._allIfs||[])[0] || 'gre0', window._allIfs)
+    + fld('Network ID', 'm-nh-nid', ic.network_id ?? 1, '1')
+    + fld('Holdtime (s)', 'm-nh-ht', ic.holdtime ?? 300, '300')
+    + fld('NHS Overlay IPv4 (opt)', 'm-nh-nhs', (ic.nhs||[])[0] || '', '10.255.0.1')
+    + fld('Map NBMA Underlay IPv4 (opt)', 'm-nh-nbma', '', '198.51.100.1')
+    + fld('Auth Key (blank=unchanged)', 'm-nh-auth', '', 'dmvpn-secret', 'full')
+    + chkFld('Hub Redirect (Traffic Indication)', 'm-nh-red', !!ic.redirect)
+    + chkFld('Spoke Shortcut Resolution', 'm-nh-sh', !!ic.shortcut);
+  openFormModal(ifn ? `Edit NHRP ${ifn}` : 'Configure NHRP Interface', body, async () => {
+    const en = document.getElementById('m-nh-en')?.checked;
+    const red = document.getElementById('m-nh-red')?.checked;
+    const sh = document.getElementById('m-nh-sh')?.checked;
+    const name = val('m-nh-if'), nid = val('m-nh-nid'), ht = val('m-nh-ht'), nhs = val('m-nh-nhs'), nbma = val('m-nh-nbma'), auth = val('m-nh-auth');
+    await stageSetPath(['routing', 'nhrp', 'enable', en ? 'true' : 'false'], true);
+    if (name) {
+      const base = ['routing', 'nhrp', 'interface', name];
+      if (nid) await stageSetPath([...base, 'network-id', nid], true);
+      if (ht) await stageSetPath([...base, 'holdtime', ht], true);
+      if (nhs) {
+        await stageSetPath([...base, 'nhs', nhs], true);
+        if (nbma) await stageSetPath([...base, 'map', nhs, nbma], true);
+      }
+      if (auth) await stageSetPath([...base, 'authentication', auth], true);
+      await stageSetPath([...base, 'redirect', red ? 'true' : 'false'], true);
+      await stageSetPath([...base, 'shortcut', sh ? 'true' : 'false'], true);
+    }
+    toast(`Staged NHRP configuration`);
     await renderTab();
   });
 }
@@ -2289,6 +2565,7 @@ function openBgpNeighborModal(asn = '', nip = '') {
     + fld('Remote AS', 'm-bn-ras', n.remote_as ?? '', '65002') + fld('eBGP Multihop TTL (opt)', 'm-bn-ttl', n.ebgp_multihop ?? '', '2')
     + selFld('BFD Fast Failover', 'm-bn-bfd', n.bfd ? 'true' : 'false', [['false', 'Off'], ['true', 'Enabled']])
     + selFld('IPv6 Unicast (RFC 4760)', 'm-bn-v6', n.ipv6_unicast ? 'true' : 'false', [['false', 'Off'], ['true', 'Enabled']])
+    + selFld('L2VPN EVPN (RFC 7432)', 'm-bn-evpn', n.evpn ? 'true' : 'false', [['false', 'Off'], ['true', 'Enabled']])
     + selFld('Extended Next Hop (RFC 8950)', 'm-bn-enh', n.extended_nexthop ? 'true' : 'false', [['false', 'Off'], ['true', 'Enabled']])
     + fld('Interface (link-local/unnumbered)', 'm-bn-if', n.interface || '', 'eth1')
     + fld('TCP MD5 Password (RFC 2385)', 'm-bn-pw', '', n.password ? 'Leave blank to keep existing' : 'Optional 1-80 bytes')
@@ -2302,7 +2579,7 @@ function openBgpNeighborModal(asn = '', nip = '') {
     + selFld('Status', 'm-bn-dis', n.disable ? 'true' : 'false', [['false', 'Enabled'], ['true', 'Disabled']]);
   openFormModal(nip ? `Edit BGP Neighbor ${nip}` : 'Add BGP Neighbor', body, async () => {
     const as = val('m-bn-as'), ip = val('m-bn-ip'), ras = val('m-bn-ras'), ttl = val('m-bn-ttl'), desc = val('m-bn-desc'), dis = val('m-bn-dis');
-    const bfd = val('m-bn-bfd'), v6 = val('m-bn-v6'), enh = val('m-bn-enh'), ifn = val('m-bn-if');
+    const bfd = val('m-bn-bfd'), v6 = val('m-bn-v6'), evpn = val('m-bn-evpn'), enh = val('m-bn-enh'), ifn = val('m-bn-if');
     const pw = val('m-bn-pw'), aok = val('m-bn-aok'), aos = val('m-bn-aos'), aor = val('m-bn-aor'), aoa = val('m-bn-aoa');
     const rmi = val('m-bn-rmi'), rmo = val('m-bn-rmo');
     if (!as || !ip || !ras) throw new Error('Local AS, Neighbor IP, and Remote AS required');
@@ -2312,6 +2589,8 @@ function openBgpNeighborModal(asn = '', nip = '') {
     else if (n.bfd) await stageDelPath([...base, 'bfd'], true);
     if (v6 === 'true') await stageSetPath([...base, 'ipv6-unicast', 'true'], true);
     else if (n.ipv6_unicast) await stageDelPath([...base, 'ipv6-unicast'], true);
+    if (evpn === 'true') await stageSetPath([...base, 'evpn', 'true'], true);
+    else if (n.evpn) await stageDelPath([...base, 'evpn'], true);
     if (enh === 'true') await stageSetPath([...base, 'extended-nexthop', 'true'], true);
     else if (n.extended_nexthop) await stageDelPath([...base, 'extended-nexthop'], true);
     if (ifn) await stageSetPath([...base, 'interface', ifn], true);
@@ -2436,6 +2715,60 @@ function openPimModal() {
   });
 }
 
+function openMldProxyModal() {
+  const mld = window._mldProxy || {};
+  const body = selFld('Interface', 'm-mld-if', (window._allIfs||[])[0] || '', window._allIfs)
+    + selFld('Role', 'm-mld-role', 'downstream', ['upstream', 'downstream', 'disabled'])
+    + fld('Alt-Subnet IPv6 CIDR (opt)', 'm-mld-sub', '', '2001:db8::/32')
+    + fld('Hop-Limit Threshold (opt)', 'm-mld-thr', '', '1')
+    + chkFld('Enable MLDv2 Proxy', 'm-mld-en', mld.enable !== false);
+  openFormModal('Configure MLDv2 Proxy Interface', body, async () => {
+    const ifn = val('m-mld-if'), role = val('m-mld-role'), sub = val('m-mld-sub'), thr = val('m-mld-thr');
+    const en = document.getElementById('m-mld-en')?.checked;
+    await stageSetPath(['routing', 'mld-proxy', 'enable', en ? 'true' : 'false'], true);
+    if (ifn) {
+      await stageSetPath(['routing', 'mld-proxy', 'interface', ifn, 'role', role], true);
+      if (sub) await stageSetPath(['routing', 'mld-proxy', 'interface', ifn, 'alt-subnet', sub], true);
+      if (thr) await stageSetPath(['routing', 'mld-proxy', 'interface', ifn, 'threshold', thr], true);
+    }
+    toast(`Staged MLDv2 proxy ${ifn}`);
+    await renderTab();
+  });
+}
+
+function openPimBsrModal() {
+  const b = window._pimBsr || {};
+  const body = chkFld('Enable PIM-SM BSR (RFC 5059)', 'm-bsr-en', b.enable !== false)
+    + chkFld('Candidate-BSR (originate Bootstrap)', 'm-bsr-cbsr', !!b.candidate_bsr)
+    + fld('C-BSR IPv4 Address', 'm-bsr-addr', b.bsr_address || '', '10.0.0.1')
+    + fld('C-BSR Priority (0-255, higher wins)', 'm-bsr-prio', b.bsr_priority ?? 64, '64')
+    + fld('Hash Mask Len (0-32)', 'm-bsr-hml', b.hash_mask_len ?? 30, '30')
+    + chkFld('Candidate-RP (advertise C-RP)', 'm-bsr-crp', !!b.candidate_rp)
+    + fld('C-RP IPv4 Address', 'm-bsr-rpa', b.rp_address || '', '10.0.0.1')
+    + fld('C-RP Priority (0-255, lower wins)', 'm-bsr-rpp', b.rp_priority ?? 192, '192')
+    + fld('C-RP Holdtime (s)', 'm-bsr-rph', b.rp_holdtime ?? 150, '150')
+    + fld('Add C-RP Group CIDR (opt)', 'm-bsr-rpg', '', '239.0.0.0/8', 'full');
+  openFormModal('Configure PIM-SM BSR (RFC 5059)', body, async () => {
+    const en = document.getElementById('m-bsr-en')?.checked;
+    const cbsr = document.getElementById('m-bsr-cbsr')?.checked;
+    const crp = document.getElementById('m-bsr-crp')?.checked;
+    const addr = val('m-bsr-addr'), prio = val('m-bsr-prio'), hml = val('m-bsr-hml');
+    const rpa = val('m-bsr-rpa'), rpp = val('m-bsr-rpp'), rph = val('m-bsr-rph'), rpg = val('m-bsr-rpg');
+    await stageSetPath(['routing', 'pim', 'bsr', 'enable', en ? 'true' : 'false'], true);
+    await stageSetPath(['routing', 'pim', 'bsr', 'candidate-bsr', cbsr ? 'true' : 'false'], true);
+    if (addr) await stageSetPath(['routing', 'pim', 'bsr', 'bsr-address', addr], true);
+    if (prio) await stageSetPath(['routing', 'pim', 'bsr', 'bsr-priority', prio], true);
+    if (hml) await stageSetPath(['routing', 'pim', 'bsr', 'hash-mask-len', hml], true);
+    await stageSetPath(['routing', 'pim', 'bsr', 'candidate-rp', crp ? 'true' : 'false'], true);
+    if (rpa) await stageSetPath(['routing', 'pim', 'bsr', 'rp-address', rpa], true);
+    if (rpp) await stageSetPath(['routing', 'pim', 'bsr', 'rp-priority', rpp], true);
+    if (rph) await stageSetPath(['routing', 'pim', 'bsr', 'rp-holdtime', rph], true);
+    if (rpg) await stageSetPath(['routing', 'pim', 'bsr', 'rp-group', rpg], true);
+    toast('Staged PIM-SM BSR configuration');
+    await renderTab();
+  });
+}
+
 function openOspfAreaModal(area = '0.0.0.0', net = '') {
   const body = fld('Area ID', 'm-oa-area', area, '0.0.0.0') + fld('Network CIDR', 'm-oa-net', net, '10.10.0.0/24');
   openFormModal(net ? `Edit OSPF Area ${area}` : 'Add OSPF Area Network', body, async () => {
@@ -2475,6 +2808,128 @@ function openRipModal() {
   });
 }
 
+function openRipngModal() {
+  const r = window._ripng || {};
+  const body = fld('Add IPv6 Network CIDR (opt)', 'm-rng-net', '', '2001:db8:1::/64')
+    + selFld('Add Interface (opt)', 'm-rng-if', '', window._allIfs, '', '(none)')
+    + selFld('Add Passive If (opt)', 'm-rng-pass', '', window._allIfs, '', '(none)')
+    + fld('Update Interval (s)', 'm-rng-upd', r.update_interval ?? 30, '30')
+    + fld('Route Timeout (s)', 'm-rng-to', r.route_timeout ?? 180, '180')
+    + selFld('Default Info Originate (::/0)', 'm-rng-def', r.default_information_originate ? 'true' : 'false', [['false', 'Off'], ['true', 'On']]);
+  openFormModal('Configure RIPng (RFC 2080)', body, async () => {
+    const net = val('m-rng-net'), iface = val('m-rng-if'), pass = val('m-rng-pass');
+    const upd = val('m-rng-upd'), to = val('m-rng-to'), def = val('m-rng-def');
+    if (net) await stageSetPath(['routing', 'ripng', 'network', net], true);
+    if (iface) await stageSetPath(['routing', 'ripng', 'interface', iface], true);
+    if (pass) await stageSetPath(['routing', 'ripng', 'passive-interface', pass], true);
+    if (upd) await stageSetPath(['routing', 'ripng', 'timers', 'update', upd], true);
+    if (to) await stageSetPath(['routing', 'ripng', 'timers', 'timeout', to], true);
+    if (def === 'true') await stageSetPath(['routing', 'ripng', 'default-information', 'originate'], true);
+    else if (r.default_information_originate) await stageDelPath(['routing', 'ripng', 'default-information'], true);
+    toast('Staged RIPng config');
+    await renderTab();
+  });
+}
+
+function openBabelGlobalModal() {
+  const b = window._babel || {};
+  const body = chkFld('Enable Babel (RFC 8966)', 'm-bb-en', b.enable !== false)
+    + fld('Router ID (optional 8-byte hex or IPv4)', 'm-bb-rid', b.router_id || '', '10.0.0.1', 'full')
+    + chkFld('RFC 9229 IPv4-via-IPv6 Next-Hops', 'm-bb-v46', b.ipv4_via_ipv6 !== false)
+    + chkFld('Redistribute Connected Prefixes', 'm-bb-rc', !!b.redistribute_connected)
+    + chkFld('Redistribute Static Routes', 'm-bb-rs', !!b.redistribute_static)
+    + fld('RFC 8967 HMAC-SHA256 Key (blank=unchanged)', 'm-bb-key', '', 'shared-secret')
+    + fld('HMAC Key ID / Label (opt)', 'm-bb-kid', b.hmac_key_id || '', 'key-1');
+  openFormModal('Configure Babel Global Settings', body, async () => {
+    const en = document.getElementById('m-bb-en')?.checked;
+    const v46 = document.getElementById('m-bb-v46')?.checked;
+    const rc = document.getElementById('m-bb-rc')?.checked;
+    const rs = document.getElementById('m-bb-rs')?.checked;
+    const rid = val('m-bb-rid'), key = val('m-bb-key'), kid = val('m-bb-kid');
+    await stageSetPath(['routing', 'babel', 'enable', en ? 'true' : 'false'], true);
+    await stageSetPath(['routing', 'babel', 'ipv4-via-ipv6', v46 ? 'true' : 'false'], true);
+    await stageSetPath(['routing', 'babel', 'redistribute-connected', rc ? 'true' : 'false'], true);
+    await stageSetPath(['routing', 'babel', 'redistribute-static', rs ? 'true' : 'false'], true);
+    if (rid) await stageSetPath(['routing', 'babel', 'router-id', rid], true);
+    if (key) await stageSetPath(['routing', 'babel', 'hmac-key', key], true);
+    if (kid) await stageSetPath(['routing', 'babel', 'hmac-key-id', kid], true);
+    toast('Staged Babel global settings');
+    await renderTab();
+  });
+}
+
+function openBabelIfModal(ifn = '') {
+  const ic = ifn ? (window._babelIfs || {})[ifn] || {} : {};
+  const body = selFld('Interface', 'm-bbi-if', ifn || (window._allIfs||[])[0] || '', window._allIfs)
+    + selFld('Link Type', 'm-bbi-w', ic.wired === false ? 'false' : 'true', [['true', 'Wired (cost 96)'], ['false', 'Wireless (ETX)']])
+    + fld('Hello Interval (ms)', 'm-bbi-h', ic.hello_interval_ms ?? 4000, '4000')
+    + fld('Update Interval (ms)', 'm-bbi-u', ic.update_interval_ms ?? 16000, '16000')
+    + fld('Base RX Cost (1-65534)', 'm-bbi-c', ic.rxcost ?? 96, '96')
+    + chkFld('Split Horizon', 'm-bbi-sh', ic.split_horizon !== false);
+  openFormModal(ifn ? `Edit Babel Interface ${ifn}` : 'Add Babel Interface', body, async () => {
+    const name = val('m-bbi-if'), w = val('m-bbi-w'), h = val('m-bbi-h'), u = val('m-bbi-u'), c = val('m-bbi-c');
+    const sh = document.getElementById('m-bbi-sh')?.checked;
+    if (!name) throw new Error('Interface required');
+    const base = ['routing', 'babel', 'interface', name];
+    await stageSetPath([...base, 'wired', w], true);
+    if (h) await stageSetPath([...base, 'hello-interval-ms', h], true);
+    if (u) await stageSetPath([...base, 'update-interval-ms', u], true);
+    if (c) await stageSetPath([...base, 'rxcost', c], true);
+    await stageSetPath([...base, 'split-horizon', sh ? 'true' : 'false'], true);
+    toast(`Staged Babel interface ${name}`);
+    await renderTab();
+  });
+}
+
+function openIsisGlobalModal() {
+  const is = window._isis || {};
+  const body = chkFld('Enable IS-IS (ISO 10589)', 'm-is-en', is.enable !== false)
+    + fld('ISO NET', 'm-is-net', is.net || '', '49.0001.1921.6800.1001.00', 'full')
+    + selFld('Routing Level', 'm-is-lvl', is.level || 'level-1-2', ['level-1', 'level-2', 'level-1-2'])
+    + selFld('Metric Style', 'm-is-ms', is.metric_style || 'wide', ['wide', 'narrow', 'transition'])
+    + chkFld('RFC 5120 Multi-Topology IPv6 (MT-ID 2)', 'm-is-mt', is.multi_topology !== false)
+    + fld('Area/Domain Password (blank=unchanged)', 'm-is-pw', '', 'optional TLV-10 password', 'full');
+  openFormModal('Configure IS-IS Global Settings', body, async () => {
+    const en = document.getElementById('m-is-en')?.checked;
+    const mt = document.getElementById('m-is-mt')?.checked;
+    const net = val('m-is-net'), lvl = val('m-is-lvl'), ms = val('m-is-ms'), pw = val('m-is-pw');
+    await stageSetPath(['routing', 'isis', 'enable', en ? 'true' : 'false'], true);
+    if (net) await stageSetPath(['routing', 'isis', 'net', net], true);
+    await stageSetPath(['routing', 'isis', 'level', lvl], true);
+    await stageSetPath(['routing', 'isis', 'metric-style', ms], true);
+    await stageSetPath(['routing', 'isis', 'multi-topology', mt ? 'true' : 'false'], true);
+    if (pw) await stageSetPath(['routing', 'isis', 'password', pw], true);
+    toast('Staged IS-IS global settings');
+    await renderTab();
+  });
+}
+
+function openIsisIfModal(ifn = '') {
+  const ic = ifn ? (window._isisIfs || {})[ifn] || {} : {};
+  const body = selFld('Interface', 'm-isi-if', ifn || (window._allIfs||[])[0] || '', window._allIfs)
+    + fld('Metric (1-16777214)', 'm-isi-m', ic.metric ?? 10, '10')
+    + fld('DIS Priority (0-127)', 'm-isi-p', ic.priority ?? 64, '64')
+    + fld('Hello Interval (s)', 'm-isi-hi', ic.hello_interval ?? 10, '10')
+    + fld('Hello Multiplier', 'm-isi-hm', ic.hello_multiplier ?? 3, '3')
+    + chkFld('Point-to-Point Circuit (P2P IIH)', 'm-isi-p2p', !!ic.point_to_point)
+    + chkFld('Passive Interface', 'm-isi-pas', !!ic.passive);
+  openFormModal(ifn ? `Edit IS-IS Interface ${ifn}` : 'Add IS-IS Interface', body, async () => {
+    const name = val('m-isi-if'), m = val('m-isi-m'), p = val('m-isi-p'), hi = val('m-isi-hi'), hm = val('m-isi-hm');
+    const p2p = document.getElementById('m-isi-p2p')?.checked;
+    const pas = document.getElementById('m-isi-pas')?.checked;
+    if (!name) throw new Error('Interface required');
+    const base = ['routing', 'isis', 'interface', name];
+    if (m) await stageSetPath([...base, 'metric', m], true);
+    if (p) await stageSetPath([...base, 'priority', p], true);
+    if (hi) await stageSetPath([...base, 'hello-interval', hi], true);
+    if (hm) await stageSetPath([...base, 'hello-multiplier', hm], true);
+    await stageSetPath([...base, 'point-to-point', p2p ? 'true' : 'false'], true);
+    await stageSetPath([...base, 'passive', pas ? 'true' : 'false'], true);
+    toast(`Staged IS-IS interface ${name}`);
+    await renderTab();
+  });
+}
+
 function openIpv6Modal() {
   const body = selFld('LAN Interface (for RA)', 'm-v6-ra-if', '', window._allIfs, '', '(none)') + fld('RA Prefix', 'm-v6-ra-pfx', '', 'fd00:10::/64')
     + selFld('WAN Interface (for PD)', 'm-v6-pd-if', '', window._allIfs, '', '(none)') + fld('PD Prefix Len', 'm-v6-pd-len', '', '56');
@@ -2483,6 +2938,167 @@ function openIpv6Modal() {
     if (rai && rap) await stageSetPath(['routing', 'ipv6', 'ra', rai, 'prefix', rap], true);
     if (pdi && pdl) await stageSetPath(['routing', 'ipv6', 'dhcpv6-pd', pdi, 'prefix-length', pdl], true);
     toast('Staged IPv6 routing');
+    await renderTab();
+  });
+}
+
+function openMplsGlobalModal() {
+  const m = window._mpls || {};
+  const l = m.ldp || {};
+  const body = chkFld('Enable MPLS Forwarding (AF_MPLS)', 'm-mp-en', !!m.enable)
+    + chkFld('Enable LDP (RFC 5036)', 'm-mp-ldp', !!l.enable)
+    + fld('Platform Labels', 'm-mp-pl', m.platform_labels ?? 100000, '100000')
+    + fld('MPLS Interfaces (comma-sep)', 'm-mp-ifs', (m.interface || []).join(', '), 'eth0, eth1')
+    + fld('LDP Router ID', 'm-mp-rid', l.router_id || '', '10.255.0.1')
+    + fld('LDP Transport Address', 'm-mp-ta', l.transport_address || '', '10.255.0.1')
+    + fld('LDP Hello Holdtime (s)', 'm-mp-hh', l.hello_holdtime ?? 15, '15')
+    + fld('LDP Keepalive Holdtime (s)', 'm-mp-kh', l.keepalive_holdtime ?? 180, '180');
+  openFormModal('Configure MPLS & LDP', body, async () => {
+    await stageSetPath(['routing', 'mpls', 'enable', document.getElementById('m-mp-en')?.checked ? 'true' : 'false'], true);
+    await stageSetPath(['routing', 'mpls', 'ldp', 'enable', document.getElementById('m-mp-ldp')?.checked ? 'true' : 'false'], true);
+    const pl = val('m-mp-pl'), ifs = val('m-mp-ifs'), rid = val('m-mp-rid'), ta = val('m-mp-ta'), hh = val('m-mp-hh'), kh = val('m-mp-kh');
+    if (pl) await stageSetPath(['routing', 'mpls', 'platform-labels', pl], true);
+    if (ifs) for (const ifn of ifs.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['routing', 'mpls', 'interface', ifn], true);
+    if (rid) await stageSetPath(['routing', 'mpls', 'ldp', 'router-id', rid], true);
+    if (ta) await stageSetPath(['routing', 'mpls', 'ldp', 'transport-address', ta], true);
+    if (hh) await stageSetPath(['routing', 'mpls', 'ldp', 'hello-holdtime', hh], true);
+    if (kh) await stageSetPath(['routing', 'mpls', 'ldp', 'keepalive-holdtime', kh], true);
+    toast('Staged MPLS / LDP configuration');
+    await renderTab();
+  });
+}
+
+function openMplsLspModal(name = '') {
+  const l = (name && (window._mplsLsps || {})[name]) || {};
+  const body = fld('Static LSP Name', 'm-lsp-n', name, 'core-lsp1')
+    + fld('In Label (16..1048575, transit/pop)', 'm-lsp-in', l.in_label ?? '', '100')
+    + fld('Ingress Prefix CIDR (optional)', 'm-lsp-pfx', l.prefix || '', '10.20.0.0/24')
+    + fld('Out Label (empty for PHP/pop)', 'm-lsp-out', l.out_label ?? '', '200')
+    + fld('Next Hop IP', 'm-lsp-nh', l.next_hop || '', '10.0.0.2')
+    + selFld('Outbound Interface (optional)', 'm-lsp-if', l.interface || '', window._allIfs, '', '(auto)');
+  openFormModal(name ? `Edit Static LSP ${name}` : 'Add Static MPLS LSP', body, async () => {
+    const nm = val('m-lsp-n'), inL = val('m-lsp-in'), pfx = val('m-lsp-pfx'), outL = val('m-lsp-out'), nh = val('m-lsp-nh'), ifn = val('m-lsp-if');
+    if (!nm || (!inL && !pfx)) throw new Error('Name and either In Label or Ingress Prefix required');
+    const base = ['routing', 'mpls', 'static-lsp', nm];
+    if (inL) await stageSetPath([...base, 'in-label', inL], true);
+    if (pfx) await stageSetPath([...base, 'prefix', pfx], true);
+    if (outL) await stageSetPath([...base, 'out-label', outL], true);
+    if (nh) await stageSetPath([...base, 'next-hop', nh], true);
+    if (ifn) await stageSetPath([...base, 'interface', ifn], true);
+    toast(`Staged static LSP ${nm}`);
+    await renderTab();
+  });
+}
+
+function openRsvpGlobalModal() {
+  const r = window._rsvp || {};
+  const body = chkFld('Enable RSVP-TE (RFC 3209)', 'm-rs-en', !!r.enable)
+    + fld('Router ID (IPv4)', 'm-rs-rid', r.router_id || '', '10.255.0.1')
+    + fld('Refresh Interval (s)', 'm-rs-ref', r.refresh_interval ?? 30, '30')
+    + fld('RSVP Interfaces (comma-sep)', 'm-rs-ifs', (r.interface || []).join(', '), 'eth0, eth1', 'full');
+  openFormModal('Configure RSVP-TE Global Settings', body, async () => {
+    await stageSetPath(['routing', 'rsvp-te', 'enable', document.getElementById('m-rs-en')?.checked ? 'true' : 'false'], true);
+    const rid = val('m-rs-rid'), ref = val('m-rs-ref'), ifs = val('m-rs-ifs');
+    if (rid) await stageSetPath(['routing', 'rsvp-te', 'router-id', rid], true);
+    if (ref) await stageSetPath(['routing', 'rsvp-te', 'refresh-interval', ref], true);
+    if (ifs) for (const ifn of ifs.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['routing', 'rsvp-te', 'interface', ifn], true);
+    toast('Staged RSVP-TE settings');
+    await renderTab();
+  });
+}
+
+function openRsvpTunnelModal(name = '') {
+  const t = (name && (window._rsvpTuns || {})[name]) || {};
+  const body = fld('Tunnel Name', 'm-rt-n', name, 'te-core1')
+    + fld('Tunnel ID (1..65535)', 'm-rt-id', t.tunnel_id ?? '1', '1')
+    + fld('Destination IPv4', 'm-rt-dst', t.destination || '', '10.255.0.2')
+    + fld('Source IPv4 (optional)', 'm-rt-src', t.source || '', '10.255.0.1')
+    + fld('Bandwidth (kbps, optional)', 'm-rt-bw', t.bandwidth_kbps ?? '', '100000')
+    + fld('Setup Priority (0-7)', 'm-rt-sp', t.setup_priority ?? 7, '7')
+    + fld('Hold Priority (0-7)', 'm-rt-hp', t.hold_priority ?? 7, '7')
+    + chkFld('Record Route (RRO)', 'm-rt-rro', t.record_route !== false)
+    + fld('Explicit Path Hops (comma-sep IPv4)', 'm-rt-ero', (t.explicit_path || []).join(', '), '10.0.0.2, 10.255.0.2', 'full');
+  openFormModal(name ? `Edit RSVP-TE Tunnel ${name}` : 'Add RSVP-TE Tunnel', body, async () => {
+    const nm = val('m-rt-n'), id = val('m-rt-id'), dst = val('m-rt-dst'), src = val('m-rt-src'), bw = val('m-rt-bw'), sp = val('m-rt-sp'), hp = val('m-rt-hp'), ero = val('m-rt-ero');
+    if (!nm || !dst) throw new Error('Tunnel name and destination required');
+    const base = ['routing', 'rsvp-te', 'tunnel', nm];
+    await stageSetPath([...base, 'destination', dst], true);
+    if (id) await stageSetPath([...base, 'tunnel-id', id], true);
+    if (src) await stageSetPath([...base, 'source', src], true);
+    if (bw) await stageSetPath([...base, 'bandwidth-kbps', bw], true);
+    if (sp) await stageSetPath([...base, 'setup-priority', sp], true);
+    if (hp) await stageSetPath([...base, 'hold-priority', hp], true);
+    await stageSetPath([...base, 'record-route', document.getElementById('m-rt-rro')?.checked ? 'true' : 'false'], true);
+    if (ero) for (const h of ero.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'explicit-path', h], true);
+    toast(`Staged RSVP-TE tunnel ${nm}`);
+    await renderTab();
+  });
+}
+
+function openSrGlobalModal() {
+  const sr = window._sr || {};
+  const srv6 = sr.srv6 || {};
+  const body = chkFld('Enable SR-MPLS (RFC 8402)', 'm-sr-en', !!sr.enable)
+    + chkFld('Enable SRv6 (RFC 8986 / RFC 8754)', 'm-sr-v6en', !!srv6.enable)
+    + fld('SRGB Start Label', 'm-sr-st', sr.srgb_start ?? 16000, '16000')
+    + fld('SRGB Size (Range)', 'm-sr-rg', sr.srgb_range ?? 8000, '8000')
+    + fld('SRv6 Locator Prefix (IPv6 CIDR)', 'm-sr-loc', srv6.locator || '', 'fc00:0:1::/48', 'full');
+  openFormModal('Configure Segment Routing (SR-MPLS / SRv6)', body, async () => {
+    await stageSetPath(['routing', 'segment-routing', 'enable', document.getElementById('m-sr-en')?.checked ? 'true' : 'false'], true);
+    await stageSetPath(['routing', 'segment-routing', 'srv6', 'enable', document.getElementById('m-sr-v6en')?.checked ? 'true' : 'false'], true);
+    const st = val('m-sr-st'), rg = val('m-sr-rg'), loc = val('m-sr-loc');
+    if (st) await stageSetPath(['routing', 'segment-routing', 'srgb', 'start', st], true);
+    if (rg) await stageSetPath(['routing', 'segment-routing', 'srgb', 'range', rg], true);
+    if (loc) await stageSetPath(['routing', 'segment-routing', 'srv6', 'locator', loc], true);
+    toast('Staged Segment Routing settings');
+    await renderTab();
+  });
+}
+
+function openSrPrefixSidModal() {
+  const body = fld('Prefix CIDR', 'm-sps-p', '', '10.255.0.1/32')
+    + fld('SID Index', 'm-sps-i', '', '101');
+  openFormModal('Add SR-MPLS Prefix-SID', body, async () => {
+    const p = val('m-sps-p'), i = val('m-sps-i');
+    if (!p || !i) throw new Error('Prefix and SID index required');
+    await stageSetPath(['routing', 'segment-routing', 'prefix-sid', p, i]);
+  });
+}
+
+function openSrv6SidModal(sid = '') {
+  const s = (sid && (window._srv6LocalSids || {})[sid]) || {};
+  const body = fld('Local SID (IPv6)', 'm-s6s-id', sid, 'fc00:0:1::100', 'full')
+    + selFld('Action', 'm-s6s-act', s.action || 'end', ['end', 'end-dx4', 'end-dx6', 'end-dt4', 'end-dt6'])
+    + fld('Next Hop (for end-dx4/dx6)', 'm-s6s-nh', s.next_hop || '', '10.0.0.2')
+    + fld('VRF Table ID (for end-dt4/dt6)', 'm-s6s-tb', s.table ?? '', '254')
+    + selFld('Interface (optional)', 'm-s6s-if', s.interface || '', window._allIfs, '', '(auto)');
+  openFormModal(sid ? `Edit SRv6 Local SID ${sid}` : 'Add SRv6 Local SID', body, async () => {
+    const id = val('m-s6s-id'), act = val('m-s6s-act'), nh = val('m-s6s-nh'), tb = val('m-s6s-tb'), ifn = val('m-s6s-if');
+    if (!id) throw new Error('Local SID IPv6 address required');
+    const base = ['routing', 'segment-routing', 'srv6', 'local-sid', id];
+    await stageSetPath([...base, 'action', act], true);
+    if (nh) await stageSetPath([...base, 'next-hop', nh], true);
+    if (tb) await stageSetPath([...base, 'table', tb], true);
+    if (ifn) await stageSetPath([...base, 'interface', ifn], true);
+    toast(`Staged SRv6 local SID ${id}`);
+    await renderTab();
+  });
+}
+
+function openSrv6PolicyModal(name = '') {
+  const p = (name && (window._srv6Policies || {})[name]) || {};
+  const body = fld('Policy Name', 'm-s6p-n', name, 'to-dc2')
+    + fld('Destination Prefix CIDR', 'm-s6p-pfx', p.prefix || '', '2001:db8:200::/48')
+    + selFld('SRH Mode', 'm-s6p-m', p.mode || 'encap', ['encap', 'inline'])
+    + fld('Segment List (comma-sep IPv6 SIDs)', 'm-s6p-sids', (p.sid_list || []).join(', '), 'fc00:0:2::1, fc00:0:3::100', 'full');
+  openFormModal(name ? `Edit SRv6 Policy ${name}` : 'Add SRv6 Steering Policy', body, async () => {
+    const nm = val('m-s6p-n'), pfx = val('m-s6p-pfx'), m = val('m-s6p-m'), sids = val('m-s6p-sids');
+    if (!nm || !pfx || !sids) throw new Error('Policy name, prefix, and at least one SID required');
+    const base = ['routing', 'segment-routing', 'srv6', 'policy', nm];
+    await stageSetPath([...base, 'prefix', pfx], true);
+    await stageSetPath([...base, 'mode', m], true);
+    for (const s of sids.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'sid', s], true);
+    toast(`Staged SRv6 policy ${nm}`);
     await renderTab();
   });
 }

@@ -188,8 +188,12 @@ pub async fn apply_dhcp_lease_async(
     }
 }
 
+/// Kernel route-protocol id for routes learned via Babel (`RTPROT_BABEL`, RFC 8966).
+pub const RTPROT_BABEL: u8 = 42;
 /// Kernel route-protocol id for routes learned via BGP (`RTPROT_BGP`, matches `query_routes_async`).
 pub const RTPROT_BGP: u8 = 186;
+/// Kernel route-protocol id for routes learned via IS-IS (`RTPROT_ISIS`, ISO/IEC 10589).
+pub const RTPROT_ISIS: u8 = 187;
 /// Kernel route-protocol id for routes learned via OSPF (`RTPROT_OSPF`, matches `query_routes_async`).
 pub const RTPROT_OSPF: u8 = 188;
 /// Kernel route-protocol id for routes learned via RIP (`RTPROT_RIP`, matches `query_routes_async`).

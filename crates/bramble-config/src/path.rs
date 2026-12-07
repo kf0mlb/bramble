@@ -1944,6 +1944,9 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                         "ipv6-unicast" => {
                             nbr.ipv6_unicast = parse_bool_flag(path, 5, "bgp neighbor ipv6-unicast")?;
                         }
+                        "evpn" => {
+                            nbr.evpn = parse_bool_flag(path, 5, "bgp neighbor evpn")?;
+                        }
                         "extended-nexthop" => {
                             nbr.extended_nexthop =
                                 parse_bool_flag(path, 5, "bgp neighbor extended-nexthop")?;
@@ -2014,6 +2017,52 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                         other => return Err(ConfigError::InvalidPath(format!("bgp neighbor {other}"))),
                     }
                 }
+                "evpn" => match need(path, 3, "bgp evpn field")? {
+                    "enable" => bgp.evpn.enable = parse_bool_flag(path, 4, "bgp evpn enable")?,
+                    "advertise-all-vni" => {
+                        bgp.evpn.advertise_all_vni =
+                            parse_bool_flag(path, 4, "bgp evpn advertise-all-vni")?;
+                    }
+                    "vni" => {
+                        let vni_s = need(path, 4, "VNI (1-16777215)")?;
+                        let vni = parse_u32("bgp evpn vni", vni_s)?;
+                        let vcfg = bgp.evpn.vni.entry(vni).or_default();
+                        if path.len() > 5 {
+                            match need(path, 5, "vni field")? {
+                                "vxlan-interface" => {
+                                    vcfg.vxlan_interface =
+                                        Some(need(path, 6, "vxlan interface")?.to_owned());
+                                }
+                                "rd" => {
+                                    vcfg.rd = Some(need(path, 6, "route distinguisher")?.to_owned());
+                                }
+                                "import-rt" => {
+                                    let rt = need(path, 6, "import route-target")?;
+                                    push_unique(&mut vcfg.import_rt, rt);
+                                }
+                                "export-rt" => {
+                                    let rt = need(path, 6, "export route-target")?;
+                                    push_unique(&mut vcfg.export_rt, rt);
+                                }
+                                "vtep-ip" => {
+                                    let ip = need(path, 6, "vtep-ip")?;
+                                    ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                                        field: "bgp evpn vtep-ip".into(),
+                                        value: ip.into(),
+                                        reason: "expected IPv4 VTEP address".into(),
+                                    })?;
+                                    vcfg.vtep_ip = Some(ip.to_owned());
+                                }
+                                other => {
+                                    return Err(ConfigError::InvalidPath(format!(
+                                        "bgp evpn vni {other}"
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("bgp evpn {other}"))),
+                },
                 other => return Err(ConfigError::InvalidPath(format!("bgp {other}"))),
             }
         }
@@ -2128,6 +2177,47 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             }
             other => return Err(ConfigError::InvalidPath(format!("igmp-proxy {other}"))),
         },
+        "mld-proxy" => match need(path, 1, "mld-proxy field")? {
+            "enable" => config.routing.mld_proxy.enable = parse_bool_flag(path, 2, "mld-proxy enable")?,
+            "interface" => {
+                let ifname = need(path, 2, "interface name")?.to_owned();
+                let icfg = config.routing.mld_proxy.interface.entry(ifname).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "interface field")? {
+                        "role" => {
+                            icfg.role = match need(path, 4, "role")?.to_lowercase().as_str() {
+                                "upstream" => crate::schema::IgmpProxyRole::Upstream,
+                                "downstream" => crate::schema::IgmpProxyRole::Downstream,
+                                "disabled" => crate::schema::IgmpProxyRole::Disabled,
+                                other => {
+                                    return Err(ConfigError::InvalidValue {
+                                        field: "mld-proxy role".into(),
+                                        value: other.into(),
+                                        reason: "must be `upstream`, `downstream`, or `disabled`".into(),
+                                    });
+                                }
+                            };
+                        }
+                        "alt-subnet" => {
+                            let sub = need(path, 4, "alt-subnet")?;
+                            validate_cidr("mld-proxy alt-subnet", sub)?;
+                            push_unique(&mut icfg.alt_subnet, sub);
+                        }
+                        "threshold" => {
+                            let raw = need(path, 4, "threshold")?;
+                            let t: u8 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                                field: "mld-proxy threshold".into(),
+                                value: raw.into(),
+                                reason: "expected hop-limit threshold 0-255".into(),
+                            })?;
+                            icfg.threshold = Some(t);
+                        }
+                        other => return Err(ConfigError::InvalidPath(format!("mld-proxy interface {other}"))),
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("mld-proxy {other}"))),
+        },
         "pim" => match need(path, 1, "pim field")? {
             "enable" => config.routing.pim.enable = parse_bool_flag(path, 2, "pim enable")?,
             "interface" => {
@@ -2155,6 +2245,91 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 let raw = need(path, 2, "spt-threshold")?;
                 config.routing.pim.spt_threshold = Some(parse_u32("pim spt-threshold", raw)?);
             }
+            "bsr" => match need(path, 2, "pim bsr field")? {
+                "enable" => config.routing.pim.bsr.enable = parse_bool_flag(path, 3, "pim bsr enable")?,
+                "candidate-bsr" => {
+                    config.routing.pim.bsr.candidate_bsr =
+                        parse_bool_flag(path, 3, "pim bsr candidate-bsr")?;
+                }
+                "bsr-address" => {
+                    let ip = need(path, 3, "bsr-address")?;
+                    ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                        field: "pim bsr bsr-address".into(),
+                        value: ip.into(),
+                        reason: "expected IPv4 address".into(),
+                    })?;
+                    config.routing.pim.bsr.bsr_address = Some(ip.to_owned());
+                }
+                "bsr-priority" => {
+                    let raw = need(path, 3, "bsr-priority")?;
+                    config.routing.pim.bsr.bsr_priority =
+                        raw.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                            field: "pim bsr bsr-priority".into(),
+                            value: raw.into(),
+                            reason: "expected 0-255".into(),
+                        })?;
+                }
+                "hash-mask-len" => {
+                    let raw = need(path, 3, "hash-mask-len")?;
+                    let v: u8 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "pim bsr hash-mask-len".into(),
+                        value: raw.into(),
+                        reason: "expected 0-32".into(),
+                    })?;
+                    if v > 32 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "pim bsr hash-mask-len".into(),
+                            value: raw.into(),
+                            reason: "expected 0-32".into(),
+                        });
+                    }
+                    config.routing.pim.bsr.hash_mask_len = v;
+                }
+                "candidate-rp" => {
+                    config.routing.pim.bsr.candidate_rp =
+                        parse_bool_flag(path, 3, "pim bsr candidate-rp")?;
+                }
+                "rp-address" => {
+                    let ip = need(path, 3, "rp-address")?;
+                    ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                        field: "pim bsr rp-address".into(),
+                        value: ip.into(),
+                        reason: "expected IPv4 address".into(),
+                    })?;
+                    config.routing.pim.bsr.rp_address = Some(ip.to_owned());
+                }
+                "rp-priority" => {
+                    let raw = need(path, 3, "rp-priority")?;
+                    config.routing.pim.bsr.rp_priority =
+                        raw.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                            field: "pim bsr rp-priority".into(),
+                            value: raw.into(),
+                            reason: "expected 0-255".into(),
+                        })?;
+                }
+                "rp-holdtime" => {
+                    let raw = need(path, 3, "rp-holdtime")?;
+                    let v: u16 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "pim bsr rp-holdtime".into(),
+                        value: raw.into(),
+                        reason: "expected seconds (1-65535)".into(),
+                    })?;
+                    if v == 0 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "pim bsr rp-holdtime".into(),
+                            value: raw.into(),
+                            reason: "expected seconds (1-65535)".into(),
+                        });
+                    }
+                    config.routing.pim.bsr.rp_holdtime = v;
+                }
+                "rp-group" => {
+                    let grp = need(path, 3, "rp-group")?;
+                    validate_cidr("pim bsr rp-group", grp)?;
+                    push_unique(&mut config.routing.pim.bsr.rp_group, grp);
+                }
+                other => return Err(ConfigError::InvalidPath(format!("pim bsr {other}"))),
+            },
             other => return Err(ConfigError::InvalidPath(format!("pim {other}"))),
         },
         "rip" => match need(path, 1, "rip field")? {
@@ -2208,6 +2383,214 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 other => return Err(ConfigError::InvalidPath(format!("rip timers {other}"))),
             },
             other => return Err(ConfigError::InvalidPath(format!("rip {other}"))),
+        },
+        "ripng" => match need(path, 1, "ripng field")? {
+            "network" => {
+                let cidr = need(path, 2, "network")?;
+                validate_cidr("ripng network", cidr)?;
+                push_unique(&mut config.routing.ripng.network, cidr);
+            }
+            "interface" => {
+                let iface = need(path, 2, "interface")?;
+                push_unique(&mut config.routing.ripng.interface, iface);
+            }
+            "passive-interface" => {
+                let iface = need(path, 2, "passive-interface")?;
+                push_unique(&mut config.routing.ripng.passive_interface, iface);
+            }
+            "default-information" => {
+                if need(path, 2, "default-information")? != "originate" {
+                    return Err(ConfigError::InvalidPath(format!("ripng default-information {}", path[2])));
+                }
+                config.routing.ripng.default_information_originate = true;
+            }
+            "timers" => match need(path, 2, "timers field")? {
+                "update" => {
+                    let s = need(path, 3, "update interval")?;
+                    config.routing.ripng.update_interval =
+                        s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                            field: "ripng timers update".into(),
+                            value: s.into(),
+                            reason: "expected seconds (1-65535)".into(),
+                        })?;
+                }
+                "timeout" => {
+                    let s = need(path, 3, "route timeout")?;
+                    config.routing.ripng.route_timeout =
+                        s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                            field: "ripng timers timeout".into(),
+                            value: s.into(),
+                            reason: "expected seconds (1-65535)".into(),
+                        })?;
+                }
+                other => return Err(ConfigError::InvalidPath(format!("ripng timers {other}"))),
+            },
+            other => return Err(ConfigError::InvalidPath(format!("ripng {other}"))),
+        },
+        "babel" => match need(path, 1, "babel field")? {
+            "enable" => config.routing.babel.enable = parse_bool_flag(path, 2, "babel enable")?,
+            "router-id" => {
+                config.routing.babel.router_id = Some(need(path, 2, "babel router-id")?.to_owned());
+            }
+            "redistribute-connected" => {
+                config.routing.babel.redistribute_connected =
+                    parse_bool_flag(path, 2, "babel redistribute-connected")?;
+            }
+            "redistribute-static" => {
+                config.routing.babel.redistribute_static =
+                    parse_bool_flag(path, 2, "babel redistribute-static")?;
+            }
+            "hmac-key" => {
+                config.routing.babel.hmac_key = Some(need(path, 2, "babel hmac-key")?.to_owned());
+            }
+            "hmac-key-id" => {
+                config.routing.babel.hmac_key_id = Some(need(path, 2, "babel hmac-key-id")?.to_owned());
+            }
+            "ipv4-via-ipv6" => {
+                config.routing.babel.ipv4_via_ipv6 =
+                    parse_bool_flag(path, 2, "babel ipv4-via-ipv6")?;
+            }
+            "interface" => {
+                let ifn = need(path, 2, "interface name")?.to_owned();
+                let icfg = config.routing.babel.interface.entry(ifn).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "babel interface field")? {
+                        "wired" => icfg.wired = parse_bool_flag(path, 4, "babel wired")?,
+                        "hello-interval-ms" => {
+                            let raw = need(path, 4, "hello-interval-ms")?;
+                            icfg.hello_interval_ms =
+                                raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "babel hello-interval-ms".into(),
+                                    value: raw.into(),
+                                    reason: "expected milliseconds (100-65535)".into(),
+                                })?;
+                        }
+                        "update-interval-ms" => {
+                            let raw = need(path, 4, "update-interval-ms")?;
+                            icfg.update_interval_ms =
+                                raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "babel update-interval-ms".into(),
+                                    value: raw.into(),
+                                    reason: "expected milliseconds (100-65535)".into(),
+                                })?;
+                        }
+                        "rxcost" => {
+                            let raw = need(path, 4, "rxcost")?;
+                            icfg.rxcost =
+                                raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "babel rxcost".into(),
+                                    value: raw.into(),
+                                    reason: "expected 1-65534".into(),
+                                })?;
+                        }
+                        "split-horizon" => {
+                            icfg.split_horizon = parse_bool_flag(path, 4, "babel split-horizon")?;
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!(
+                                "babel interface {other}"
+                            )));
+                        }
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("babel {other}"))),
+        },
+        "isis" => match need(path, 1, "isis field")? {
+            "enable" => config.routing.isis.enable = parse_bool_flag(path, 2, "isis enable")?,
+            "net" => {
+                let net = need(path, 2, "isis net")?;
+                if !crate::schema::is_valid_isis_net(net) {
+                    return Err(ConfigError::InvalidValue {
+                        field: "isis net".into(),
+                        value: net.into(),
+                        reason: "expected dotted hex ISO NET (e.g. 49.0001.1921.6800.1001.00)".into(),
+                    });
+                }
+                config.routing.isis.net = Some(net.to_owned());
+            }
+            "level" => {
+                config.routing.isis.level = match need(path, 2, "isis level")?.to_lowercase().as_str() {
+                    "level-1" => crate::schema::IsisLevel::Level1,
+                    "level-2" => crate::schema::IsisLevel::Level2,
+                    "level-1-2" => crate::schema::IsisLevel::Level12,
+                    other => {
+                        return Err(ConfigError::InvalidValue {
+                            field: "isis level".into(),
+                            value: other.into(),
+                            reason: "expected `level-1`, `level-2`, or `level-1-2`".into(),
+                        });
+                    }
+                };
+            }
+            "metric-style" => {
+                let style = need(path, 2, "metric-style")?.to_lowercase();
+                if !matches!(style.as_str(), "wide" | "narrow" | "transition") {
+                    return Err(ConfigError::InvalidValue {
+                        field: "isis metric-style".into(),
+                        value: style,
+                        reason: "expected `wide`, `narrow`, or `transition`".into(),
+                    });
+                }
+                config.routing.isis.metric_style = style;
+            }
+            "multi-topology" => {
+                config.routing.isis.multi_topology =
+                    parse_bool_flag(path, 2, "isis multi-topology")?;
+            }
+            "password" => {
+                config.routing.isis.password = Some(need(path, 2, "isis password")?.to_owned());
+            }
+            "interface" => {
+                let ifn = need(path, 2, "interface name")?.to_owned();
+                let icfg = config.routing.isis.interface.entry(ifn).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "isis interface field")? {
+                        "passive" => icfg.passive = parse_bool_flag(path, 4, "isis passive")?,
+                        "metric" => {
+                            let raw = need(path, 4, "metric")?;
+                            icfg.metric = parse_u32("isis metric", raw)?;
+                        }
+                        "priority" => {
+                            let raw = need(path, 4, "priority")?;
+                            icfg.priority =
+                                raw.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "isis priority".into(),
+                                    value: raw.into(),
+                                    reason: "expected 0-127".into(),
+                                })?;
+                        }
+                        "hello-interval" => {
+                            let raw = need(path, 4, "hello-interval")?;
+                            icfg.hello_interval =
+                                raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "isis hello-interval".into(),
+                                    value: raw.into(),
+                                    reason: "expected seconds (1-65535)".into(),
+                                })?;
+                        }
+                        "hello-multiplier" => {
+                            let raw = need(path, 4, "hello-multiplier")?;
+                            icfg.hello_multiplier =
+                                raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "isis hello-multiplier".into(),
+                                    value: raw.into(),
+                                    reason: "expected 1-65535".into(),
+                                })?;
+                        }
+                        "point-to-point" => {
+                            icfg.point_to_point =
+                                parse_bool_flag(path, 4, "isis point-to-point")?;
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!(
+                                "isis interface {other}"
+                            )));
+                        }
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("isis {other}"))),
         },
         "ecmp" => match need(path, 1, "ecmp field")? {
             "enable" => config.routing.ecmp.enable = parse_bool_flag(path, 2, "ecmp enable")?,
@@ -2430,6 +2813,20 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                         }
                         rule.match_community = Some(c.to_owned());
                     }
+                    "rpki" => {
+                        rule.match_rpki = Some(match need(path, 6, "valid | invalid | not-found")? {
+                            "valid" => crate::schema::RpkiState::Valid,
+                            "invalid" => crate::schema::RpkiState::Invalid,
+                            "not-found" => crate::schema::RpkiState::NotFound,
+                            other => {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "route-map match rpki".into(),
+                                    value: other.into(),
+                                    reason: "expected `valid`, `invalid`, or `not-found`".into(),
+                                });
+                            }
+                        });
+                    }
                     other => return Err(ConfigError::InvalidPath(format!("route-map match {other}"))),
                 },
                 "set" => match need(path, 5, "local-preference | metric | community | as-path-prepend")? {
@@ -2473,6 +2870,389 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 other => return Err(ConfigError::InvalidPath(format!("route-map rule {other}"))),
             }
         }
+        "rpki" => match need(path, 1, "rpki field")? {
+            "enable" => config.routing.rpki.enable = parse_bool_flag(path, 2, "rpki enable")?,
+            "poll-interval" => {
+                let raw = need(path, 2, "poll-interval")?;
+                config.routing.rpki.poll_interval_secs = parse_u32("rpki poll-interval", raw)?;
+            }
+            "cache" => {
+                let cname = need(path, 2, "cache name")?.to_owned();
+                let ccfg = config.routing.rpki.cache.entry(cname).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "rpki cache field")? {
+                        "host" => ccfg.host = need(path, 4, "host")?.to_owned(),
+                        "port" => {
+                            ccfg.port = parse_port_u16("rpki cache port", need(path, 4, "port")?)?;
+                        }
+                        "preference" => {
+                            let raw = need(path, 4, "preference")?;
+                            ccfg.preference =
+                                raw.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "rpki cache preference".into(),
+                                    value: raw.into(),
+                                    reason: "expected 0-255".into(),
+                                })?;
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!("rpki cache {other}")));
+                        }
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("rpki {other}"))),
+        },
+        "nhrp" => match need(path, 1, "nhrp field")? {
+            "enable" => config.routing.nhrp.enable = parse_bool_flag(path, 2, "nhrp enable")?,
+            "interface" => {
+                let ifn = need(path, 2, "interface name")?.to_owned();
+                let ncfg = config.routing.nhrp.interface.entry(ifn).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "nhrp interface field")? {
+                        "network-id" => {
+                            ncfg.network_id =
+                                parse_u32("nhrp network-id", need(path, 4, "network-id")?)?;
+                        }
+                        "holdtime" => {
+                            let raw = need(path, 4, "holdtime")?;
+                            ncfg.holdtime =
+                                raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "nhrp holdtime".into(),
+                                    value: raw.into(),
+                                    reason: "expected seconds (1-65535)".into(),
+                                })?;
+                        }
+                        "nhs" => {
+                            let ip = need(path, 4, "nhs IPv4 address")?;
+                            ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                                field: "nhrp nhs".into(),
+                                value: ip.into(),
+                                reason: "expected IPv4 NHS address".into(),
+                            })?;
+                            push_unique(&mut ncfg.nhs, ip);
+                        }
+                        "map" => {
+                            let proto_ip = need(path, 4, "overlay IPv4")?;
+                            let nbma_ip = need(path, 5, "NBMA underlay IPv4")?;
+                            proto_ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                                field: "nhrp map overlay".into(),
+                                value: proto_ip.into(),
+                                reason: "expected IPv4 address".into(),
+                            })?;
+                            nbma_ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                                field: "nhrp map nbma".into(),
+                                value: nbma_ip.into(),
+                                reason: "expected IPv4 address".into(),
+                            })?;
+                            ncfg.map.insert(proto_ip.to_owned(), nbma_ip.to_owned());
+                        }
+                        "authentication" => {
+                            ncfg.authentication =
+                                Some(need(path, 4, "nhrp authentication key")?.to_owned());
+                        }
+                        "redirect" => {
+                            ncfg.redirect = parse_bool_flag(path, 4, "nhrp redirect")?;
+                        }
+                        "shortcut" => {
+                            ncfg.shortcut = parse_bool_flag(path, 4, "nhrp shortcut")?;
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!(
+                                "nhrp interface {other}"
+                            )));
+                        }
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("nhrp {other}"))),
+        },
+        "mpls" => match need(path, 1, "mpls field")? {
+            "enable" => config.routing.mpls.enable = parse_bool_flag(path, 2, "mpls enable")?,
+            "platform-labels" => {
+                config.routing.mpls.platform_labels =
+                    parse_u32("mpls platform-labels", need(path, 2, "platform-labels")?)?;
+            }
+            "interface" => {
+                push_unique(&mut config.routing.mpls.interface, need(path, 2, "interface")?);
+            }
+            "ldp" => match need(path, 2, "mpls ldp field")? {
+                "enable" => {
+                    config.routing.mpls.ldp.enable = parse_bool_flag(path, 3, "mpls ldp enable")?;
+                }
+                "router-id" => {
+                    let ip = need(path, 3, "router-id")?;
+                    ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                        field: "mpls ldp router-id".into(),
+                        value: ip.into(),
+                        reason: "expected IPv4 LSR router-id".into(),
+                    })?;
+                    config.routing.mpls.ldp.router_id = Some(ip.to_owned());
+                }
+                "transport-address" => {
+                    let ip = need(path, 3, "transport-address")?;
+                    ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                        field: "mpls ldp transport-address".into(),
+                        value: ip.into(),
+                        reason: "expected IPv4 transport address".into(),
+                    })?;
+                    config.routing.mpls.ldp.transport_address = Some(ip.to_owned());
+                }
+                "hello-holdtime" => {
+                    let raw = need(path, 3, "hello-holdtime")?;
+                    config.routing.mpls.ldp.hello_holdtime =
+                        raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                            field: "mpls ldp hello-holdtime".into(),
+                            value: raw.into(),
+                            reason: "expected seconds (1-65535)".into(),
+                        })?;
+                }
+                "keepalive-holdtime" => {
+                    let raw = need(path, 3, "keepalive-holdtime")?;
+                    config.routing.mpls.ldp.keepalive_holdtime =
+                        raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                            field: "mpls ldp keepalive-holdtime".into(),
+                            value: raw.into(),
+                            reason: "expected seconds (1-65535)".into(),
+                        })?;
+                }
+                other => return Err(ConfigError::InvalidPath(format!("mpls ldp {other}"))),
+            },
+            "static-lsp" => {
+                let lname = need(path, 2, "static-lsp name")?.to_owned();
+                let lsp = config.routing.mpls.static_lsp.entry(lname).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "static-lsp field")? {
+                        "in-label" => {
+                            lsp.in_label = Some(parse_u32("in-label", need(path, 4, "in-label")?)?);
+                        }
+                        "prefix" => {
+                            let p = need(path, 4, "prefix CIDR")?;
+                            validate_cidr("mpls static-lsp prefix", p)?;
+                            lsp.prefix = Some(p.to_owned());
+                        }
+                        "out-label" => {
+                            lsp.out_label =
+                                Some(parse_u32("out-label", need(path, 4, "out-label")?)?);
+                        }
+                        "next-hop" => {
+                            let ip = need(path, 4, "next-hop IP")?;
+                            validate_ip("mpls static-lsp next-hop", ip)?;
+                            lsp.next_hop = Some(ip.to_owned());
+                        }
+                        "interface" => {
+                            lsp.interface = Some(need(path, 4, "interface")?.to_owned());
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!(
+                                "mpls static-lsp {other}"
+                            )));
+                        }
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("mpls {other}"))),
+        },
+        "rsvp-te" => match need(path, 1, "rsvp-te field")? {
+            "enable" => config.routing.rsvp_te.enable = parse_bool_flag(path, 2, "rsvp-te enable")?,
+            "router-id" => {
+                let ip = need(path, 2, "router-id")?;
+                ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                    field: "rsvp-te router-id".into(),
+                    value: ip.into(),
+                    reason: "expected IPv4 address".into(),
+                })?;
+                config.routing.rsvp_te.router_id = Some(ip.to_owned());
+            }
+            "interface" => {
+                push_unique(&mut config.routing.rsvp_te.interface, need(path, 2, "interface")?);
+            }
+            "tunnel" => {
+                let tname = need(path, 2, "tunnel name")?.to_owned();
+                let tcfg = config.routing.rsvp_te.tunnel.entry(tname).or_default();
+                if path.len() > 3 {
+                    match need(path, 3, "rsvp-te tunnel field")? {
+                        "tunnel-id" => {
+                            let raw = need(path, 4, "tunnel-id")?;
+                            tcfg.tunnel_id =
+                                raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "rsvp-te tunnel-id".into(),
+                                    value: raw.into(),
+                                    reason: "expected 1-65535".into(),
+                                })?;
+                        }
+                        "destination" => {
+                            let ip = need(path, 4, "destination IPv4")?;
+                            ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                                field: "rsvp-te destination".into(),
+                                value: ip.into(),
+                                reason: "expected IPv4 destination".into(),
+                            })?;
+                            tcfg.destination = ip.to_owned();
+                        }
+                        "source" => {
+                            let ip = need(path, 4, "source IPv4")?;
+                            ip.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                                field: "rsvp-te source".into(),
+                                value: ip.into(),
+                                reason: "expected IPv4 source".into(),
+                            })?;
+                            tcfg.source = Some(ip.to_owned());
+                        }
+                        "bandwidth-kbps" => {
+                            tcfg.bandwidth_kbps = parse_u32(
+                                "rsvp-te bandwidth-kbps",
+                                need(path, 4, "bandwidth-kbps")?,
+                            )?;
+                        }
+                        "setup-priority" => {
+                            let raw = need(path, 4, "setup-priority")?;
+                            tcfg.setup_priority =
+                                raw.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "rsvp-te setup-priority".into(),
+                                    value: raw.into(),
+                                    reason: "expected 0-7".into(),
+                                })?;
+                        }
+                        "hold-priority" => {
+                            let raw = need(path, 4, "hold-priority")?;
+                            tcfg.hold_priority =
+                                raw.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                    field: "rsvp-te hold-priority".into(),
+                                    value: raw.into(),
+                                    reason: "expected 0-7".into(),
+                                })?;
+                        }
+                        "explicit-path" => {
+                            let hop = need(path, 4, "ERO hop IPv4")?;
+                            hop.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                                field: "rsvp-te explicit-path".into(),
+                                value: hop.into(),
+                                reason: "expected IPv4 hop".into(),
+                            })?;
+                            tcfg.explicit_path.push(hop.to_owned());
+                        }
+                        "record-route" => {
+                            tcfg.record_route = parse_bool_flag(path, 4, "rsvp-te record-route")?;
+                        }
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!(
+                                "rsvp-te tunnel {other}"
+                            )));
+                        }
+                    }
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("rsvp-te {other}"))),
+        },
+        "segment-routing" => match need(path, 1, "segment-routing field")? {
+            "enable" => {
+                config.routing.segment_routing.enable =
+                    parse_bool_flag(path, 2, "segment-routing enable")?;
+            }
+            "srgb-start" => {
+                config.routing.segment_routing.srgb_start =
+                    parse_u32("segment-routing srgb-start", need(path, 2, "srgb-start")?)?;
+            }
+            "srgb-range" => {
+                config.routing.segment_routing.srgb_range =
+                    parse_u32("segment-routing srgb-range", need(path, 2, "srgb-range")?)?;
+            }
+            "prefix-sid" => {
+                let pfx = need(path, 2, "prefix CIDR")?;
+                validate_cidr("segment-routing prefix-sid", pfx)?;
+                let idx = parse_u32("prefix-sid index", need(path, 3, "SID index")?)?;
+                config
+                    .routing
+                    .segment_routing
+                    .prefix_sid
+                    .insert(pfx.to_owned(), idx);
+            }
+            "srv6" => match need(path, 2, "srv6 field")? {
+                "enable" => {
+                    config.routing.segment_routing.srv6.enable =
+                        parse_bool_flag(path, 3, "srv6 enable")?;
+                }
+                "locator" => {
+                    let loc = need(path, 3, "IPv6 locator CIDR")?;
+                    validate_cidr("srv6 locator", loc)?;
+                    config.routing.segment_routing.srv6.locator = Some(loc.to_owned());
+                }
+                "local-sid" => {
+                    let sid = need(path, 3, "IPv6 local SID")?.to_owned();
+                    let scfg = config
+                        .routing
+                        .segment_routing
+                        .srv6
+                        .local_sid
+                        .entry(sid)
+                        .or_default();
+                    if path.len() > 4 {
+                        match need(path, 4, "local-sid field")? {
+                            "action" => {
+                                scfg.action = need(path, 5, "end|end-dx4|end-dx6|end-dt4|end-dt6")?
+                                    .to_lowercase();
+                            }
+                            "next-hop" => {
+                                let ip = need(path, 5, "next-hop IP")?;
+                                validate_ip("srv6 local-sid next-hop", ip)?;
+                                scfg.next_hop = Some(ip.to_owned());
+                            }
+                            "table" => {
+                                scfg.table = Some(parse_u32("srv6 table", need(path, 5, "table")?)?);
+                            }
+                            "interface" => {
+                                scfg.interface = Some(need(path, 5, "interface")?.to_owned());
+                            }
+                            other => {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "srv6 local-sid {other}"
+                                )));
+                            }
+                        }
+                    }
+                }
+                "policy" => {
+                    let pname = need(path, 3, "SRv6 policy name")?.to_owned();
+                    let pcfg = config
+                        .routing
+                        .segment_routing
+                        .srv6
+                        .policy
+                        .entry(pname)
+                        .or_default();
+                    if path.len() > 4 {
+                        match need(path, 4, "srv6 policy field")? {
+                            "prefix" => {
+                                let p = need(path, 5, "prefix CIDR")?;
+                                validate_cidr("srv6 policy prefix", p)?;
+                                pcfg.prefix = Some(p.to_owned());
+                            }
+                            "mode" => {
+                                pcfg.mode = need(path, 5, "encap|inline")?.to_lowercase();
+                            }
+                            "sid" => {
+                                let s = need(path, 5, "IPv6 SID")?;
+                                s.parse::<std::net::Ipv6Addr>().map_err(|_| {
+                                    ConfigError::InvalidValue {
+                                        field: "srv6 policy sid".into(),
+                                        value: s.into(),
+                                        reason: "expected IPv6 SID".into(),
+                                    }
+                                })?;
+                                pcfg.sid_list.push(s.to_owned());
+                            }
+                            other => {
+                                return Err(ConfigError::InvalidPath(format!(
+                                    "srv6 policy {other}"
+                                )));
+                            }
+                        }
+                    }
+                }
+                other => return Err(ConfigError::InvalidPath(format!("srv6 {other}"))),
+            },
+            other => return Err(ConfigError::InvalidPath(format!("segment-routing {other}"))),
+        },
         other => return Err(ConfigError::InvalidPath(format!("routing {other}"))),
     }
     Ok(())
@@ -2572,6 +3352,7 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                                         "ebgp-multihop" => nbr.ebgp_multihop = None,
                                         "bfd" => nbr.bfd = false,
                                         "ipv6-unicast" => nbr.ipv6_unicast = false,
+                                        "evpn" => nbr.evpn = false,
                                         "extended-nexthop" => nbr.extended_nexthop = false,
                                         "interface" => nbr.interface = None,
                                         "password" => nbr.password = None,
@@ -2589,6 +3370,28 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                                 }
                             } else {
                                 bgp.neighbor.clear();
+                            }
+                        }
+                        "evpn" => {
+                            if path.len() == 3 {
+                                bgp.evpn = Default::default();
+                            } else {
+                                match path[3].as_str() {
+                                    "enable" => bgp.evpn.enable = false,
+                                    "advertise-all-vni" => bgp.evpn.advertise_all_vni = false,
+                                    "vni" => {
+                                        if let Some(vs) = path.get(4).and_then(|s| s.parse::<u32>().ok()) {
+                                            bgp.evpn.vni.remove(&vs);
+                                        } else {
+                                            bgp.evpn.vni.clear();
+                                        }
+                                    }
+                                    other => {
+                                        return Err(ConfigError::InvalidPath(format!(
+                                            "bgp evpn {other}"
+                                        )));
+                                    }
+                                }
                             }
                         }
                         other => return Err(ConfigError::InvalidPath(format!("bgp {other}"))),
@@ -2706,6 +3509,38 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 }
             }
         }
+        "mld-proxy" => {
+            if path.len() == 1 {
+                config.routing.mld_proxy = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.mld_proxy.enable = false,
+                    "interface" => {
+                        if let Some(ifn) = path.get(2) {
+                            if path.len() == 3 {
+                                config.routing.mld_proxy.interface.remove(ifn);
+                            } else if let Some(icfg) = config.routing.mld_proxy.interface.get_mut(ifn) {
+                                match path[3].as_str() {
+                                    "role" => icfg.role = crate::schema::IgmpProxyRole::Downstream,
+                                    "alt-subnet" => {
+                                        if let Some(s) = path.get(4) {
+                                            icfg.alt_subnet.retain(|x| x != s);
+                                        } else {
+                                            icfg.alt_subnet.clear();
+                                        }
+                                    }
+                                    "threshold" => icfg.threshold = None,
+                                    other => return Err(ConfigError::InvalidPath(format!("mld-proxy interface {other}"))),
+                                }
+                            }
+                        } else {
+                            config.routing.mld_proxy.interface.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("mld-proxy {other}"))),
+                }
+            }
+        }
         "pim" => {
             if path.len() == 1 {
                 config.routing.pim = Default::default();
@@ -2737,6 +3572,31 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                         }
                     }
                     "spt-threshold" => config.routing.pim.spt_threshold = None,
+                    "bsr" => {
+                        if path.len() == 2 {
+                            config.routing.pim.bsr = Default::default();
+                        } else {
+                            match path[2].as_str() {
+                                "enable" => config.routing.pim.bsr.enable = false,
+                                "candidate-bsr" => config.routing.pim.bsr.candidate_bsr = false,
+                                "bsr-address" => config.routing.pim.bsr.bsr_address = None,
+                                "bsr-priority" => config.routing.pim.bsr.bsr_priority = 64,
+                                "hash-mask-len" => config.routing.pim.bsr.hash_mask_len = 30,
+                                "candidate-rp" => config.routing.pim.bsr.candidate_rp = false,
+                                "rp-address" => config.routing.pim.bsr.rp_address = None,
+                                "rp-priority" => config.routing.pim.bsr.rp_priority = 192,
+                                "rp-holdtime" => config.routing.pim.bsr.rp_holdtime = 150,
+                                "rp-group" => {
+                                    if let Some(g) = path.get(3) {
+                                        config.routing.pim.bsr.rp_group.retain(|x| x != g);
+                                    } else {
+                                        config.routing.pim.bsr.rp_group.clear();
+                                    }
+                                }
+                                other => return Err(ConfigError::InvalidPath(format!("pim bsr {other}"))),
+                            }
+                        }
+                    }
                     other => return Err(ConfigError::InvalidPath(format!("pim {other}"))),
                 }
             }
@@ -2782,6 +3642,119 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                         config.routing.rip.route_timeout = 180;
                     }
                     other => return Err(ConfigError::InvalidPath(format!("rip {other}"))),
+                }
+            }
+        }
+        "ripng" => {
+            if path.len() == 1 {
+                config.routing.ripng = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "network" => {
+                        if let Some(n) = path.get(2) {
+                            config.routing.ripng.network.retain(|x| x != n);
+                        } else {
+                            config.routing.ripng.network.clear();
+                        }
+                    }
+                    "interface" => {
+                        if let Some(i) = path.get(2) {
+                            config.routing.ripng.interface.retain(|x| x != i);
+                        } else {
+                            config.routing.ripng.interface.clear();
+                        }
+                    }
+                    "passive-interface" => {
+                        if let Some(i) = path.get(2) {
+                            config.routing.ripng.passive_interface.retain(|x| x != i);
+                        } else {
+                            config.routing.ripng.passive_interface.clear();
+                        }
+                    }
+                    "default-information" => {
+                        config.routing.ripng.default_information_originate = false;
+                    }
+                    "timers" => {
+                        config.routing.ripng.update_interval = 30;
+                        config.routing.ripng.route_timeout = 180;
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("ripng {other}"))),
+                }
+            }
+        }
+        "babel" => {
+            if path.len() == 1 {
+                config.routing.babel = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.babel.enable = false,
+                    "router-id" => config.routing.babel.router_id = None,
+                    "redistribute-connected" => config.routing.babel.redistribute_connected = false,
+                    "redistribute-static" => config.routing.babel.redistribute_static = false,
+                    "hmac-key" => config.routing.babel.hmac_key = None,
+                    "hmac-key-id" => config.routing.babel.hmac_key_id = None,
+                    "ipv4-via-ipv6" => config.routing.babel.ipv4_via_ipv6 = true,
+                    "interface" => {
+                        if let Some(ifn) = path.get(2) {
+                            if path.len() == 3 {
+                                config.routing.babel.interface.remove(ifn);
+                            } else if let Some(icfg) = config.routing.babel.interface.get_mut(ifn) {
+                                match path[3].as_str() {
+                                    "wired" => icfg.wired = true,
+                                    "hello-interval-ms" => icfg.hello_interval_ms = 4000,
+                                    "update-interval-ms" => icfg.update_interval_ms = 16_000,
+                                    "rxcost" => icfg.rxcost = 96,
+                                    "split-horizon" => icfg.split_horizon = true,
+                                    other => {
+                                        return Err(ConfigError::InvalidPath(format!(
+                                            "babel interface {other}"
+                                        )));
+                                    }
+                                }
+                            }
+                        } else {
+                            config.routing.babel.interface.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("babel {other}"))),
+                }
+            }
+        }
+        "isis" => {
+            if path.len() == 1 {
+                config.routing.isis = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.isis.enable = false,
+                    "net" => config.routing.isis.net = None,
+                    "level" => config.routing.isis.level = crate::schema::IsisLevel::Level12,
+                    "metric-style" => config.routing.isis.metric_style = "wide".into(),
+                    "multi-topology" => config.routing.isis.multi_topology = true,
+                    "password" => config.routing.isis.password = None,
+                    "interface" => {
+                        if let Some(ifn) = path.get(2) {
+                            if path.len() == 3 {
+                                config.routing.isis.interface.remove(ifn);
+                            } else if let Some(icfg) = config.routing.isis.interface.get_mut(ifn) {
+                                match path[3].as_str() {
+                                    "passive" => icfg.passive = false,
+                                    "metric" => icfg.metric = 10,
+                                    "priority" => icfg.priority = 64,
+                                    "hello-interval" => icfg.hello_interval = 10,
+                                    "hello-multiplier" => icfg.hello_multiplier = 3,
+                                    "point-to-point" => icfg.point_to_point = false,
+                                    other => {
+                                        return Err(ConfigError::InvalidPath(format!(
+                                            "isis interface {other}"
+                                        )));
+                                    }
+                                }
+                            }
+                        } else {
+                            config.routing.isis.interface.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("isis {other}"))),
                 }
             }
         }
@@ -2873,6 +3846,165 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                 }
             } else {
                 config.routing.route_map.clear();
+            }
+        }
+        "rpki" => {
+            if path.len() == 1 {
+                config.routing.rpki = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.rpki.enable = false,
+                    "poll-interval" => config.routing.rpki.poll_interval_secs = 300,
+                    "cache" => {
+                        if let Some(cname) = path.get(2) {
+                            config.routing.rpki.cache.remove(cname);
+                        } else {
+                            config.routing.rpki.cache.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("rpki {other}"))),
+                }
+            }
+        }
+        "nhrp" => {
+            if path.len() == 1 {
+                config.routing.nhrp = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.nhrp.enable = false,
+                    "interface" => {
+                        if let Some(ifn) = path.get(2) {
+                            if path.len() == 3 {
+                                config.routing.nhrp.interface.remove(ifn);
+                            } else if let Some(ncfg) = config.routing.nhrp.interface.get_mut(ifn) {
+                                match path[3].as_str() {
+                                    "network-id" => ncfg.network_id = 1,
+                                    "holdtime" => ncfg.holdtime = 300,
+                                    "nhs" => {
+                                        if let Some(ip) = path.get(4) {
+                                            ncfg.nhs.retain(|x| x != ip);
+                                        } else {
+                                            ncfg.nhs.clear();
+                                        }
+                                    }
+                                    "map" => {
+                                        if let Some(ip) = path.get(4) {
+                                            ncfg.map.remove(ip);
+                                        } else {
+                                            ncfg.map.clear();
+                                        }
+                                    }
+                                    "authentication" => ncfg.authentication = None,
+                                    "redirect" => ncfg.redirect = false,
+                                    "shortcut" => ncfg.shortcut = false,
+                                    other => {
+                                        return Err(ConfigError::InvalidPath(format!(
+                                            "nhrp interface {other}"
+                                        )));
+                                    }
+                                }
+                            }
+                        } else {
+                            config.routing.nhrp.interface.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("nhrp {other}"))),
+                }
+            }
+        }
+        "mpls" => {
+            if path.len() == 1 {
+                config.routing.mpls = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.mpls.enable = false,
+                    "platform-labels" => config.routing.mpls.platform_labels = 100_000,
+                    "interface" => {
+                        if let Some(i) = path.get(2) {
+                            config.routing.mpls.interface.retain(|x| x != i);
+                        } else {
+                            config.routing.mpls.interface.clear();
+                        }
+                    }
+                    "ldp" => config.routing.mpls.ldp = Default::default(),
+                    "static-lsp" => {
+                        if let Some(n) = path.get(2) {
+                            config.routing.mpls.static_lsp.remove(n);
+                        } else {
+                            config.routing.mpls.static_lsp.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("mpls {other}"))),
+                }
+            }
+        }
+        "rsvp-te" => {
+            if path.len() == 1 {
+                config.routing.rsvp_te = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.rsvp_te.enable = false,
+                    "router-id" => config.routing.rsvp_te.router_id = None,
+                    "interface" => {
+                        if let Some(i) = path.get(2) {
+                            config.routing.rsvp_te.interface.retain(|x| x != i);
+                        } else {
+                            config.routing.rsvp_te.interface.clear();
+                        }
+                    }
+                    "tunnel" => {
+                        if let Some(t) = path.get(2) {
+                            config.routing.rsvp_te.tunnel.remove(t);
+                        } else {
+                            config.routing.rsvp_te.tunnel.clear();
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("rsvp-te {other}"))),
+                }
+            }
+        }
+        "segment-routing" => {
+            if path.len() == 1 {
+                config.routing.segment_routing = Default::default();
+            } else {
+                match path[1].as_str() {
+                    "enable" => config.routing.segment_routing.enable = false,
+                    "srgb-start" => config.routing.segment_routing.srgb_start = 16_000,
+                    "srgb-range" => config.routing.segment_routing.srgb_range = 8_000,
+                    "prefix-sid" => {
+                        if let Some(p) = path.get(2) {
+                            config.routing.segment_routing.prefix_sid.remove(p);
+                        } else {
+                            config.routing.segment_routing.prefix_sid.clear();
+                        }
+                    }
+                    "srv6" => {
+                        if path.len() == 2 {
+                            config.routing.segment_routing.srv6 = Default::default();
+                        } else {
+                            match path[2].as_str() {
+                                "enable" => config.routing.segment_routing.srv6.enable = false,
+                                "locator" => config.routing.segment_routing.srv6.locator = None,
+                                "local-sid" => {
+                                    if let Some(s) = path.get(3) {
+                                        config.routing.segment_routing.srv6.local_sid.remove(s);
+                                    } else {
+                                        config.routing.segment_routing.srv6.local_sid.clear();
+                                    }
+                                }
+                                "policy" => {
+                                    if let Some(p) = path.get(3) {
+                                        config.routing.segment_routing.srv6.policy.remove(p);
+                                    } else {
+                                        config.routing.segment_routing.srv6.policy.clear();
+                                    }
+                                }
+                                other => return Err(ConfigError::InvalidPath(format!("srv6 {other}"))),
+                            }
+                        }
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("segment-routing {other}"))),
+                }
             }
         }
         other => return Err(ConfigError::InvalidPath(format!("routing {other}"))),
@@ -5134,13 +6266,22 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("ospf", "OSPFv2 dynamic routing"),
             PathOption::new("ospfv3", "OSPFv3 (RFC 5340) IPv6 dynamic routing"),
             PathOption::new("rip", "RIPv2 dynamic routing (UDP/520)"),
+            PathOption::new("ripng", "RIPng (RFC 2080) IPv6 dynamic routing (UDP/521)"),
+            PathOption::new("babel", "Babel (RFC 8966/8967/9229) loop-avoiding routing"),
+            PathOption::new("isis", "IS-IS (ISO/IEC 10589 / RFC 5308 / RFC 5120) routing"),
             PathOption::new("ecmp", "ECMP weighted multipath WAN load balancing"),
             PathOption::new("ipv6", "IPv6 Router Advertisement (RA) & DHCPv6-PD"),
             PathOption::new("bfd", "BFD (RFC 5880) fast failover peers"),
             PathOption::new("prefix-list", "IP prefix-list for BGP route filtering"),
             PathOption::new("route-map", "BGP route-map policy (match/set)"),
             PathOption::new("igmp-proxy", "IGMPv2/v3 multicast proxy across VLANs/zones"),
-            PathOption::new("pim", "PIM-SM (RFC 7761) multicast routing"),
+            PathOption::new("mld-proxy", "MLDv2 (RFC 3810/4605) IPv6 multicast proxy"),
+            PathOption::new("pim", "PIM-SM (RFC 7761) & BSR (RFC 5059) multicast routing"),
+            PathOption::new("rpki", "RPKI-to-Router (RFC 8210) ROA cache client"),
+            PathOption::new("nhrp", "NHRP (RFC 2332) dynamic multipoint GRE/IPsec overlays"),
+            PathOption::new("mpls", "MPLS & LDP (RFC 5036) label switching"),
+            PathOption::new("rsvp-te", "RSVP-TE (RFC 3209) traffic engineering LSPs"),
+            PathOption::new("segment-routing", "Segment Routing — SR-MPLS & SRv6 (RFC 8402/8986)"),
         ],
         ["routing", "bgp", _] => vec![
             PathOption::new("router-id", "BGP IPv4 router-id"),
@@ -5149,6 +6290,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("graceful-restart", "Enable RFC 4724 BGP Graceful Restart"),
             PathOption::new("graceful-restart-time", "RFC 4724 restart time in seconds (1-4095, default 120)"),
             PathOption::new("neighbor", "BGP peer IPv4/IPv6 address"),
+            PathOption::new("evpn", "BGP EVPN (RFC 7432/8365) VXLAN overlay control plane"),
         ],
         ["routing", "bgp", _, "graceful-restart"] => vec![
             PathOption::new("true", "Enable RFC 4724 Graceful Restart"),
@@ -5160,6 +6302,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("ebgp-multihop", "eBGP multihop TTL"),
             PathOption::new("bfd", "Enable BFD fast failover for this neighbor"),
             PathOption::new("ipv6-unicast", "Enable MP-BGP IPv6 unicast address family"),
+            PathOption::new("evpn", "Enable L2VPN EVPN (AFI 25 / SAFI 70) address family"),
             PathOption::new("extended-nexthop", "Enable RFC 8950 IPv4-over-IPv6 next-hop (BGP Unnumbered)"),
             PathOption::new("interface", "Bind interface for link-local IPv6 / unnumbered BGP peering"),
             PathOption::new("password", "RFC 2385 TCP MD5 shared password (1-80 bytes)"),
@@ -5171,9 +6314,25 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("route-map-out", "Outbound BGP route-map"),
             PathOption::new("disable", "Administratively shut down neighbor"),
         ],
-        ["routing", "bgp", _, "neighbor", _, "bfd" | "ipv6-unicast" | "extended-nexthop" | "disable"] => vec![
+        ["routing", "bgp", _, "neighbor", _, "bfd" | "ipv6-unicast" | "evpn" | "extended-nexthop" | "disable"] => vec![
             PathOption::new("true", "Enable"),
             PathOption::new("false", "Disable"),
+        ],
+        ["routing", "bgp", _, "evpn"] => vec![
+            PathOption::new("enable", "Enable BGP EVPN control plane"),
+            PathOption::new("advertise-all-vni", "Advertise all configured VXLAN VNIs"),
+            PathOption::new("vni", "Configure VNI (1-16777215)"),
+        ],
+        ["routing", "bgp", _, "evpn", "enable" | "advertise-all-vni"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "bgp", _, "evpn", "vni", _] => vec![
+            PathOption::new("vxlan-interface", "Local VXLAN interface name (e.g. vxlan100)"),
+            PathOption::new("rd", "Route Distinguisher (e.g. 65001:100)"),
+            PathOption::new("import-rt", "Import Route Target (e.g. 65001:100)"),
+            PathOption::new("export-rt", "Export Route Target (e.g. 65001:100)"),
+            PathOption::new("vtep-ip", "Local VTEP IPv4 address"),
         ],
         ["routing", "bgp", _, "neighbor", _, "tcp-ao-alg"] => vec![
             PathOption::new("hmac-sha1", "HMAC-SHA-1-96 (RFC 5926 default)"),
@@ -5217,8 +6376,132 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["routing", "route-map", _] => vec![PathOption::new("rule", "Route-map rule number")],
         ["routing", "route-map", _, "rule", _] => vec![
             PathOption::new("action", "permit | deny"),
-            PathOption::new("match", "Match prefix-list or community"),
+            PathOption::new("match", "Match prefix-list, community, or rpki"),
             PathOption::new("set", "Set local-preference, metric, community, or as-path-prepend"),
+        ],
+        ["routing", "route-map", _, "rule", _, "match"] => vec![
+            PathOption::new("prefix-list", "Match configured prefix-list name"),
+            PathOption::new("community", "Match standard BGP community AA:NN"),
+            PathOption::new("rpki", "Match RFC 6811 RPKI ROA state (valid|invalid|not-found)"),
+        ],
+        ["routing", "route-map", _, "rule", _, "match", "rpki"] => vec![
+            PathOption::new("valid", "RPKI ROA Valid"),
+            PathOption::new("invalid", "RPKI ROA Invalid"),
+            PathOption::new("not-found", "RPKI ROA NotFound"),
+        ],
+        ["routing", "rpki"] => vec![
+            PathOption::new("enable", "Enable RPKI-to-Router (RFC 8210) client"),
+            PathOption::new("poll-interval", "SerialQuery poll interval in seconds (default 300)"),
+            PathOption::new("cache", "Configure RTR validator cache server"),
+        ],
+        ["routing", "rpki", "enable"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "rpki", "cache"] => config
+            .routing
+            .rpki
+            .cache
+            .keys()
+            .map(|c| PathOption::new(c, "Configured RPKI cache"))
+            .collect(),
+        ["routing", "rpki", "cache", _] => vec![
+            PathOption::new("host", "RTR server hostname or IP"),
+            PathOption::new("port", "RTR TCP port (default 323)"),
+            PathOption::new("preference", "Cache preference (lower preferred, default 1)"),
+        ],
+        ["routing", "nhrp"] => vec![
+            PathOption::new("enable", "Enable NHRP (RFC 2332) daemon"),
+            PathOption::new("interface", "Enable NHRP on multipoint GRE/tunnel interface"),
+        ],
+        ["routing", "nhrp", "enable"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "nhrp", "interface"] => config
+            .routing
+            .nhrp
+            .interface
+            .keys()
+            .map(|i| PathOption::new(i, "Configured NHRP interface"))
+            .collect(),
+        ["routing", "nhrp", "interface", _] => vec![
+            PathOption::new("network-id", "NHRP network ID (default 1)"),
+            PathOption::new("holdtime", "Registration holding time in seconds (default 300)"),
+            PathOption::new("nhs", "Next-Hop Server overlay IPv4 address"),
+            PathOption::new("map", "Static overlay IP -> NBMA underlay IP mapping"),
+            PathOption::new("authentication", "NHRP shared authentication key"),
+            PathOption::new("redirect", "Enable hub Traffic Indication (Redirect)"),
+            PathOption::new("shortcut", "Enable spoke NHRP Resolution shortcuts"),
+        ],
+        ["routing", "nhrp", "interface", _, "redirect" | "shortcut"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "mpls"] => vec![
+            PathOption::new("enable", "Enable MPLS forwarding"),
+            PathOption::new("platform-labels", "Max MPLS label space (default 100000)"),
+            PathOption::new("interface", "Enable MPLS input & LDP on interface"),
+            PathOption::new("ldp", "LDP (RFC 5036) label distribution settings"),
+            PathOption::new("static-lsp", "Static MPLS LFIB / push / swap / pop LSP"),
+        ],
+        ["routing", "mpls", "enable"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "mpls", "ldp"] => vec![
+            PathOption::new("enable", "Enable LDP discovery & TCP/646 session daemon"),
+            PathOption::new("router-id", "LDP 32-bit IPv4 LSR-ID"),
+            PathOption::new("transport-address", "IPv4 TCP/646 transport address"),
+            PathOption::new("hello-holdtime", "Hello holdtime in seconds (default 15)"),
+            PathOption::new("keepalive-holdtime", "Keepalive holdtime in seconds (default 180)"),
+        ],
+        ["routing", "mpls", "static-lsp", _] => vec![
+            PathOption::new("in-label", "Incoming 20-bit MPLS label (swap/pop)"),
+            PathOption::new("prefix", "Ingress IP CIDR prefix (push)"),
+            PathOption::new("out-label", "Outgoing MPLS label (omit for PHP/pop)"),
+            PathOption::new("next-hop", "Next-hop IP address"),
+            PathOption::new("interface", "Egress interface"),
+        ],
+        ["routing", "rsvp-te"] => vec![
+            PathOption::new("enable", "Enable RSVP-TE (RFC 3209) signaling"),
+            PathOption::new("router-id", "RSVP-TE IPv4 router-id"),
+            PathOption::new("interface", "Enable RSVP-TE on interface"),
+            PathOption::new("tunnel", "Configure RSVP-TE LSP tunnel"),
+        ],
+        ["routing", "rsvp-te", "tunnel", _] => vec![
+            PathOption::new("tunnel-id", "16-bit RSVP Tunnel ID"),
+            PathOption::new("destination", "Egress LER IPv4 address"),
+            PathOption::new("source", "Ingress LER IPv4 source"),
+            PathOption::new("bandwidth-kbps", "Requested bandwidth in kbps"),
+            PathOption::new("setup-priority", "Setup priority 0-7 (default 7)"),
+            PathOption::new("hold-priority", "Hold priority 0-7 (default 7)"),
+            PathOption::new("explicit-path", "Append IPv4 hop to ERO explicit path"),
+            PathOption::new("record-route", "Enable RRO route recording"),
+        ],
+        ["routing", "segment-routing"] => vec![
+            PathOption::new("enable", "Enable Segment Routing (SR-MPLS / SRv6)"),
+            PathOption::new("srgb-start", "SR Global Block base label (default 16000)"),
+            PathOption::new("srgb-range", "SRGB label range size (default 8000)"),
+            PathOption::new("prefix-sid", "Map prefix CIDR to SR-MPLS SID index"),
+            PathOption::new("srv6", "SRv6 (RFC 8986) locator, local-sid, and policies"),
+        ],
+        ["routing", "segment-routing", "srv6"] => vec![
+            PathOption::new("enable", "Enable SRv6 dataplane programming"),
+            PathOption::new("locator", "SRv6 IPv6 locator prefix (e.g. fc00:1::/48)"),
+            PathOption::new("local-sid", "Configure End / End.DX4 / End.DX6 / End.DT4 / End.DT6 SID"),
+            PathOption::new("policy", "Configure SRv6 headend encap/inline SID-list policy"),
+        ],
+        ["routing", "segment-routing", "srv6", "local-sid", _, "action"] => vec![
+            PathOption::new("end", "SRv6 End (endpoint)"),
+            PathOption::new("end-dx4", "SRv6 End.DX4 (decapsulate IPv4 cross-connect)"),
+            PathOption::new("end-dx6", "SRv6 End.DX6 (decapsulate IPv6 cross-connect)"),
+            PathOption::new("end-dt4", "SRv6 End.DT4 (decapsulate IPv4 table lookup)"),
+            PathOption::new("end-dt6", "SRv6 End.DT6 (decapsulate IPv6 table lookup)"),
+        ],
+        ["routing", "segment-routing", "srv6", "policy", _, "mode"] => vec![
+            PathOption::new("encap", "Encapsulate in outer IPv6 + SRH (H.Encaps)"),
+            PathOption::new("inline", "Insert SRH inline (H.Insert)"),
         ],
         ["routing", "ospf"] => vec![
             PathOption::new("router-id", "OSPF IPv4 router-id"),
@@ -5302,11 +6585,37 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("downstream", "Downstream LAN/VLAN interface with receivers"),
             PathOption::new("disabled", "Ignore IGMP on this interface"),
         ],
+        ["routing", "mld-proxy"] => vec![
+            PathOption::new("enable", "Enable MLDv2 IPv6 multicast proxy"),
+            PathOption::new("interface", "Configure upstream/downstream interface"),
+        ],
+        ["routing", "mld-proxy", "enable"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "mld-proxy", "interface"] => config
+            .routing
+            .mld_proxy
+            .interface
+            .keys()
+            .map(|i| PathOption::new(i, "Configured MLDv2 proxy interface"))
+            .collect(),
+        ["routing", "mld-proxy", "interface", _] => vec![
+            PathOption::new("role", "upstream | downstream | disabled"),
+            PathOption::new("alt-subnet", "Allowed IPv6 multicast source CIDR"),
+            PathOption::new("threshold", "Minimum hop-limit threshold (0-255)"),
+        ],
+        ["routing", "mld-proxy", "interface", _, "role"] => vec![
+            PathOption::new("upstream", "Upstream interface toward IPv6 multicast source/ISP"),
+            PathOption::new("downstream", "Downstream LAN/VLAN interface with IPv6 receivers"),
+            PathOption::new("disabled", "Ignore MLD on this interface"),
+        ],
         ["routing", "pim"] => vec![
             PathOption::new("enable", "Enable PIM-SM multicast routing"),
             PathOption::new("interface", "Enable PIM-SM on interface"),
             PathOption::new("rp", "Static Rendezvous Point (RP) IPv4 address"),
             PathOption::new("spt-threshold", "Shortest-path tree switchover threshold (kbps)"),
+            PathOption::new("bsr", "PIM-SM Bootstrap Router (RFC 5059) dynamic RP discovery"),
         ],
         ["routing", "pim", "enable"] => vec![
             PathOption::new("true", "Enable"),
@@ -5315,6 +6624,22 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ["routing", "pim", "rp", _] => vec![
             PathOption::new("group", "Multicast group CIDR (e.g. 224.0.0.0/4)"),
         ],
+        ["routing", "pim", "bsr"] => vec![
+            PathOption::new("enable", "Enable RFC 5059 BSR listener & dynamic RP election"),
+            PathOption::new("candidate-bsr", "Act as Candidate-BSR originating Bootstrap messages"),
+            PathOption::new("bsr-address", "Local C-BSR IPv4 address"),
+            PathOption::new("bsr-priority", "C-BSR priority 0-255 (higher wins, default 64)"),
+            PathOption::new("hash-mask-len", "Group-to-RP hash mask length 0-32 (default 30)"),
+            PathOption::new("candidate-rp", "Act as Candidate-RP sending C-RP Advertisements"),
+            PathOption::new("rp-address", "Local C-RP IPv4 address"),
+            PathOption::new("rp-priority", "C-RP priority 0-255 (lower wins, default 192)"),
+            PathOption::new("rp-holdtime", "C-RP advertisement holdtime in seconds (default 150)"),
+            PathOption::new("rp-group", "Group CIDR served by this C-RP (e.g. 224.0.0.0/4)"),
+        ],
+        ["routing", "pim", "bsr", "enable" | "candidate-bsr" | "candidate-rp"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
         ["routing", "rip"] => vec![
             PathOption::new("network", "Advertise/enable RIP on CIDR network"),
             PathOption::new("interface", "Enable RIP on interface"),
@@ -5322,6 +6647,94 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("neighbor", "Unicast RIP neighbor IP"),
             PathOption::new("default-information", "Originate default route"),
             PathOption::new("timers", "Update and timeout timers"),
+        ],
+        ["routing", "ripng"] => vec![
+            PathOption::new("network", "Advertise/enable RIPng on IPv6 CIDR network"),
+            PathOption::new("interface", "Enable RIPng on interface"),
+            PathOption::new("passive-interface", "Suppress RIPng updates on interface"),
+            PathOption::new("default-information", "Originate IPv6 default route ::/0"),
+            PathOption::new("timers", "Update and timeout timers"),
+        ],
+        ["routing", "ripng", "default-information"] => vec![
+            PathOption::new("originate", "Originate default route ::/0"),
+        ],
+        ["routing", "ripng", "timers"] => vec![
+            PathOption::new("update", "Update interval in seconds (default 30)"),
+            PathOption::new("timeout", "Route expiration timeout in seconds (default 180)"),
+        ],
+        ["routing", "babel"] => vec![
+            PathOption::new("enable", "Enable Babel (RFC 8966) routing daemon"),
+            PathOption::new("router-id", "Optional 8-byte router-id (hex or IPv4-derived)"),
+            PathOption::new("interface", "Enable Babel on interface"),
+            PathOption::new("redistribute-connected", "Redistribute connected IPv4/IPv6 prefixes"),
+            PathOption::new("redistribute-static", "Redistribute static routes"),
+            PathOption::new("hmac-key", "RFC 8967 HMAC-SHA256 authentication key"),
+            PathOption::new("hmac-key-id", "Optional RFC 8967 key label/ID"),
+            PathOption::new("ipv4-via-ipv6", "Enable RFC 9229 IPv4-over-IPv6 next-hops"),
+        ],
+        ["routing", "babel", "enable" | "redistribute-connected" | "redistribute-static" | "ipv4-via-ipv6"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "babel", "interface"] => config
+            .routing
+            .babel
+            .interface
+            .keys()
+            .map(|i| PathOption::new(i, "Configured Babel interface"))
+            .collect(),
+        ["routing", "babel", "interface", _] => vec![
+            PathOption::new("wired", "Wired link mode (true=wired, false=wireless ETX)"),
+            PathOption::new("hello-interval-ms", "Hello interval in ms (default 4000)"),
+            PathOption::new("update-interval-ms", "Update interval in ms (default 16000)"),
+            PathOption::new("rxcost", "Base link RX cost 1-65534 (default 96)"),
+            PathOption::new("split-horizon", "Enable split-horizon on wired links"),
+        ],
+        ["routing", "babel", "interface", _, "wired" | "split-horizon"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "isis"] => vec![
+            PathOption::new("enable", "Enable IS-IS (ISO/IEC 10589) routing daemon"),
+            PathOption::new("net", "ISO Network Entity Title (e.g. 49.0001.1921.6800.1001.00)"),
+            PathOption::new("level", "IS-IS level (level-1 | level-2 | level-1-2)"),
+            PathOption::new("metric-style", "Metric style (wide | narrow | transition)"),
+            PathOption::new("multi-topology", "Enable RFC 5120 Multi-Topology IPv6 (MT-ID 2)"),
+            PathOption::new("password", "Area/domain authentication password (TLV 10)"),
+            PathOption::new("interface", "Enable IS-IS on interface"),
+        ],
+        ["routing", "isis", "enable" | "multi-topology"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
+        ],
+        ["routing", "isis", "level"] => vec![
+            PathOption::new("level-1", "Level-1 intra-area only"),
+            PathOption::new("level-2", "Level-2 backbone only"),
+            PathOption::new("level-1-2", "Level-1 and Level-2 (default)"),
+        ],
+        ["routing", "isis", "metric-style"] => vec![
+            PathOption::new("wide", "Wide 24-bit metrics (RFC 5305/5308, default)"),
+            PathOption::new("narrow", "Legacy 6-bit narrow metrics"),
+            PathOption::new("transition", "Generate and accept both narrow and wide"),
+        ],
+        ["routing", "isis", "interface"] => config
+            .routing
+            .isis
+            .interface
+            .keys()
+            .map(|i| PathOption::new(i, "Configured IS-IS interface"))
+            .collect(),
+        ["routing", "isis", "interface", _] => vec![
+            PathOption::new("passive", "Suppress IS-IS Hellos on interface"),
+            PathOption::new("metric", "Interface link metric (default 10)"),
+            PathOption::new("priority", "DIS election priority 0-127 (default 64)"),
+            PathOption::new("hello-interval", "IIH interval in seconds (default 10)"),
+            PathOption::new("hello-multiplier", "IIH hold multiplier (default 3)"),
+            PathOption::new("point-to-point", "Treat circuit as point-to-point (P2P IIH)"),
+        ],
+        ["routing", "isis", "interface", _, "passive" | "point-to-point"] => vec![
+            PathOption::new("true", "Enable"),
+            PathOption::new("false", "Disable"),
         ],
         ["routing", "ecmp"] => vec![
             PathOption::new("enable", "Enable weighted ECMP multipath default route"),
@@ -5965,5 +7378,271 @@ mod tunnel_tests {
 
         apply_delete(&mut cfg, &["routing".into(), "pim".into()]).unwrap();
         assert!(!cfg.routing.pim.enable);
+    }
+
+    #[test]
+    fn ripng_mld_proxy_and_pim_bsr_set_validate_render_and_delete() {
+        let mut cfg = Config::default();
+        let sets: &[&[&str]] = &[
+            &["routing", "ripng", "network", "2001:db8:1::/64"],
+            &["routing", "ripng", "interface", "eth0"],
+            &["routing", "ripng", "passive-interface", "eth1"],
+            &["routing", "ripng", "default-information", "originate"],
+            &["routing", "ripng", "timers", "update", "20"],
+            &["routing", "ripng", "timers", "timeout", "120"],
+            &["routing", "mld-proxy", "enable", "true"],
+            &["routing", "mld-proxy", "interface", "eth0", "role", "upstream"],
+            &["routing", "mld-proxy", "interface", "eth0", "alt-subnet", "2001:db8::/32"],
+            &["routing", "mld-proxy", "interface", "eth1", "role", "downstream"],
+            &["routing", "mld-proxy", "interface", "eth1", "threshold", "2"],
+            &["routing", "pim", "enable", "true"],
+            &["routing", "pim", "bsr", "enable", "true"],
+            &["routing", "pim", "bsr", "candidate-bsr", "true"],
+            &["routing", "pim", "bsr", "bsr-address", "10.0.0.1"],
+            &["routing", "pim", "bsr", "bsr-priority", "128"],
+            &["routing", "pim", "bsr", "hash-mask-len", "30"],
+            &["routing", "pim", "bsr", "candidate-rp", "true"],
+            &["routing", "pim", "bsr", "rp-address", "10.0.0.1"],
+            &["routing", "pim", "bsr", "rp-priority", "100"],
+            &["routing", "pim", "bsr", "rp-holdtime", "180"],
+            &["routing", "pim", "bsr", "rp-group", "239.0.0.0/8"],
+        ];
+        for path in sets {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        cfg.validate().unwrap();
+
+        let curly = render_curly(&cfg);
+        assert!(curly.contains("ripng {"));
+        assert!(curly.contains("mld-proxy {"));
+        assert!(curly.contains("bsr {"));
+        assert!(curly.contains("bsr-priority 128"));
+        let cmds = render_commands(&cfg);
+        assert!(cmds.contains("set routing ripng network 2001:db8:1::/64"));
+        assert!(cmds.contains("set routing mld-proxy interface eth0 role upstream"));
+        assert!(cmds.contains("set routing pim bsr rp-group 239.0.0.0/8"));
+
+        // Invalid IPv4 CIDR on ripng network must fail validation.
+        let mut bad = cfg.clone();
+        bad.routing.ripng.network.push("10.0.0.0/24".into());
+        assert!(bad.validate().is_err());
+
+        apply_delete(&mut cfg, &["routing".into(), "ripng".into()]).unwrap();
+        assert!(cfg.routing.ripng.network.is_empty());
+        apply_delete(&mut cfg, &["routing".into(), "mld-proxy".into()]).unwrap();
+        assert!(!cfg.routing.mld_proxy.enable);
+        apply_delete(&mut cfg, &["routing".into(), "pim".into(), "bsr".into()]).unwrap();
+        assert!(!cfg.routing.pim.bsr.enable);
+    }
+
+    #[test]
+    fn babel_and_isis_set_validate_redact_render_and_delete() {
+        let mut cfg = Config::default();
+        let sets: &[&[&str]] = &[
+            &["routing", "babel", "enable", "true"],
+            &["routing", "babel", "router-id", "10.0.0.1"],
+            &["routing", "babel", "redistribute-connected", "true"],
+            &["routing", "babel", "redistribute-static", "true"],
+            &["routing", "babel", "hmac-key", "babel-secret-key-99"],
+            &["routing", "babel", "hmac-key-id", "k1"],
+            &["routing", "babel", "ipv4-via-ipv6", "true"],
+            &["routing", "babel", "interface", "eth1", "wired", "true"],
+            &["routing", "babel", "interface", "eth1", "hello-interval-ms", "2000"],
+            &["routing", "babel", "interface", "eth1", "update-interval-ms", "8000"],
+            &["routing", "babel", "interface", "eth1", "rxcost", "96"],
+            &["routing", "babel", "interface", "eth1", "split-horizon", "true"],
+            &["routing", "isis", "enable", "true"],
+            &["routing", "isis", "net", "49.0001.1921.6800.1001.00"],
+            &["routing", "isis", "level", "level-2"],
+            &["routing", "isis", "metric-style", "wide"],
+            &["routing", "isis", "multi-topology", "true"],
+            &["routing", "isis", "password", "isis-area-secret"],
+            &["routing", "isis", "interface", "eth1", "metric", "20"],
+            &["routing", "isis", "interface", "eth1", "priority", "100"],
+            &["routing", "isis", "interface", "eth1", "hello-interval", "5"],
+            &["routing", "isis", "interface", "eth1", "hello-multiplier", "4"],
+            &["routing", "isis", "interface", "eth1", "point-to-point", "true"],
+        ];
+        for path in sets {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        cfg.validate().unwrap();
+
+        let curly = render_curly(&cfg);
+        assert!(curly.contains("babel {"));
+        assert!(curly.contains("isis {"));
+        assert!(curly.contains("hmac-key \"********\""));
+        assert!(curly.contains("password \"********\""));
+        assert!(!curly.contains("babel-secret-key-99"));
+        assert!(!curly.contains("isis-area-secret"));
+
+        let red = cfg.redacted();
+        assert_eq!(red.routing.babel.hmac_key.as_deref(), Some(crate::schema::REDACTED));
+        assert_eq!(red.routing.isis.password.as_deref(), Some(crate::schema::REDACTED));
+
+        let cmds = render_commands(&cfg);
+        assert!(cmds.contains("set routing babel hmac-key babel-secret-key-99"));
+        assert!(cmds.contains("set routing isis net 49.0001.1921.6800.1001.00"));
+        assert!(cmds.contains("set routing isis password isis-area-secret"));
+
+        // IS-IS enabled without NET must fail validation.
+        let mut bad = cfg.clone();
+        bad.routing.isis.net = None;
+        assert!(bad.validate().is_err());
+
+        apply_delete(&mut cfg, &["routing".into(), "babel".into()]).unwrap();
+        assert!(!cfg.routing.babel.enable);
+        apply_delete(&mut cfg, &["routing".into(), "isis".into()]).unwrap();
+        assert!(!cfg.routing.isis.enable);
+    }
+
+    #[test]
+    fn rpki_evpn_and_nhrp_set_validate_redact_render_and_delete() {
+        let mut cfg = Config::default();
+        let sets: &[&[&str]] = &[
+            &["routing", "rpki", "enable", "true"],
+            &["routing", "rpki", "poll-interval", "120"],
+            &["routing", "rpki", "cache", "stayrtr", "host", "10.0.0.50"],
+            &["routing", "rpki", "cache", "stayrtr", "port", "8282"],
+            &["routing", "rpki", "cache", "stayrtr", "preference", "1"],
+            &["routing", "route-map", "ISP_IN", "rule", "10", "action", "deny"],
+            &["routing", "route-map", "ISP_IN", "rule", "10", "match", "rpki", "invalid"],
+            &["routing", "bgp", "65001", "router-id", "192.0.2.10"],
+            &["routing", "bgp", "65001", "neighbor", "192.0.2.20", "remote-as", "65001"],
+            &["routing", "bgp", "65001", "neighbor", "192.0.2.20", "evpn", "true"],
+            &["routing", "bgp", "65001", "evpn", "enable", "true"],
+            &["routing", "bgp", "65001", "evpn", "advertise-all-vni", "true"],
+            &["routing", "bgp", "65001", "evpn", "vni", "10010", "vxlan-interface", "vxlan10010"],
+            &["routing", "bgp", "65001", "evpn", "vni", "10010", "rd", "65001:10010"],
+            &["routing", "bgp", "65001", "evpn", "vni", "10010", "import-rt", "65001:10010"],
+            &["routing", "bgp", "65001", "evpn", "vni", "10010", "export-rt", "65001:10010"],
+            &["routing", "bgp", "65001", "evpn", "vni", "10010", "vtep-ip", "192.0.2.10"],
+            &["routing", "nhrp", "enable", "true"],
+            &["routing", "nhrp", "interface", "gre0", "network-id", "10"],
+            &["routing", "nhrp", "interface", "gre0", "holdtime", "600"],
+            &["routing", "nhrp", "interface", "gre0", "nhs", "10.255.0.1"],
+            &["routing", "nhrp", "interface", "gre0", "map", "10.255.0.1", "198.51.100.1"],
+            &["routing", "nhrp", "interface", "gre0", "authentication", "dmvpn-secret-42"],
+            &["routing", "nhrp", "interface", "gre0", "redirect", "true"],
+            &["routing", "nhrp", "interface", "gre0", "shortcut", "true"],
+        ];
+        for path in sets {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        cfg.validate().unwrap();
+
+        let curly = render_curly(&cfg);
+        assert!(curly.contains("rpki {"));
+        assert!(curly.contains("match rpki invalid"));
+        assert!(curly.contains("evpn {"));
+        assert!(curly.contains("nhrp {"));
+        assert!(curly.contains("authentication \"********\""));
+        assert!(!curly.contains("dmvpn-secret-42"));
+
+        let red = cfg.redacted();
+        assert_eq!(
+            red.routing.nhrp.interface["gre0"].authentication.as_deref(),
+            Some(crate::schema::REDACTED)
+        );
+
+        let cmds = render_commands(&cfg);
+        assert!(cmds.contains("set routing rpki cache stayrtr host 10.0.0.50"));
+        assert!(cmds.contains("set routing bgp 65001 evpn vni 10010 vtep-ip 192.0.2.10"));
+        assert!(cmds.contains("set routing nhrp interface gre0 authentication dmvpn-secret-42"));
+
+        apply_delete(&mut cfg, &["routing".into(), "rpki".into()]).unwrap();
+        assert!(!cfg.routing.rpki.enable);
+        apply_delete(&mut cfg, &["routing".into(), "nhrp".into()]).unwrap();
+        assert!(!cfg.routing.nhrp.enable);
+    }
+
+    #[test]
+    fn mpls_rsvp_te_and_segment_routing_set_validate_render_and_delete() {
+        let mut cfg = Config::default();
+        let sets: &[&[&str]] = &[
+            &["routing", "mpls", "enable", "true"],
+            &["routing", "mpls", "platform-labels", "100000"],
+            &["routing", "mpls", "interface", "eth0"],
+            &["routing", "mpls", "ldp", "enable", "true"],
+            &["routing", "mpls", "ldp", "router-id", "10.255.0.1"],
+            &["routing", "mpls", "ldp", "transport-address", "10.255.0.1"],
+            &["routing", "mpls", "ldp", "hello-holdtime", "15"],
+            &["routing", "mpls", "ldp", "keepalive-holdtime", "180"],
+            &["routing", "mpls", "static-lsp", "core1", "in-label", "100"],
+            &["routing", "mpls", "static-lsp", "core1", "out-label", "200"],
+            &["routing", "mpls", "static-lsp", "core1", "next-hop", "10.0.0.2"],
+            &["routing", "mpls", "static-lsp", "core1", "interface", "eth0"],
+            &["routing", "mpls", "static-lsp", "ing1", "prefix", "10.20.0.0/24"],
+            &["routing", "mpls", "static-lsp", "ing1", "out-label", "300"],
+            &["routing", "mpls", "static-lsp", "ing1", "next-hop", "10.0.0.2"],
+            &["routing", "rsvp-te", "enable", "true"],
+            &["routing", "rsvp-te", "router-id", "10.255.0.1"],
+            &["routing", "rsvp-te", "interface", "eth0"],
+            &["routing", "rsvp-te", "refresh-interval", "30"],
+            &["routing", "rsvp-te", "tunnel", "te1", "destination", "10.255.0.2"],
+            &["routing", "rsvp-te", "tunnel", "te1", "source", "10.255.0.1"],
+            &["routing", "rsvp-te", "tunnel", "te1", "tunnel-id", "10"],
+            &["routing", "rsvp-te", "tunnel", "te1", "bandwidth-kbps", "100000"],
+            &["routing", "rsvp-te", "tunnel", "te1", "setup-priority", "5"],
+            &["routing", "rsvp-te", "tunnel", "te1", "hold-priority", "4"],
+            &["routing", "rsvp-te", "tunnel", "te1", "explicit-path", "10.0.0.2"],
+            &["routing", "rsvp-te", "tunnel", "te1", "record-route", "true"],
+            &["routing", "segment-routing", "enable", "true"],
+            &["routing", "segment-routing", "srgb", "start", "16000"],
+            &["routing", "segment-routing", "srgb", "range", "8000"],
+            &["routing", "segment-routing", "prefix-sid", "10.255.0.1/32", "101"],
+            &["routing", "segment-routing", "srv6", "enable", "true"],
+            &["routing", "segment-routing", "srv6", "locator", "fc00:0:1::/48"],
+            &["routing", "segment-routing", "srv6", "local-sid", "fc00:0:1::100", "action", "end-dx4"],
+            &["routing", "segment-routing", "srv6", "local-sid", "fc00:0:1::100", "next-hop", "10.0.0.2"],
+            &["routing", "segment-routing", "srv6", "local-sid", "fc00:0:1::100", "interface", "eth0"],
+            &["routing", "segment-routing", "srv6", "local-sid", "fc00:0:1::200", "action", "end-dt4"],
+            &["routing", "segment-routing", "srv6", "local-sid", "fc00:0:1::200", "table", "254"],
+            &["routing", "segment-routing", "srv6", "policy", "to-dc2", "prefix", "2001:db8:200::/48"],
+            &["routing", "segment-routing", "srv6", "policy", "to-dc2", "mode", "encap"],
+            &["routing", "segment-routing", "srv6", "policy", "to-dc2", "sid", "fc00:0:2::1"],
+            &["routing", "segment-routing", "srv6", "policy", "to-dc2", "sid", "fc00:0:3::100"],
+        ];
+        for path in sets {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        cfg.validate().unwrap();
+
+        let curly = render_curly(&cfg);
+        assert!(curly.contains("mpls {"));
+        assert!(curly.contains("static-lsp core1 {"));
+        assert!(curly.contains("rsvp-te {"));
+        assert!(curly.contains("tunnel te1 {"));
+        assert!(curly.contains("segment-routing {"));
+        assert!(curly.contains("srv6 {"));
+        assert!(curly.contains("policy to-dc2 {"));
+
+        let cmds = render_commands(&cfg);
+        assert!(cmds.contains("set routing mpls ldp router-id 10.255.0.1"));
+        assert!(cmds.contains("set routing rsvp-te tunnel te1 destination 10.255.0.2"));
+        assert!(cmds.contains("set routing segment-routing prefix-sid 10.255.0.1/32 101"));
+        assert!(cmds.contains("set routing segment-routing srv6 policy to-dc2 sid fc00:0:3::100"));
+
+        // Validation guards: setup_priority < hold_priority and SRGB out of 20-bit range.
+        let mut bad_rsvp = cfg.clone();
+        bad_rsvp.routing.rsvp_te.tunnel.get_mut("te1").unwrap().setup_priority = 2;
+        bad_rsvp.routing.rsvp_te.tunnel.get_mut("te1").unwrap().hold_priority = 5;
+        assert!(bad_rsvp.validate().is_err());
+
+        let mut bad_sr = cfg.clone();
+        bad_sr.routing.segment_routing.srgb_start = 1_048_000;
+        bad_sr.routing.segment_routing.srgb_range = 2000;
+        assert!(bad_sr.validate().is_err());
+
+        apply_delete(&mut cfg, &["routing".into(), "mpls".into()]).unwrap();
+        assert!(!cfg.routing.mpls.enable);
+        apply_delete(&mut cfg, &["routing".into(), "rsvp-te".into()]).unwrap();
+        assert!(!cfg.routing.rsvp_te.enable);
+        apply_delete(&mut cfg, &["routing".into(), "segment-routing".into()]).unwrap();
+        assert!(!cfg.routing.segment_routing.enable);
     }
 }

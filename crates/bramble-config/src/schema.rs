@@ -122,6 +122,11 @@ impl Config {
                 blank(&mut nbr.tcp_ao_key);
             }
         }
+        blank(&mut c.routing.babel.hmac_key);
+        blank(&mut c.routing.isis.password);
+        for nhrp_if in c.routing.nhrp.interface.values_mut() {
+            blank(&mut nhrp_if.authentication);
+        }
 
         c
     }
@@ -887,6 +892,347 @@ impl Config {
                 if !valid {
                     return Err(ConfigError::Validation(format!(
                         "routing pim rp `{rp_ip}` group `{grp}` must be an IPv4 multicast CIDR (224.0.0.0/4)"
+                    )));
+                }
+            }
+        }
+        let bsr = &self.routing.pim.bsr;
+        if bsr.hash_mask_len > 32 {
+            return Err(ConfigError::Validation(format!(
+                "routing pim bsr hash-mask-len `{}` must be 0..=32 (RFC 5059)",
+                bsr.hash_mask_len
+            )));
+        }
+        if bsr.rp_holdtime == 0 {
+            return Err(ConfigError::Validation(
+                "routing pim bsr rp-holdtime must be >= 1 second (RFC 5059)".into(),
+            ));
+        }
+        if let Some(addr) = &bsr.bsr_address {
+            addr.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                field: "routing pim bsr bsr-address".into(),
+                value: addr.clone(),
+                reason: "expected IPv4 C-BSR address".into(),
+            })?;
+        }
+        if let Some(addr) = &bsr.rp_address {
+            addr.parse::<std::net::Ipv4Addr>().map_err(|_| ConfigError::InvalidValue {
+                field: "routing pim bsr rp-address".into(),
+                value: addr.clone(),
+                reason: "expected IPv4 C-RP address".into(),
+            })?;
+        }
+        for grp in &bsr.rp_group {
+            let valid = grp
+                .split_once('/')
+                .and_then(|(ip, pfx)| {
+                    let ip = ip.parse::<std::net::Ipv4Addr>().ok()?;
+                    let p = pfx.parse::<u8>().ok()?;
+                    Some(ip.is_multicast() && (4..=32).contains(&p))
+                })
+                .unwrap_or(false);
+            if !valid {
+                return Err(ConfigError::Validation(format!(
+                    "routing pim bsr rp-group `{grp}` must be an IPv4 multicast CIDR (224.0.0.0/4)"
+                )));
+            }
+        }
+        if self.routing.mld_proxy.enable {
+            let upstream_count = self
+                .routing
+                .mld_proxy
+                .interface
+                .values()
+                .filter(|i| i.role == IgmpProxyRole::Upstream)
+                .count();
+            if upstream_count > 1 {
+                return Err(ConfigError::Validation(
+                    "routing mld-proxy allows at most one `upstream` interface".into(),
+                ));
+            }
+        }
+        for (ifn, icfg) in &self.routing.mld_proxy.interface {
+            for sub in &icfg.alt_subnet {
+                let valid = sub
+                    .split_once('/')
+                    .and_then(|(ip, pfx)| {
+                        let _ip = ip.parse::<std::net::Ipv6Addr>().ok()?;
+                        let p = pfx.parse::<u8>().ok()?;
+                        Some(p <= 128)
+                    })
+                    .unwrap_or(false);
+                if !valid {
+                    return Err(ConfigError::Validation(format!(
+                        "routing mld-proxy interface `{ifn}` alt-subnet `{sub}` must be an IPv6 CIDR"
+                    )));
+                }
+            }
+        }
+        if self.routing.ripng.update_interval == 0 {
+            return Err(ConfigError::Validation(
+                "routing ripng timers update must be >= 1 second".into(),
+            ));
+        }
+        if self.routing.ripng.route_timeout < self.routing.ripng.update_interval {
+            return Err(ConfigError::Validation(
+                "routing ripng timers timeout must be >= update interval".into(),
+            ));
+        }
+        for net in &self.routing.ripng.network {
+            let valid = net
+                .split_once('/')
+                .and_then(|(ip, pfx)| {
+                    let _ip = ip.parse::<std::net::Ipv6Addr>().ok()?;
+                    let p = pfx.parse::<u8>().ok()?;
+                    Some(p <= 128)
+                })
+                .unwrap_or(false);
+            if !valid {
+                return Err(ConfigError::Validation(format!(
+                    "routing ripng network `{net}` must be an IPv6 CIDR"
+                )));
+            }
+        }
+        let babel = &self.routing.babel;
+        if let Some(key) = &babel.hmac_key
+            && (key.is_empty() || key.len() > 64)
+        {
+            return Err(ConfigError::Validation(
+                "routing babel hmac-key must be 1..=64 bytes (RFC 8967)".into(),
+            ));
+        }
+        for (ifn, icfg) in &babel.interface {
+            if icfg.rxcost == 0 || icfg.rxcost == 0xffff {
+                return Err(ConfigError::Validation(format!(
+                    "routing babel interface `{ifn}` rxcost must be 1..=65534"
+                )));
+            }
+            if icfg.hello_interval_ms < 100 || icfg.update_interval_ms < 100 {
+                return Err(ConfigError::Validation(format!(
+                    "routing babel interface `{ifn}` hello/update intervals must be >= 100 ms"
+                )));
+            }
+        }
+        let isis = &self.routing.isis;
+        if isis.enable && isis.net.is_none() {
+            return Err(ConfigError::Validation(
+                "routing isis requires `net` (ISO Network Entity Title, e.g. 49.0001.1921.6800.1001.00) when enabled".into(),
+            ));
+        }
+        if let Some(net) = &isis.net
+            && !is_valid_isis_net(net)
+        {
+            return Err(ConfigError::Validation(format!(
+                "routing isis net `{net}` is not a valid ISO NET (expected dotted hex, 8..=20 bytes, e.g. 49.0001.1921.6800.1001.00)"
+            )));
+        }
+        if !matches!(isis.metric_style.as_str(), "wide" | "narrow" | "transition") {
+            return Err(ConfigError::Validation(format!(
+                "routing isis metric-style `{}` must be `wide`, `narrow`, or `transition`",
+                isis.metric_style
+            )));
+        }
+        for (ifn, icfg) in &isis.interface {
+            if icfg.metric == 0 || icfg.metric > 16_777_214 {
+                return Err(ConfigError::Validation(format!(
+                    "routing isis interface `{ifn}` metric must be 1..=16777214"
+                )));
+            }
+            if icfg.priority > 127 {
+                return Err(ConfigError::Validation(format!(
+                    "routing isis interface `{ifn}` priority must be 0..=127"
+                )));
+            }
+            if icfg.hello_interval == 0 || icfg.hello_multiplier == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "routing isis interface `{ifn}` hello-interval and hello-multiplier must be >= 1"
+                )));
+            }
+        }
+        let rpki = &self.routing.rpki;
+        if rpki.poll_interval_secs < 10 {
+            return Err(ConfigError::Validation(
+                "routing rpki poll-interval must be >= 10 seconds".into(),
+            ));
+        }
+        for (cname, ccfg) in &rpki.cache {
+            if ccfg.host.trim().is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "routing rpki cache `{cname}` requires a `host`"
+                )));
+            }
+            if ccfg.port == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "routing rpki cache `{cname}` port must be 1..=65535"
+                )));
+            }
+        }
+        for (&asn, bgp) in &self.routing.bgp {
+            for (&vni, vcfg) in &bgp.evpn.vni {
+                if vni == 0 || vni > 16_777_215 {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bgp {asn} evpn vni `{vni}` must be 1..=16777215 (24-bit VNI)"
+                    )));
+                }
+                if let Some(ip) = &vcfg.vtep_ip
+                    && ip.parse::<std::net::Ipv4Addr>().is_err()
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bgp {asn} evpn vni {vni} vtep-ip `{ip}` must be an IPv4 address"
+                    )));
+                }
+            }
+        }
+        for (ifn, ncfg) in &self.routing.nhrp.interface {
+            if ncfg.holdtime == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "routing nhrp interface `{ifn}` holdtime must be >= 1 second"
+                )));
+            }
+            for nhs in &ncfg.nhs {
+                if nhs.parse::<std::net::Ipv4Addr>().is_err() {
+                    return Err(ConfigError::Validation(format!(
+                        "routing nhrp interface `{ifn}` nhs `{nhs}` must be an IPv4 address"
+                    )));
+                }
+            }
+            for (proto_ip, nbma_ip) in &ncfg.map {
+                if proto_ip.parse::<std::net::Ipv4Addr>().is_err()
+                    || nbma_ip.parse::<std::net::Ipv4Addr>().is_err()
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing nhrp interface `{ifn}` map `{proto_ip}` -> `{nbma_ip}` requires IPv4 addresses"
+                    )));
+                }
+            }
+        }
+        let mpls = &self.routing.mpls;
+        if mpls.platform_labels < 16 || mpls.platform_labels > 1_048_575 {
+            return Err(ConfigError::Validation(format!(
+                "routing mpls platform-labels `{}` must be 16..=1048575",
+                mpls.platform_labels
+            )));
+        }
+        if let Some(rid) = &mpls.ldp.router_id
+            && rid.parse::<std::net::Ipv4Addr>().is_err()
+        {
+            return Err(ConfigError::Validation(format!(
+                "routing mpls ldp router-id `{rid}` must be an IPv4 address"
+            )));
+        }
+        if let Some(ta) = &mpls.ldp.transport_address
+            && ta.parse::<std::net::Ipv4Addr>().is_err()
+        {
+            return Err(ConfigError::Validation(format!(
+                "routing mpls ldp transport-address `{ta}` must be an IPv4 address"
+            )));
+        }
+        for (lname, lsp) in &mpls.static_lsp {
+            if let Some(lbl) = lsp.in_label
+                && !(16..=1_048_575).contains(&lbl)
+            {
+                return Err(ConfigError::Validation(format!(
+                    "routing mpls static-lsp `{lname}` in-label `{lbl}` must be 16..=1048575"
+                )));
+            }
+            if let Some(lbl) = lsp.out_label
+                && lbl > 1_048_575
+            {
+                return Err(ConfigError::Validation(format!(
+                    "routing mpls static-lsp `{lname}` out-label `{lbl}` must be 0..=1048575"
+                )));
+            }
+        }
+        let rsvp = &self.routing.rsvp_te;
+        if let Some(rid) = &rsvp.router_id
+            && rid.parse::<std::net::Ipv4Addr>().is_err()
+        {
+            return Err(ConfigError::Validation(format!(
+                "routing rsvp-te router-id `{rid}` must be an IPv4 address"
+            )));
+        }
+        for (tname, tcfg) in &rsvp.tunnel {
+            if tcfg.destination.parse::<std::net::Ipv4Addr>().is_err() {
+                return Err(ConfigError::Validation(format!(
+                    "routing rsvp-te tunnel `{tname}` destination `{}` must be an IPv4 address",
+                    tcfg.destination
+                )));
+            }
+            if tcfg.setup_priority > 7 || tcfg.hold_priority > 7 {
+                return Err(ConfigError::Validation(format!(
+                    "routing rsvp-te tunnel `{tname}` setup/hold priorities must be 0..=7 (RFC 3209)"
+                )));
+            }
+            if tcfg.setup_priority < tcfg.hold_priority {
+                return Err(ConfigError::Validation(format!(
+                    "routing rsvp-te tunnel `{tname}` setup-priority ({}) must be >= hold-priority ({})",
+                    tcfg.setup_priority, tcfg.hold_priority
+                )));
+            }
+            for hop in &tcfg.explicit_path {
+                if hop.parse::<std::net::Ipv4Addr>().is_err() {
+                    return Err(ConfigError::Validation(format!(
+                        "routing rsvp-te tunnel `{tname}` explicit-path hop `{hop}` must be an IPv4 address"
+                    )));
+                }
+            }
+        }
+        let sr = &self.routing.segment_routing;
+        if sr.srgb_start < 16 || sr.srgb_start.saturating_add(sr.srgb_range) > 1_048_575 {
+            return Err(ConfigError::Validation(
+                "routing segment-routing SRGB must stay within 16..=1048575".into(),
+            ));
+        }
+        for (pfx, &sid_idx) in &sr.prefix_sid {
+            validate_cidr("segment-routing prefix-sid", pfx)?;
+            if sid_idx >= sr.srgb_range {
+                return Err(ConfigError::Validation(format!(
+                    "routing segment-routing prefix-sid `{pfx}` index {sid_idx} exceeds srgb-range {}",
+                    sr.srgb_range
+                )));
+            }
+        }
+        if let Some(loc) = &sr.srv6.locator {
+            let ok = loc
+                .split_once('/')
+                .and_then(|(ip, p)| Some((ip.parse::<std::net::Ipv6Addr>().ok()?, p.parse::<u8>().ok()?)))
+                .is_some_and(|(_, p)| p <= 128);
+            if !ok {
+                return Err(ConfigError::Validation(format!(
+                    "routing segment-routing srv6 locator `{loc}` must be an IPv6 CIDR"
+                )));
+            }
+        }
+        for (sid, scfg) in &sr.srv6.local_sid {
+            if sid.parse::<std::net::Ipv6Addr>().is_err() {
+                return Err(ConfigError::Validation(format!(
+                    "routing segment-routing srv6 local-sid `{sid}` must be an IPv6 address"
+                )));
+            }
+            if !matches!(
+                scfg.action.as_str(),
+                "end" | "end-dx4" | "end-dx6" | "end-dt4" | "end-dt6"
+            ) {
+                return Err(ConfigError::Validation(format!(
+                    "routing segment-routing srv6 local-sid `{sid}` action `{}` must be end|end-dx4|end-dx6|end-dt4|end-dt6",
+                    scfg.action
+                )));
+            }
+        }
+        for (pname, pcfg) in &sr.srv6.policy {
+            if let Some(pfx) = &pcfg.prefix {
+                validate_cidr("srv6 policy prefix", pfx)?;
+            }
+            if !matches!(pcfg.mode.as_str(), "encap" | "inline") {
+                return Err(ConfigError::Validation(format!(
+                    "routing segment-routing srv6 policy `{pname}` mode `{}` must be `encap` or `inline`",
+                    pcfg.mode
+                )));
+            }
+            for sid in &pcfg.sid_list {
+                if sid.parse::<std::net::Ipv6Addr>().is_err() {
+                    return Err(ConfigError::Validation(format!(
+                        "routing segment-routing srv6 policy `{pname}` sid `{sid}` must be an IPv6 address"
                     )));
                 }
             }
@@ -1896,13 +2242,22 @@ pub struct RoutingConfig {
     pub ospf: OspfConfig,
     pub ospfv3: Ospfv3Config,
     pub rip: RipConfig,
+    pub ripng: RipngConfig,
+    pub babel: BabelConfig,
+    pub isis: IsisConfig,
     pub ecmp: EcmpConfig,
     pub ipv6: Ipv6RoutingConfig,
     pub bfd: BfdConfig,
     pub prefix_list: BTreeMap<String, PrefixListConfig>,
     pub route_map: BTreeMap<String, RouteMapConfig>,
     pub igmp_proxy: IgmpProxyConfig,
+    pub mld_proxy: MldProxyConfig,
     pub pim: PimConfig,
+    pub rpki: RpkiConfig,
+    pub nhrp: NhrpConfig,
+    pub mpls: MplsConfig,
+    pub rsvp_te: RsvpTeConfig,
+    pub segment_routing: SegmentRoutingConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2626,6 +2981,7 @@ pub struct BgpAsConfig {
     #[serde(default = "default_bgp_gr_time")]
     pub graceful_restart_time: u16,
     pub neighbor: BTreeMap<String, BgpNeighborConfig>,
+    pub evpn: BgpEvpnConfig,
 }
 
 impl Default for BgpAsConfig {
@@ -2637,8 +2993,33 @@ impl Default for BgpAsConfig {
             graceful_restart: false,
             graceful_restart_time: DEFAULT_BGP_GRACEFUL_RESTART_TIME,
             neighbor: BTreeMap::new(),
+            evpn: BgpEvpnConfig::default(),
         }
     }
+}
+
+/// BGP EVPN (RFC 7432 / RFC 8365) L2VPN VXLAN control-plane configuration (`routing bgp <asn> evpn`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BgpEvpnConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub advertise_all_vni: bool,
+    pub vni: BTreeMap<u32, EvpnVniConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EvpnVniConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vxlan_interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rd: Option<String>,
+    pub import_rt: Vec<String>,
+    pub export_rt: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vtep_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2654,6 +3035,9 @@ pub struct BgpNeighborConfig {
     pub bfd: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ipv6_unicast: bool,
+    /// Enable L2VPN EVPN (AFI 25 / SAFI 70, RFC 7432) address family with this peer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub evpn: bool,
     /// Enable RFC 8950 Extended Next Hop Encoding (IPv4 unicast over IPv6 next-hop / BGP Unnumbered).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extended_nexthop: bool,
@@ -2756,6 +3140,283 @@ pub struct RouteMapConfig {
     pub rule: BTreeMap<u32, RouteMapRule>,
 }
 
+/// RFC 6811 RPKI Route Origin Validation state for BGP route-map matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RpkiState {
+    Valid,
+    Invalid,
+    NotFound,
+}
+
+impl RpkiState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Valid => "valid",
+            Self::Invalid => "invalid",
+            Self::NotFound => "not-found",
+        }
+    }
+}
+
+/// RPKI-to-Router (RFC 8210) validator cache client configuration (`routing rpki`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RpkiConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub poll_interval_secs: u32,
+    pub cache: BTreeMap<String, RpkiCacheConfig>,
+}
+
+impl Default for RpkiConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            poll_interval_secs: 300,
+            cache: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RpkiCacheConfig {
+    pub host: String,
+    pub port: u16,
+    pub preference: u8,
+}
+
+impl Default for RpkiCacheConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 323,
+            preference: 1,
+        }
+    }
+}
+
+/// NHRP (RFC 2332) dynamic multipoint GRE/IPsec overlay configuration (`routing nhrp`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NhrpConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub interface: BTreeMap<String, NhrpInterfaceConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NhrpInterfaceConfig {
+    pub network_id: u32,
+    pub holdtime: u16,
+    pub nhs: Vec<String>,
+    pub map: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redirect: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shortcut: bool,
+}
+
+impl Default for NhrpInterfaceConfig {
+    fn default() -> Self {
+        Self {
+            network_id: 1,
+            holdtime: 300,
+            nhs: Vec::new(),
+            map: BTreeMap::new(),
+            authentication: None,
+            redirect: false,
+            shortcut: false,
+        }
+    }
+}
+
+/// MPLS & LDP (RFC 5036) label switching configuration (`routing mpls`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MplsConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub platform_labels: u32,
+    pub interface: Vec<String>,
+    pub ldp: MplsLdpConfig,
+    pub static_lsp: BTreeMap<String, MplsStaticLspConfig>,
+}
+
+impl Default for MplsConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            platform_labels: 100_000,
+            interface: Vec::new(),
+            ldp: MplsLdpConfig::default(),
+            static_lsp: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MplsLdpConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport_address: Option<String>,
+    pub hello_holdtime: u16,
+    pub keepalive_holdtime: u16,
+}
+
+impl Default for MplsLdpConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            router_id: None,
+            transport_address: None,
+            hello_holdtime: 15,
+            keepalive_holdtime: 180,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MplsStaticLspConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_label: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub out_label: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_hop: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+}
+
+/// RSVP-TE (RFC 3209) traffic engineering configuration (`routing rsvp-te`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RsvpTeConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_id: Option<String>,
+    pub interface: Vec<String>,
+    pub tunnel: BTreeMap<String, RsvpTeTunnelConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RsvpTeTunnelConfig {
+    pub tunnel_id: u16,
+    pub destination: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub bandwidth_kbps: u32,
+    pub setup_priority: u8,
+    pub hold_priority: u8,
+    pub explicit_path: Vec<String>,
+    pub record_route: bool,
+}
+
+impl Default for RsvpTeTunnelConfig {
+    fn default() -> Self {
+        Self {
+            tunnel_id: 1,
+            destination: String::new(),
+            source: None,
+            bandwidth_kbps: 0,
+            setup_priority: 7,
+            hold_priority: 7,
+            explicit_path: Vec::new(),
+            record_route: true,
+        }
+    }
+}
+
+/// Segment Routing — SR-MPLS & SRv6 (RFC 8402 / RFC 8986) configuration (`routing segment-routing`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SegmentRoutingConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub srgb_start: u32,
+    pub srgb_range: u32,
+    pub prefix_sid: BTreeMap<String, u32>,
+    pub srv6: Srv6Config,
+}
+
+impl Default for SegmentRoutingConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            srgb_start: 16_000,
+            srgb_range: 8_000,
+            prefix_sid: BTreeMap::new(),
+            srv6: Srv6Config::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Srv6Config {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locator: Option<String>,
+    pub local_sid: BTreeMap<String, Srv6LocalSidConfig>,
+    pub policy: BTreeMap<String, Srv6PolicyConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Srv6LocalSidConfig {
+    pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_hop: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+}
+
+impl Default for Srv6LocalSidConfig {
+    fn default() -> Self {
+        Self {
+            action: "end".into(),
+            next_hop: None,
+            table: None,
+            interface: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Srv6PolicyConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    pub mode: String,
+    pub sid_list: Vec<String>,
+}
+
+impl Default for Srv6PolicyConfig {
+    fn default() -> Self {
+        Self {
+            prefix: None,
+            mode: "encap".into(),
+            sid_list: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RouteMapRule {
@@ -2764,6 +3425,8 @@ pub struct RouteMapRule {
     pub match_prefix_list: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_community: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_rpki: Option<RpkiState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_local_pref: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2854,6 +3517,62 @@ pub struct IgmpProxyInterfaceConfig {
     pub threshold: Option<u8>,
 }
 
+/// MLDv2 (RFC 3810 / RFC 4605) IPv6 multicast proxy configuration (`routing mld-proxy`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MldProxyConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    pub interface: BTreeMap<String, MldProxyInterfaceConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MldProxyInterfaceConfig {
+    pub role: IgmpProxyRole,
+    pub alt_subnet: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<u8>,
+}
+
+/// PIM-SM Bootstrap Router (RFC 5059) dynamic RP discovery configuration (`routing pim bsr`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PimBsrConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub candidate_bsr: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bsr_address: Option<String>,
+    pub bsr_priority: u8,
+    pub hash_mask_len: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub candidate_rp: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rp_address: Option<String>,
+    pub rp_priority: u8,
+    pub rp_holdtime: u16,
+    pub rp_group: Vec<String>,
+}
+
+impl Default for PimBsrConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            candidate_bsr: false,
+            bsr_address: None,
+            bsr_priority: 64,
+            hash_mask_len: 30,
+            candidate_rp: false,
+            rp_address: None,
+            rp_priority: 192,
+            rp_holdtime: 150,
+            rp_group: Vec::new(),
+        }
+    }
+}
+
 /// PIM-SM (RFC 7761) multicast routing configuration (`routing pim`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -2864,12 +3583,181 @@ pub struct PimConfig {
     pub interface: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spt_threshold: Option<u32>,
+    pub bsr: PimBsrConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PimRpConfig {
     pub group: Vec<String>,
+}
+
+/// RIPng (RFC 2080) IPv6 dynamic routing configuration (`routing ripng`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RipngConfig {
+    pub network: Vec<String>,
+    pub interface: Vec<String>,
+    pub passive_interface: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_information_originate: bool,
+    pub update_interval: u16,
+    pub route_timeout: u16,
+}
+
+impl Default for RipngConfig {
+    fn default() -> Self {
+        Self {
+            network: Vec::new(),
+            interface: Vec::new(),
+            passive_interface: Vec::new(),
+            default_information_originate: false,
+            update_interval: 30,
+            route_timeout: 180,
+        }
+    }
+}
+
+/// Babel (RFC 8966 / RFC 8967 HMAC / RFC 9229 IPv4-via-IPv6) routing configuration (`routing babel`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BabelConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_id: Option<String>,
+    pub interface: BTreeMap<String, BabelInterfaceConfig>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redistribute_connected: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redistribute_static: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hmac_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hmac_key_id: Option<String>,
+    pub ipv4_via_ipv6: bool,
+}
+
+impl Default for BabelConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            router_id: None,
+            interface: BTreeMap::new(),
+            redistribute_connected: false,
+            redistribute_static: false,
+            hmac_key: None,
+            hmac_key_id: None,
+            ipv4_via_ipv6: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BabelInterfaceConfig {
+    pub wired: bool,
+    pub hello_interval_ms: u16,
+    pub update_interval_ms: u16,
+    pub rxcost: u16,
+    pub split_horizon: bool,
+}
+
+impl Default for BabelInterfaceConfig {
+    fn default() -> Self {
+        Self {
+            wired: true,
+            hello_interval_ms: 4000,
+            update_interval_ms: 16_000,
+            rxcost: 96,
+            split_horizon: true,
+        }
+    }
+}
+
+/// IS-IS routing level (`level-1`, `level-2`, or `level-1-2`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IsisLevel {
+    Level1,
+    Level2,
+    #[default]
+    Level12,
+}
+
+impl IsisLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Level1 => "level-1",
+            Self::Level2 => "level-2",
+            Self::Level12 => "level-1-2",
+        }
+    }
+}
+
+/// Validate an ISO Network Entity Title (NET) such as `49.0001.1921.6800.1001.00`.
+pub fn is_valid_isis_net(net: &str) -> bool {
+    let hex: String = net.chars().filter(|&c| c != '.').collect();
+    if hex.len() < 16 || hex.len() > 40 || hex.len() % 2 != 0 {
+        return false;
+    }
+    hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// IS-IS (ISO/IEC 10589 / RFC 1195 / RFC 5308 / RFC 5120) routing configuration (`routing isis`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IsisConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    pub level: IsisLevel,
+    pub metric_style: String,
+    pub multi_topology: bool,
+    pub interface: BTreeMap<String, IsisInterfaceConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+impl Default for IsisConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            net: None,
+            level: IsisLevel::Level12,
+            metric_style: "wide".into(),
+            multi_topology: true,
+            interface: BTreeMap::new(),
+            password: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IsisInterfaceConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passive: bool,
+    pub metric: u32,
+    pub priority: u8,
+    pub hello_interval: u16,
+    pub hello_multiplier: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub point_to_point: bool,
+}
+
+impl Default for IsisInterfaceConfig {
+    fn default() -> Self {
+        Self {
+            passive: false,
+            metric: 10,
+            priority: 64,
+            hello_interval: 10,
+            hello_multiplier: 3,
+            point_to_point: false,
+        }
+    }
 }
 
 /// RIPv2 dynamic routing configuration (`routing rip`).

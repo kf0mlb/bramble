@@ -683,14 +683,45 @@ pub fn render_curly(config: &Config) -> String {
         || config.routing.ospfv3.default_information_originate
         || config.routing.igmp_proxy.enable
         || !config.routing.igmp_proxy.interface.is_empty()
+        || config.routing.mld_proxy.enable
+        || !config.routing.mld_proxy.interface.is_empty()
         || config.routing.pim.enable
         || !config.routing.pim.rp.is_empty()
         || !config.routing.pim.interface.is_empty()
+        || config.routing.pim.bsr.enable
+        || config.routing.pim.bsr.candidate_bsr
+        || config.routing.pim.bsr.candidate_rp
         || config.routing.ospf.router_id.is_some()
         || !config.routing.ospf.area.is_empty()
         || !config.routing.rip.network.is_empty()
         || !config.routing.rip.interface.is_empty()
         || !config.routing.rip.neighbor.is_empty()
+        || !config.routing.ripng.network.is_empty()
+        || !config.routing.ripng.interface.is_empty()
+        || !config.routing.ripng.passive_interface.is_empty()
+        || config.routing.ripng.default_information_originate
+        || config.routing.ripng.update_interval != 30
+        || config.routing.ripng.route_timeout != 180
+        || config.routing.babel.enable
+        || !config.routing.babel.interface.is_empty()
+        || config.routing.babel.router_id.is_some()
+        || config.routing.babel.hmac_key.is_some()
+        || config.routing.isis.enable
+        || config.routing.isis.net.is_some()
+        || !config.routing.isis.interface.is_empty()
+        || config.routing.rpki.enable
+        || !config.routing.rpki.cache.is_empty()
+        || config.routing.nhrp.enable
+        || !config.routing.nhrp.interface.is_empty()
+        || config.routing.mpls.enable
+        || config.routing.mpls.ldp.enable
+        || !config.routing.mpls.interface.is_empty()
+        || !config.routing.mpls.static_lsp.is_empty()
+        || config.routing.rsvp_te.enable
+        || !config.routing.rsvp_te.tunnel.is_empty()
+        || config.routing.segment_routing.enable
+        || config.routing.segment_routing.srv6.enable
+        || !config.routing.segment_routing.prefix_sid.is_empty()
         || config.routing.ecmp.enable
         || !config.routing.ecmp.nexthop.is_empty()
         || !config.routing.ipv6.ra.is_empty()
@@ -824,6 +855,9 @@ pub fn render_curly(config: &Config) -> String {
                 if nbr.ipv6_unicast {
                     writeln!(out, "            ipv6-unicast").ok();
                 }
+                if nbr.evpn {
+                    writeln!(out, "            evpn").ok();
+                }
                 if nbr.extended_nexthop {
                     writeln!(out, "            extended-nexthop").ok();
                 }
@@ -853,6 +887,36 @@ pub fn render_curly(config: &Config) -> String {
                 }
                 if nbr.disable {
                     writeln!(out, "            disable").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            let evpn = &bgp.evpn;
+            if evpn.enable || evpn.advertise_all_vni || !evpn.vni.is_empty() {
+                writeln!(out, "        evpn {{").ok();
+                if evpn.enable {
+                    writeln!(out, "            enable true").ok();
+                }
+                if evpn.advertise_all_vni {
+                    writeln!(out, "            advertise-all-vni true").ok();
+                }
+                for (vni, vcfg) in &evpn.vni {
+                    writeln!(out, "            vni {vni} {{").ok();
+                    if let Some(vi) = &vcfg.vxlan_interface {
+                        writeln!(out, "                vxlan-interface {}", quote(vi)).ok();
+                    }
+                    if let Some(rd) = &vcfg.rd {
+                        writeln!(out, "                rd {}", quote(rd)).ok();
+                    }
+                    for rt in &vcfg.import_rt {
+                        writeln!(out, "                import-rt {}", quote(rt)).ok();
+                    }
+                    for rt in &vcfg.export_rt {
+                        writeln!(out, "                export-rt {}", quote(rt)).ok();
+                    }
+                    if let Some(ip) = &vcfg.vtep_ip {
+                        writeln!(out, "                vtep-ip {}", quote(ip)).ok();
+                    }
+                    writeln!(out, "            }}").ok();
                 }
                 writeln!(out, "        }}").ok();
             }
@@ -927,8 +991,38 @@ pub fn render_curly(config: &Config) -> String {
             }
             writeln!(out, "    }}").ok();
         }
+        let mld = &config.routing.mld_proxy;
+        if mld.enable || !mld.interface.is_empty() {
+            writeln!(out, "    mld-proxy {{").ok();
+            if mld.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            for (ifn, icfg) in &mld.interface {
+                writeln!(out, "        interface {ifn} {{").ok();
+                writeln!(out, "            role {}", icfg.role.as_str()).ok();
+                for sub in &icfg.alt_subnet {
+                    writeln!(out, "            alt-subnet {}", quote(sub)).ok();
+                }
+                if let Some(t) = icfg.threshold {
+                    writeln!(out, "            threshold {t}").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
         let pim = &config.routing.pim;
-        if pim.enable || !pim.rp.is_empty() || !pim.interface.is_empty() || pim.spt_threshold.is_some() {
+        let bsr = &pim.bsr;
+        let has_bsr = bsr.enable
+            || bsr.candidate_bsr
+            || bsr.bsr_address.is_some()
+            || bsr.bsr_priority != 64
+            || bsr.hash_mask_len != 30
+            || bsr.candidate_rp
+            || bsr.rp_address.is_some()
+            || bsr.rp_priority != 192
+            || bsr.rp_holdtime != 150
+            || !bsr.rp_group.is_empty();
+        if pim.enable || !pim.rp.is_empty() || !pim.interface.is_empty() || pim.spt_threshold.is_some() || has_bsr {
             writeln!(out, "    pim {{").ok();
             if pim.enable {
                 writeln!(out, "        enable true").ok();
@@ -945,6 +1039,40 @@ pub fn render_curly(config: &Config) -> String {
             }
             if let Some(spt) = pim.spt_threshold {
                 writeln!(out, "        spt-threshold {spt}").ok();
+            }
+            if has_bsr {
+                writeln!(out, "        bsr {{").ok();
+                if bsr.enable {
+                    writeln!(out, "            enable true").ok();
+                }
+                if bsr.candidate_bsr {
+                    writeln!(out, "            candidate-bsr true").ok();
+                }
+                if let Some(addr) = &bsr.bsr_address {
+                    writeln!(out, "            bsr-address {}", quote(addr)).ok();
+                }
+                if bsr.bsr_priority != 64 {
+                    writeln!(out, "            bsr-priority {}", bsr.bsr_priority).ok();
+                }
+                if bsr.hash_mask_len != 30 {
+                    writeln!(out, "            hash-mask-len {}", bsr.hash_mask_len).ok();
+                }
+                if bsr.candidate_rp {
+                    writeln!(out, "            candidate-rp true").ok();
+                }
+                if let Some(addr) = &bsr.rp_address {
+                    writeln!(out, "            rp-address {}", quote(addr)).ok();
+                }
+                if bsr.rp_priority != 192 {
+                    writeln!(out, "            rp-priority {}", bsr.rp_priority).ok();
+                }
+                if bsr.rp_holdtime != 150 {
+                    writeln!(out, "            rp-holdtime {}", bsr.rp_holdtime).ok();
+                }
+                for grp in &bsr.rp_group {
+                    writeln!(out, "            rp-group {}", quote(grp)).ok();
+                }
+                writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();
         }
@@ -977,6 +1105,140 @@ pub fn render_curly(config: &Config) -> String {
                 writeln!(out, "        timers {{").ok();
                 writeln!(out, "            update {}", rip.update_interval).ok();
                 writeln!(out, "            timeout {}", rip.route_timeout).ok();
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let ripng = &config.routing.ripng;
+        if !ripng.network.is_empty()
+            || !ripng.interface.is_empty()
+            || !ripng.passive_interface.is_empty()
+            || ripng.default_information_originate
+            || ripng.update_interval != 30
+            || ripng.route_timeout != 180
+        {
+            writeln!(out, "    ripng {{").ok();
+            for net in &ripng.network {
+                writeln!(out, "        network {}", quote(net)).ok();
+            }
+            for iface in &ripng.interface {
+                writeln!(out, "        interface {}", quote(iface)).ok();
+            }
+            for iface in &ripng.passive_interface {
+                writeln!(out, "        passive-interface {}", quote(iface)).ok();
+            }
+            if ripng.default_information_originate {
+                writeln!(out, "        default-information originate").ok();
+            }
+            if ripng.update_interval != 30 || ripng.route_timeout != 180 {
+                writeln!(out, "        timers {{").ok();
+                writeln!(out, "            update {}", ripng.update_interval).ok();
+                writeln!(out, "            timeout {}", ripng.route_timeout).ok();
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let babel = &config.routing.babel;
+        if babel.enable
+            || !babel.interface.is_empty()
+            || babel.router_id.is_some()
+            || babel.redistribute_connected
+            || babel.redistribute_static
+            || babel.hmac_key.is_some()
+            || babel.hmac_key_id.is_some()
+            || !babel.ipv4_via_ipv6
+        {
+            writeln!(out, "    babel {{").ok();
+            if babel.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            if let Some(rid) = &babel.router_id {
+                writeln!(out, "        router-id {}", quote(rid)).ok();
+            }
+            if babel.redistribute_connected {
+                writeln!(out, "        redistribute-connected true").ok();
+            }
+            if babel.redistribute_static {
+                writeln!(out, "        redistribute-static true").ok();
+            }
+            if babel.hmac_key.is_some() {
+                writeln!(out, "        hmac-key \"********\"").ok();
+            }
+            if let Some(kid) = &babel.hmac_key_id {
+                writeln!(out, "        hmac-key-id {}", quote(kid)).ok();
+            }
+            if !babel.ipv4_via_ipv6 {
+                writeln!(out, "        ipv4-via-ipv6 false").ok();
+            }
+            for (ifn, icfg) in &babel.interface {
+                writeln!(out, "        interface {ifn} {{").ok();
+                if !icfg.wired {
+                    writeln!(out, "            wired false").ok();
+                }
+                if icfg.hello_interval_ms != 4000 {
+                    writeln!(out, "            hello-interval-ms {}", icfg.hello_interval_ms).ok();
+                }
+                if icfg.update_interval_ms != 16_000 {
+                    writeln!(out, "            update-interval-ms {}", icfg.update_interval_ms).ok();
+                }
+                if icfg.rxcost != 96 {
+                    writeln!(out, "            rxcost {}", icfg.rxcost).ok();
+                }
+                if !icfg.split_horizon {
+                    writeln!(out, "            split-horizon false").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let isis = &config.routing.isis;
+        if isis.enable
+            || isis.net.is_some()
+            || !isis.interface.is_empty()
+            || isis.level != crate::schema::IsisLevel::Level12
+            || isis.metric_style != "wide"
+            || !isis.multi_topology
+            || isis.password.is_some()
+        {
+            writeln!(out, "    isis {{").ok();
+            if isis.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            if let Some(net) = &isis.net {
+                writeln!(out, "        net {}", quote(net)).ok();
+            }
+            if isis.level != crate::schema::IsisLevel::Level12 {
+                writeln!(out, "        level {}", isis.level.as_str()).ok();
+            }
+            if isis.metric_style != "wide" {
+                writeln!(out, "        metric-style {}", quote(&isis.metric_style)).ok();
+            }
+            if !isis.multi_topology {
+                writeln!(out, "        multi-topology false").ok();
+            }
+            if isis.password.is_some() {
+                writeln!(out, "        password \"********\"").ok();
+            }
+            for (ifn, icfg) in &isis.interface {
+                writeln!(out, "        interface {ifn} {{").ok();
+                if icfg.passive {
+                    writeln!(out, "            passive true").ok();
+                }
+                if icfg.metric != 10 {
+                    writeln!(out, "            metric {}", icfg.metric).ok();
+                }
+                if icfg.priority != 64 {
+                    writeln!(out, "            priority {}", icfg.priority).ok();
+                }
+                if icfg.hello_interval != 10 {
+                    writeln!(out, "            hello-interval {}", icfg.hello_interval).ok();
+                }
+                if icfg.hello_multiplier != 3 {
+                    writeln!(out, "            hello-multiplier {}", icfg.hello_multiplier).ok();
+                }
+                if icfg.point_to_point {
+                    writeln!(out, "            point-to-point true").ok();
+                }
                 writeln!(out, "        }}").ok();
             }
             writeln!(out, "    }}").ok();
@@ -1079,6 +1341,9 @@ pub fn render_curly(config: &Config) -> String {
                 if let Some(mc) = &r.match_community {
                     writeln!(out, "            match community {}", quote(mc)).ok();
                 }
+                if let Some(rpki_st) = r.match_rpki {
+                    writeln!(out, "            match rpki {}", rpki_st.as_str()).ok();
+                }
                 if let Some(lp) = r.set_local_pref {
                     writeln!(out, "            set local-preference {lp}").ok();
                 }
@@ -1090,6 +1355,224 @@ pub fn render_curly(config: &Config) -> String {
                 }
                 if let Some(ap) = r.set_as_path_prepend {
                     writeln!(out, "            set as-path-prepend {ap}").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let rpki = &config.routing.rpki;
+        if rpki.enable || !rpki.cache.is_empty() || rpki.poll_interval_secs != 300 {
+            writeln!(out, "    rpki {{").ok();
+            if rpki.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            if rpki.poll_interval_secs != 300 {
+                writeln!(out, "        poll-interval {}", rpki.poll_interval_secs).ok();
+            }
+            for (cname, ccfg) in &rpki.cache {
+                writeln!(out, "        cache {cname} {{").ok();
+                if !ccfg.host.is_empty() {
+                    writeln!(out, "            host {}", quote(&ccfg.host)).ok();
+                }
+                if ccfg.port != 323 {
+                    writeln!(out, "            port {}", ccfg.port).ok();
+                }
+                if ccfg.preference != 1 {
+                    writeln!(out, "            preference {}", ccfg.preference).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let nhrp = &config.routing.nhrp;
+        if nhrp.enable || !nhrp.interface.is_empty() {
+            writeln!(out, "    nhrp {{").ok();
+            if nhrp.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            for (ifn, ncfg) in &nhrp.interface {
+                writeln!(out, "        interface {ifn} {{").ok();
+                if ncfg.network_id != 1 {
+                    writeln!(out, "            network-id {}", ncfg.network_id).ok();
+                }
+                if ncfg.holdtime != 300 {
+                    writeln!(out, "            holdtime {}", ncfg.holdtime).ok();
+                }
+                for nhs in &ncfg.nhs {
+                    writeln!(out, "            nhs {}", quote(nhs)).ok();
+                }
+                for (proto_ip, nbma_ip) in &ncfg.map {
+                    writeln!(out, "            map {proto_ip} {}", quote(nbma_ip)).ok();
+                }
+                if ncfg.authentication.is_some() {
+                    writeln!(out, "            authentication \"********\"").ok();
+                }
+                if ncfg.redirect {
+                    writeln!(out, "            redirect true").ok();
+                }
+                if ncfg.shortcut {
+                    writeln!(out, "            shortcut true").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let mpls = &config.routing.mpls;
+        if mpls.enable
+            || mpls.ldp.enable
+            || !mpls.interface.is_empty()
+            || !mpls.static_lsp.is_empty()
+            || mpls.platform_labels != 100_000
+        {
+            writeln!(out, "    mpls {{").ok();
+            if mpls.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            if mpls.platform_labels != 100_000 {
+                writeln!(out, "        platform-labels {}", mpls.platform_labels).ok();
+            }
+            for ifn in &mpls.interface {
+                writeln!(out, "        interface {}", quote(ifn)).ok();
+            }
+            let ldp = &mpls.ldp;
+            if ldp.enable || ldp.router_id.is_some() || ldp.transport_address.is_some() {
+                writeln!(out, "        ldp {{").ok();
+                if ldp.enable {
+                    writeln!(out, "            enable true").ok();
+                }
+                if let Some(rid) = &ldp.router_id {
+                    writeln!(out, "            router-id {}", quote(rid)).ok();
+                }
+                if let Some(ta) = &ldp.transport_address {
+                    writeln!(out, "            transport-address {}", quote(ta)).ok();
+                }
+                if ldp.hello_holdtime != 15 {
+                    writeln!(out, "            hello-holdtime {}", ldp.hello_holdtime).ok();
+                }
+                if ldp.keepalive_holdtime != 180 {
+                    writeln!(out, "            keepalive-holdtime {}", ldp.keepalive_holdtime).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            for (lname, lsp) in &mpls.static_lsp {
+                writeln!(out, "        static-lsp {lname} {{").ok();
+                if let Some(l) = lsp.in_label {
+                    writeln!(out, "            in-label {l}").ok();
+                }
+                if let Some(p) = &lsp.prefix {
+                    writeln!(out, "            prefix {}", quote(p)).ok();
+                }
+                if let Some(l) = lsp.out_label {
+                    writeln!(out, "            out-label {l}").ok();
+                }
+                if let Some(nh) = &lsp.next_hop {
+                    writeln!(out, "            next-hop {}", quote(nh)).ok();
+                }
+                if let Some(i) = &lsp.interface {
+                    writeln!(out, "            interface {}", quote(i)).ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let rsvp = &config.routing.rsvp_te;
+        if rsvp.enable || rsvp.router_id.is_some() || !rsvp.interface.is_empty() || !rsvp.tunnel.is_empty() {
+            writeln!(out, "    rsvp-te {{").ok();
+            if rsvp.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            if let Some(rid) = &rsvp.router_id {
+                writeln!(out, "        router-id {}", quote(rid)).ok();
+            }
+            for ifn in &rsvp.interface {
+                writeln!(out, "        interface {}", quote(ifn)).ok();
+            }
+            for (tname, tcfg) in &rsvp.tunnel {
+                writeln!(out, "        tunnel {tname} {{").ok();
+                writeln!(out, "            tunnel-id {}", tcfg.tunnel_id).ok();
+                if !tcfg.destination.is_empty() {
+                    writeln!(out, "            destination {}", quote(&tcfg.destination)).ok();
+                }
+                if let Some(s) = &tcfg.source {
+                    writeln!(out, "            source {}", quote(s)).ok();
+                }
+                if tcfg.bandwidth_kbps != 0 {
+                    writeln!(out, "            bandwidth-kbps {}", tcfg.bandwidth_kbps).ok();
+                }
+                if tcfg.setup_priority != 7 {
+                    writeln!(out, "            setup-priority {}", tcfg.setup_priority).ok();
+                }
+                if tcfg.hold_priority != 7 {
+                    writeln!(out, "            hold-priority {}", tcfg.hold_priority).ok();
+                }
+                for hop in &tcfg.explicit_path {
+                    writeln!(out, "            explicit-path {}", quote(hop)).ok();
+                }
+                if !tcfg.record_route {
+                    writeln!(out, "            record-route false").ok();
+                }
+                writeln!(out, "        }}").ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        let sr = &config.routing.segment_routing;
+        let has_srv6 = sr.srv6.enable
+            || sr.srv6.locator.is_some()
+            || !sr.srv6.local_sid.is_empty()
+            || !sr.srv6.policy.is_empty();
+        if sr.enable
+            || sr.srgb_start != 16_000
+            || sr.srgb_range != 8_000
+            || !sr.prefix_sid.is_empty()
+            || has_srv6
+        {
+            writeln!(out, "    segment-routing {{").ok();
+            if sr.enable {
+                writeln!(out, "        enable true").ok();
+            }
+            if sr.srgb_start != 16_000 {
+                writeln!(out, "        srgb-start {}", sr.srgb_start).ok();
+            }
+            if sr.srgb_range != 8_000 {
+                writeln!(out, "        srgb-range {}", sr.srgb_range).ok();
+            }
+            for (pfx, idx) in &sr.prefix_sid {
+                writeln!(out, "        prefix-sid {} {idx}", quote(pfx)).ok();
+            }
+            if has_srv6 {
+                writeln!(out, "        srv6 {{").ok();
+                if sr.srv6.enable {
+                    writeln!(out, "            enable true").ok();
+                }
+                if let Some(loc) = &sr.srv6.locator {
+                    writeln!(out, "            locator {}", quote(loc)).ok();
+                }
+                for (sid, scfg) in &sr.srv6.local_sid {
+                    writeln!(out, "            local-sid {sid} {{").ok();
+                    writeln!(out, "                action {}", scfg.action).ok();
+                    if let Some(nh) = &scfg.next_hop {
+                        writeln!(out, "                next-hop {}", quote(nh)).ok();
+                    }
+                    if let Some(tbl) = scfg.table {
+                        writeln!(out, "                table {tbl}").ok();
+                    }
+                    if let Some(ifn) = &scfg.interface {
+                        writeln!(out, "                interface {}", quote(ifn)).ok();
+                    }
+                    writeln!(out, "            }}").ok();
+                }
+                for (pname, pcfg) in &sr.srv6.policy {
+                    writeln!(out, "            policy {pname} {{").ok();
+                    if let Some(pfx) = &pcfg.prefix {
+                        writeln!(out, "                prefix {}", quote(pfx)).ok();
+                    }
+                    if pcfg.mode != "encap" {
+                        writeln!(out, "                mode {}", pcfg.mode).ok();
+                    }
+                    for sid in &pcfg.sid_list {
+                        writeln!(out, "                sid {}", quote(sid)).ok();
+                    }
+                    writeln!(out, "            }}").ok();
                 }
                 writeln!(out, "        }}").ok();
             }
@@ -2215,6 +2698,9 @@ pub fn render_commands(config: &Config) -> String {
             if nbr.ipv6_unicast {
                 writeln!(out, "set routing bgp {asn} neighbor {nip} ipv6-unicast").ok();
             }
+            if nbr.evpn {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} evpn").ok();
+            }
             if nbr.extended_nexthop {
                 writeln!(out, "set routing bgp {asn} neighbor {nip} extended-nexthop").ok();
             }
@@ -2261,6 +2747,31 @@ pub fn render_commands(config: &Config) -> String {
                 writeln!(out, "set routing bgp {asn} neighbor {nip} disable").ok();
             }
         }
+        let evpn = &bgp.evpn;
+        if evpn.enable {
+            writeln!(out, "set routing bgp {asn} evpn enable true").ok();
+        }
+        if evpn.advertise_all_vni {
+            writeln!(out, "set routing bgp {asn} evpn advertise-all-vni true").ok();
+        }
+        for (vni, vcfg) in &evpn.vni {
+            writeln!(out, "set routing bgp {asn} evpn vni {vni}").ok();
+            if let Some(vi) = &vcfg.vxlan_interface {
+                writeln!(out, "set routing bgp {asn} evpn vni {vni} vxlan-interface {}", quote(vi)).ok();
+            }
+            if let Some(rd) = &vcfg.rd {
+                writeln!(out, "set routing bgp {asn} evpn vni {vni} rd {}", quote(rd)).ok();
+            }
+            for rt in &vcfg.import_rt {
+                writeln!(out, "set routing bgp {asn} evpn vni {vni} import-rt {}", quote(rt)).ok();
+            }
+            for rt in &vcfg.export_rt {
+                writeln!(out, "set routing bgp {asn} evpn vni {vni} export-rt {}", quote(rt)).ok();
+            }
+            if let Some(ip) = &vcfg.vtep_ip {
+                writeln!(out, "set routing bgp {asn} evpn vni {vni} vtep-ip {}", quote(ip)).ok();
+            }
+        }
     }
     let ospf = &config.routing.ospf;
     if let Some(rid) = &ospf.router_id {
@@ -2305,6 +2816,19 @@ pub fn render_commands(config: &Config) -> String {
             writeln!(out, "set routing igmp-proxy interface {ifn} threshold {t}").ok();
         }
     }
+    let mld = &config.routing.mld_proxy;
+    if mld.enable {
+        writeln!(out, "set routing mld-proxy enable true").ok();
+    }
+    for (ifn, icfg) in &mld.interface {
+        writeln!(out, "set routing mld-proxy interface {ifn} role {}", icfg.role.as_str()).ok();
+        for sub in &icfg.alt_subnet {
+            writeln!(out, "set routing mld-proxy interface {ifn} alt-subnet {}", quote(sub)).ok();
+        }
+        if let Some(t) = icfg.threshold {
+            writeln!(out, "set routing mld-proxy interface {ifn} threshold {t}").ok();
+        }
+    }
     let pim = &config.routing.pim;
     if pim.enable {
         writeln!(out, "set routing pim enable true").ok();
@@ -2323,6 +2847,37 @@ pub fn render_commands(config: &Config) -> String {
     }
     if let Some(spt) = pim.spt_threshold {
         writeln!(out, "set routing pim spt-threshold {spt}").ok();
+    }
+    let bsr = &pim.bsr;
+    if bsr.enable {
+        writeln!(out, "set routing pim bsr enable true").ok();
+    }
+    if bsr.candidate_bsr {
+        writeln!(out, "set routing pim bsr candidate-bsr true").ok();
+    }
+    if let Some(addr) = &bsr.bsr_address {
+        writeln!(out, "set routing pim bsr bsr-address {}", quote(addr)).ok();
+    }
+    if bsr.bsr_priority != 64 {
+        writeln!(out, "set routing pim bsr bsr-priority {}", bsr.bsr_priority).ok();
+    }
+    if bsr.hash_mask_len != 30 {
+        writeln!(out, "set routing pim bsr hash-mask-len {}", bsr.hash_mask_len).ok();
+    }
+    if bsr.candidate_rp {
+        writeln!(out, "set routing pim bsr candidate-rp true").ok();
+    }
+    if let Some(addr) = &bsr.rp_address {
+        writeln!(out, "set routing pim bsr rp-address {}", quote(addr)).ok();
+    }
+    if bsr.rp_priority != 192 {
+        writeln!(out, "set routing pim bsr rp-priority {}", bsr.rp_priority).ok();
+    }
+    if bsr.rp_holdtime != 150 {
+        writeln!(out, "set routing pim bsr rp-holdtime {}", bsr.rp_holdtime).ok();
+    }
+    for grp in &bsr.rp_group {
+        writeln!(out, "set routing pim bsr rp-group {}", quote(grp)).ok();
     }
     let rip = &config.routing.rip;
     for net in &rip.network {
@@ -2345,6 +2900,105 @@ pub fn render_commands(config: &Config) -> String {
     }
     if rip.route_timeout != 180 {
         writeln!(out, "set routing rip timers timeout {}", rip.route_timeout).ok();
+    }
+    let ripng = &config.routing.ripng;
+    for net in &ripng.network {
+        writeln!(out, "set routing ripng network {}", quote(net)).ok();
+    }
+    for iface in &ripng.interface {
+        writeln!(out, "set routing ripng interface {}", quote(iface)).ok();
+    }
+    for iface in &ripng.passive_interface {
+        writeln!(out, "set routing ripng passive-interface {}", quote(iface)).ok();
+    }
+    if ripng.default_information_originate {
+        writeln!(out, "set routing ripng default-information originate").ok();
+    }
+    if ripng.update_interval != 30 {
+        writeln!(out, "set routing ripng timers update {}", ripng.update_interval).ok();
+    }
+    if ripng.route_timeout != 180 {
+        writeln!(out, "set routing ripng timers timeout {}", ripng.route_timeout).ok();
+    }
+    let babel = &config.routing.babel;
+    if babel.enable {
+        writeln!(out, "set routing babel enable true").ok();
+    }
+    if let Some(rid) = &babel.router_id {
+        writeln!(out, "set routing babel router-id {}", quote(rid)).ok();
+    }
+    if babel.redistribute_connected {
+        writeln!(out, "set routing babel redistribute-connected true").ok();
+    }
+    if babel.redistribute_static {
+        writeln!(out, "set routing babel redistribute-static true").ok();
+    }
+    if let Some(key) = &babel.hmac_key {
+        writeln!(out, "set routing babel hmac-key {}", quote(key)).ok();
+    }
+    if let Some(kid) = &babel.hmac_key_id {
+        writeln!(out, "set routing babel hmac-key-id {}", quote(kid)).ok();
+    }
+    if !babel.ipv4_via_ipv6 {
+        writeln!(out, "set routing babel ipv4-via-ipv6 false").ok();
+    }
+    for (ifn, icfg) in &babel.interface {
+        writeln!(out, "set routing babel interface {ifn}").ok();
+        if !icfg.wired {
+            writeln!(out, "set routing babel interface {ifn} wired false").ok();
+        }
+        if icfg.hello_interval_ms != 4000 {
+            writeln!(out, "set routing babel interface {ifn} hello-interval-ms {}", icfg.hello_interval_ms).ok();
+        }
+        if icfg.update_interval_ms != 16_000 {
+            writeln!(out, "set routing babel interface {ifn} update-interval-ms {}", icfg.update_interval_ms).ok();
+        }
+        if icfg.rxcost != 96 {
+            writeln!(out, "set routing babel interface {ifn} rxcost {}", icfg.rxcost).ok();
+        }
+        if !icfg.split_horizon {
+            writeln!(out, "set routing babel interface {ifn} split-horizon false").ok();
+        }
+    }
+    let isis = &config.routing.isis;
+    if isis.enable {
+        writeln!(out, "set routing isis enable true").ok();
+    }
+    if let Some(net) = &isis.net {
+        writeln!(out, "set routing isis net {}", quote(net)).ok();
+    }
+    if isis.level != crate::schema::IsisLevel::Level12 {
+        writeln!(out, "set routing isis level {}", isis.level.as_str()).ok();
+    }
+    if isis.metric_style != "wide" {
+        writeln!(out, "set routing isis metric-style {}", quote(&isis.metric_style)).ok();
+    }
+    if !isis.multi_topology {
+        writeln!(out, "set routing isis multi-topology false").ok();
+    }
+    if let Some(pw) = &isis.password {
+        writeln!(out, "set routing isis password {}", quote(pw)).ok();
+    }
+    for (ifn, icfg) in &isis.interface {
+        writeln!(out, "set routing isis interface {ifn}").ok();
+        if icfg.passive {
+            writeln!(out, "set routing isis interface {ifn} passive true").ok();
+        }
+        if icfg.metric != 10 {
+            writeln!(out, "set routing isis interface {ifn} metric {}", icfg.metric).ok();
+        }
+        if icfg.priority != 64 {
+            writeln!(out, "set routing isis interface {ifn} priority {}", icfg.priority).ok();
+        }
+        if icfg.hello_interval != 10 {
+            writeln!(out, "set routing isis interface {ifn} hello-interval {}", icfg.hello_interval).ok();
+        }
+        if icfg.hello_multiplier != 3 {
+            writeln!(out, "set routing isis interface {ifn} hello-multiplier {}", icfg.hello_multiplier).ok();
+        }
+        if icfg.point_to_point {
+            writeln!(out, "set routing isis interface {ifn} point-to-point true").ok();
+        }
     }
     let ecmp = &config.routing.ecmp;
     if ecmp.enable {
@@ -2417,6 +3071,9 @@ pub fn render_commands(config: &Config) -> String {
             if let Some(mc) = &r.match_community {
                 writeln!(out, "set routing route-map {rname} rule {rnum} match community {}", quote(mc)).ok();
             }
+            if let Some(rpki_st) = r.match_rpki {
+                writeln!(out, "set routing route-map {rname} rule {rnum} match rpki {}", rpki_st.as_str()).ok();
+            }
             if let Some(lp) = r.set_local_pref {
                 writeln!(out, "set routing route-map {rname} rule {rnum} set local-preference {lp}").ok();
             }
@@ -2429,6 +3086,171 @@ pub fn render_commands(config: &Config) -> String {
             if let Some(ap) = r.set_as_path_prepend {
                 writeln!(out, "set routing route-map {rname} rule {rnum} set as-path-prepend {ap}").ok();
             }
+        }
+    }
+    let rpki = &config.routing.rpki;
+    if rpki.enable {
+        writeln!(out, "set routing rpki enable true").ok();
+    }
+    if rpki.poll_interval_secs != 300 {
+        writeln!(out, "set routing rpki poll-interval {}", rpki.poll_interval_secs).ok();
+    }
+    for (cname, ccfg) in &rpki.cache {
+        if !ccfg.host.is_empty() {
+            writeln!(out, "set routing rpki cache {cname} host {}", quote(&ccfg.host)).ok();
+        }
+        if ccfg.port != 323 {
+            writeln!(out, "set routing rpki cache {cname} port {}", ccfg.port).ok();
+        }
+        if ccfg.preference != 1 {
+            writeln!(out, "set routing rpki cache {cname} preference {}", ccfg.preference).ok();
+        }
+    }
+    let nhrp = &config.routing.nhrp;
+    if nhrp.enable {
+        writeln!(out, "set routing nhrp enable true").ok();
+    }
+    for (ifn, ncfg) in &nhrp.interface {
+        writeln!(out, "set routing nhrp interface {ifn}").ok();
+        if ncfg.network_id != 1 {
+            writeln!(out, "set routing nhrp interface {ifn} network-id {}", ncfg.network_id).ok();
+        }
+        if ncfg.holdtime != 300 {
+            writeln!(out, "set routing nhrp interface {ifn} holdtime {}", ncfg.holdtime).ok();
+        }
+        for nhs in &ncfg.nhs {
+            writeln!(out, "set routing nhrp interface {ifn} nhs {}", quote(nhs)).ok();
+        }
+        for (proto_ip, nbma_ip) in &ncfg.map {
+            writeln!(out, "set routing nhrp interface {ifn} map {proto_ip} {}", quote(nbma_ip)).ok();
+        }
+        if let Some(auth) = &ncfg.authentication {
+            writeln!(out, "set routing nhrp interface {ifn} authentication {}", quote(auth)).ok();
+        }
+        if ncfg.redirect {
+            writeln!(out, "set routing nhrp interface {ifn} redirect true").ok();
+        }
+        if ncfg.shortcut {
+            writeln!(out, "set routing nhrp interface {ifn} shortcut true").ok();
+        }
+    }
+    let mpls = &config.routing.mpls;
+    if mpls.enable {
+        writeln!(out, "set routing mpls enable true").ok();
+    }
+    if mpls.platform_labels != 100_000 {
+        writeln!(out, "set routing mpls platform-labels {}", mpls.platform_labels).ok();
+    }
+    for ifn in &mpls.interface {
+        writeln!(out, "set routing mpls interface {}", quote(ifn)).ok();
+    }
+    let ldp = &mpls.ldp;
+    if ldp.enable {
+        writeln!(out, "set routing mpls ldp enable true").ok();
+    }
+    if let Some(rid) = &ldp.router_id {
+        writeln!(out, "set routing mpls ldp router-id {}", quote(rid)).ok();
+    }
+    if let Some(ta) = &ldp.transport_address {
+        writeln!(out, "set routing mpls ldp transport-address {}", quote(ta)).ok();
+    }
+    if ldp.hello_holdtime != 15 {
+        writeln!(out, "set routing mpls ldp hello-holdtime {}", ldp.hello_holdtime).ok();
+    }
+    if ldp.keepalive_holdtime != 180 {
+        writeln!(out, "set routing mpls ldp keepalive-holdtime {}", ldp.keepalive_holdtime).ok();
+    }
+    for (lname, lsp) in &mpls.static_lsp {
+        if let Some(l) = lsp.in_label {
+            writeln!(out, "set routing mpls static-lsp {lname} in-label {l}").ok();
+        }
+        if let Some(p) = &lsp.prefix {
+            writeln!(out, "set routing mpls static-lsp {lname} prefix {}", quote(p)).ok();
+        }
+        if let Some(l) = lsp.out_label {
+            writeln!(out, "set routing mpls static-lsp {lname} out-label {l}").ok();
+        }
+        if let Some(nh) = &lsp.next_hop {
+            writeln!(out, "set routing mpls static-lsp {lname} next-hop {}", quote(nh)).ok();
+        }
+        if let Some(i) = &lsp.interface {
+            writeln!(out, "set routing mpls static-lsp {lname} interface {}", quote(i)).ok();
+        }
+    }
+    let rsvp = &config.routing.rsvp_te;
+    if rsvp.enable {
+        writeln!(out, "set routing rsvp-te enable true").ok();
+    }
+    if let Some(rid) = &rsvp.router_id {
+        writeln!(out, "set routing rsvp-te router-id {}", quote(rid)).ok();
+    }
+    for ifn in &rsvp.interface {
+        writeln!(out, "set routing rsvp-te interface {}", quote(ifn)).ok();
+    }
+    for (tname, tcfg) in &rsvp.tunnel {
+        writeln!(out, "set routing rsvp-te tunnel {tname} tunnel-id {}", tcfg.tunnel_id).ok();
+        if !tcfg.destination.is_empty() {
+            writeln!(out, "set routing rsvp-te tunnel {tname} destination {}", quote(&tcfg.destination)).ok();
+        }
+        if let Some(s) = &tcfg.source {
+            writeln!(out, "set routing rsvp-te tunnel {tname} source {}", quote(s)).ok();
+        }
+        if tcfg.bandwidth_kbps != 0 {
+            writeln!(out, "set routing rsvp-te tunnel {tname} bandwidth-kbps {}", tcfg.bandwidth_kbps).ok();
+        }
+        if tcfg.setup_priority != 7 {
+            writeln!(out, "set routing rsvp-te tunnel {tname} setup-priority {}", tcfg.setup_priority).ok();
+        }
+        if tcfg.hold_priority != 7 {
+            writeln!(out, "set routing rsvp-te tunnel {tname} hold-priority {}", tcfg.hold_priority).ok();
+        }
+        for hop in &tcfg.explicit_path {
+            writeln!(out, "set routing rsvp-te tunnel {tname} explicit-path {}", quote(hop)).ok();
+        }
+        if !tcfg.record_route {
+            writeln!(out, "set routing rsvp-te tunnel {tname} record-route false").ok();
+        }
+    }
+    let sr = &config.routing.segment_routing;
+    if sr.enable {
+        writeln!(out, "set routing segment-routing enable true").ok();
+    }
+    if sr.srgb_start != 16_000 {
+        writeln!(out, "set routing segment-routing srgb-start {}", sr.srgb_start).ok();
+    }
+    if sr.srgb_range != 8_000 {
+        writeln!(out, "set routing segment-routing srgb-range {}", sr.srgb_range).ok();
+    }
+    for (pfx, idx) in &sr.prefix_sid {
+        writeln!(out, "set routing segment-routing prefix-sid {} {idx}", quote(pfx)).ok();
+    }
+    if sr.srv6.enable {
+        writeln!(out, "set routing segment-routing srv6 enable true").ok();
+    }
+    if let Some(loc) = &sr.srv6.locator {
+        writeln!(out, "set routing segment-routing srv6 locator {}", quote(loc)).ok();
+    }
+    for (sid, scfg) in &sr.srv6.local_sid {
+        writeln!(out, "set routing segment-routing srv6 local-sid {sid} action {}", scfg.action).ok();
+        if let Some(nh) = &scfg.next_hop {
+            writeln!(out, "set routing segment-routing srv6 local-sid {sid} next-hop {}", quote(nh)).ok();
+        }
+        if let Some(tbl) = scfg.table {
+            writeln!(out, "set routing segment-routing srv6 local-sid {sid} table {tbl}").ok();
+        }
+        if let Some(ifn) = &scfg.interface {
+            writeln!(out, "set routing segment-routing srv6 local-sid {sid} interface {}", quote(ifn)).ok();
+        }
+    }
+    for (pname, pcfg) in &sr.srv6.policy {
+        if let Some(pfx) = &pcfg.prefix {
+            writeln!(out, "set routing segment-routing srv6 policy {pname} prefix {}", quote(pfx)).ok();
+        }
+        if pcfg.mode != "encap" {
+            writeln!(out, "set routing segment-routing srv6 policy {pname} mode {}", pcfg.mode).ok();
+        }
+        for sid in &pcfg.sid_list {
+            writeln!(out, "set routing segment-routing srv6 policy {pname} sid {}", quote(sid)).ok();
         }
     }
 

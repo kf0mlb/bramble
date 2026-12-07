@@ -30,8 +30,10 @@ use crate::reflector::{
     run_multicast_reflector,
 };
 use crate::routing_proto::{
-    DynamicRoutingStatus, run_bfd_daemon, run_bgp_daemon, run_ipv6_services, run_ospf_daemon,
-    run_rip_daemon,
+    DynamicRoutingStatus, run_babel_daemon, run_bfd_daemon, run_bgp_daemon, run_evpn_daemon,
+    run_ipv6_services, run_isis_daemon, run_mpls_ldp_daemon, run_nhrp_daemon, run_ospf_daemon,
+    run_rip_daemon, run_ripng_daemon, run_rpki_daemon, run_rsvp_te_daemon,
+    run_segment_routing_daemon,
 };
 use crate::snmp::{SnmpStatus, run_snmp_agent};
 use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
@@ -586,9 +588,13 @@ impl ServiceManager {
             }));
         }
 
-        // 13c. IGMP proxy & PIM-SM multicast routing supervisor
+        // 13c. IGMP proxy, MLDv2 proxy & PIM-SM / BSR multicast routing supervisor
         self.multicast_status.configure(config);
-        if config.routing.igmp_proxy.enable || config.routing.pim.enable {
+        if config.routing.igmp_proxy.enable
+            || config.routing.mld_proxy.enable
+            || config.routing.pim.enable
+            || config.routing.pim.bsr.enable
+        {
             let cfg_c = config.clone();
             let st_c = self.multicast_status.clone();
             let log_c = self.logger.clone();
@@ -680,6 +686,84 @@ impl ServiceManager {
             let log = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_rip_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if !config.routing.ripng.network.is_empty()
+            || !config.routing.ripng.interface.is_empty()
+            || config.routing.ripng.default_information_originate
+        {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_ripng_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if config.routing.babel.enable && !config.routing.babel.interface.is_empty() {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_babel_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if config.routing.isis.enable && config.routing.isis.net.is_some() {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_isis_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if config.routing.rpki.enable && !config.routing.rpki.cache.is_empty() {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_rpki_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if config.routing.bgp.values().any(|b| b.evpn.enable) {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_evpn_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if config.routing.nhrp.enable && !config.routing.nhrp.interface.is_empty() {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_nhrp_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if config.routing.mpls.enable
+            || config.routing.mpls.ldp.enable
+            || !config.routing.mpls.static_lsp.is_empty()
+        {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_mpls_ldp_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if config.routing.rsvp_te.enable || !config.routing.rsvp_te.tunnel.is_empty() {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_rsvp_te_daemon(cfg_clone, st, log).await;
+            }));
+        }
+        if config.routing.segment_routing.enable || config.routing.segment_routing.srv6.enable {
+            let cfg_clone = config.clone();
+            let st = self.routing_status.clone();
+            let log = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_segment_routing_daemon(cfg_clone, st, log).await;
             }));
         }
         if !config.routing.bfd.peer.is_empty() {

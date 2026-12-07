@@ -80,6 +80,7 @@ if [[ -d "/lib/modules/$KVER/kernel" ]]; then
         ppp_generic pppox pppoe
         wireguard
         ip_gre ip_vti vxlan
+        mpls_router mpls_iptunnel mpls_gso
         xfrm_user esp4 xfrm_algo
     )
     for mod in "${REQ_MODS[@]}"; do

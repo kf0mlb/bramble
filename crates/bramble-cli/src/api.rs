@@ -1150,21 +1150,41 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         ("GET", "/api/v1/routing") => {
             let guard = store.lock().expect("config store lock");
             let running = guard.running();
-            let (bgp, ospf, rip) = if let Some(s) = services {
+            let payload = if let Some(s) = services {
                 let st = s.routing_status();
-                (
-                    bramble_services::routing_proto::format_bgp_summary(running, st),
-                    bramble_services::routing_proto::format_ospf_neighbors(running, st),
-                    bramble_services::routing_proto::format_rip_routes(running, st),
-                )
+                serde_json::json!({
+                    "bgp": bramble_services::routing_proto::format_bgp_summary(running, st),
+                    "ospf": bramble_services::routing_proto::format_ospf_neighbors(running, st),
+                    "rip": bramble_services::routing_proto::format_rip_routes(running, st),
+                    "ripng": bramble_services::routing_proto::format_ripng_status(st),
+                    "babel": bramble_services::routing_proto::format_babel_status(st),
+                    "isis": bramble_services::routing_proto::format_isis_status(st),
+                    "rpki": bramble_services::routing_proto::format_rpki_status(st),
+                    "evpn": bramble_services::routing_proto::format_evpn_status(st),
+                    "nhrp": bramble_services::routing_proto::format_nhrp_status(st),
+                    "mpls": bramble_services::routing_proto::format_mpls_status(st),
+                    "rsvp_te": bramble_services::routing_proto::format_rsvp_status(st),
+                    "segment_routing": bramble_services::routing_proto::format_segment_routing_status(st),
+                    "multicast": s.multicast_status().format_status(),
+                })
             } else {
-                (String::new(), String::new(), String::new())
+                serde_json::json!({
+                    "bgp": "",
+                    "ospf": "",
+                    "rip": "",
+                    "ripng": "",
+                    "babel": "",
+                    "isis": "",
+                    "rpki": "",
+                    "evpn": "",
+                    "nhrp": "",
+                    "mpls": "",
+                    "rsvp_te": "",
+                    "segment_routing": "",
+                    "multicast": "",
+                })
             };
-            json_resp(
-                "200 OK",
-                &serde_json::json!({ "bgp": bgp, "ospf": ospf, "rip": rip }).to_string(),
-                cors_ref,
-            )
+            json_resp("200 OK", &payload.to_string(), cors_ref)
         }
         ("GET", "/api/v1/logs") => {
             let entries = services

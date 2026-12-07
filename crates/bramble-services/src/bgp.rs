@@ -1400,6 +1400,7 @@ type BgpSessionRegistry = Arc<std::sync::Mutex<HashMap<IpAddr, ActiveBgpSession>
 struct BgpPolicyContext {
     prefix_lists: std::collections::BTreeMap<String, bramble_config::schema::PrefixListConfig>,
     route_maps: std::collections::BTreeMap<String, bramble_config::schema::RouteMapConfig>,
+    rpki_vrps: crate::rpki::RpkiVrpTable,
 }
 
 /// Evaluate whether `ip/plen` matches a configured [`PrefixListConfig`] (first-match, implicit deny).
@@ -1458,7 +1459,14 @@ fn apply_route_map_to_update(
                     .is_some_and(|c| upd.communities.contains(&c)),
                 None => true,
             };
-            if pfx_ok && comm_ok {
+            let rpki_ok = match rule.match_rpki {
+                Some(expected) => {
+                    let origin_as = upd.as_path.last().copied().unwrap_or(my_as);
+                    policy.rpki_vrps.validate_v4(ip, plen, origin_as) == expected
+                }
+                None => true,
+            };
+            if pfx_ok && comm_ok && rpki_ok {
                 match rule.action {
                     bramble_config::schema::PolicyAction::Permit => {
                         if let Some(lp) = rule.set_local_pref {
@@ -2186,6 +2194,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
     let policy = Arc::new(BgpPolicyContext {
         prefix_lists: config.routing.prefix_list.clone(),
         route_maps: config.routing.route_map.clone(),
+        rpki_vrps: status.rpki_vrps().clone(),
     });
 
     for (nip, nbr) in &bgp.neighbor {
@@ -2195,6 +2204,12 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         let Some(ras) = nbr.remote_as else {
             continue;
         };
+        if nbr.evpn {
+            logger.info(
+                "bgp",
+                format!("neighbor {nip}: L2VPN EVPN (AFI 25 / SAFI 70, RFC 7432) enabled"),
+            );
+        }
         if nbr.ipv6_unicast || !bgp.ipv6_network.is_empty() {
             logger.info(
                 "bgp",
