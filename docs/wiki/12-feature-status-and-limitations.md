@@ -46,14 +46,14 @@ What actually works, what works partially, and what is configurable but inert. T
 | SNMPv2c / v3 | Partial | Read-only agent (SetRequest answered `notWritable`); v1/v2c community strings are not redacted anywhere |
 | Prometheus `/metrics` | Complete | |
 | REST + WebSocket API | Partial | Plain HTTP unless ACME is configured; see [§12.6](#126-security) |
-| OSPFv3 | Partial | No DR/BDR election. Default-route origination, per-interface IDs and interface re-scan landed in 0.11.7 |
+| OSPFv3 | Partial | No DR/BDR election. Default-route origination, per-interface IDs and interface re-scan landed in 0.12.0 |
 | BFD | Complete | Tears down BGP only when the neighbour also sets `bfd` |
 | Multicast (IGMP proxy, PIM-SM) | Partial | Static RP only — no BSR or Auto-RP |
 | Overlay tunnels (GRE / VTI / VXLAN) | Complete | Plaintext on the wire unless bound to IPsec |
-| FQDN firewall objects | Complete | `A` and `AAAA` since 0.11.7 |
+| FQDN firewall objects | Complete | `A` and `AAAA` since 0.12.0 |
 | Firewall schedules | Complete | Re-evaluated on a 15-second tick |
-| Conntrack synchronisation | Partial | Authenticated (HMAC-SHA256) since 0.11.7, but still **unencrypted** on the wire |
-| ACME / Let's Encrypt TLS | Complete | State persists under `/config/acme` with `0600` keys since 0.11.7 |
+| Conntrack synchronisation | Partial | Authenticated (HMAC-SHA256) since 0.12.0, but still **unencrypted** on the wire |
+| ACME / Let's Encrypt TLS | Complete | State persists under `/config/acme` with `0600` keys since 0.12.0 |
 | mDNS / SSDP reflectors | Complete | |
 | NetFlow / IPFIX | Complete | |
 | Dynamic DNS | Complete | |
@@ -107,7 +107,7 @@ Router Advertisement (RFC 4861, RFC 8106 RDNSS) and the DHCPv6-PD client (RFC 84
 > [!NOTE]
 > Earlier releases accepted `routing ipv6 ra` and `routing ipv6 dhcpv6-pd`, rendered them, and never transmitted a packet. If you are reading this against a build older than 0.11.0, that caveat still applies.
 
-Static IPv6 addressing, IPv6 firewall rules (the `inet` table is dual-stack), IPv6 static routes, OSPFv3 and MP-BGP IPv6 unicast all work. Remaining gap: policy-based routing is IPv4-only. FQDN firewall objects resolve both `A` and `AAAA` since 0.11.7.
+Static IPv6 addressing, IPv6 firewall rules (the `inet` table is dual-stack), IPv6 static routes, OSPFv3 and MP-BGP IPv6 unicast all work. Remaining gap: policy-based routing is IPv4-only. FQDN firewall objects resolve both `A` and `AAAA` since 0.12.0.
 
 ---
 
@@ -187,7 +187,7 @@ This was not previously the case — see [§12.6](#126-security).
 Covered in full in [Security & Hardening](13-security-and-hardening.md). The short list:
 
 - **The REST API is plain HTTP unless ACME is configured.** Without `service api acme`, tokens and the login password cross the network in plaintext. There is still no static cert/key option and no self-signed fallback.
-- **Conntrack sync is authenticated but not encrypted.** Since 0.11.7 every batch carries an HMAC-SHA256 and a timestamp, and a receiver drops anything that is not from the configured peer, so state can no longer be injected. The connection tuples themselves are still readable to a passive listener on the HA link.
+- **Conntrack sync is authenticated but not encrypted.** Since 0.12.0 every batch carries an HMAC-SHA256 and a timestamp, and a receiver drops anything that is not from the configured peer, so state can no longer be injected. The connection tuples themselves are still readable to a passive listener on the HA link.
 - **Upgrade bundles are unsigned.** Integrity is checked; authenticity is not, unless you pin a digest out of band.
 - **The default image ships a published password** (`admin` / `bramble`) and does not force a change.
 - **SNMP v1/v2c community strings are not redacted** anywhere, because they are configuration map keys.
@@ -204,7 +204,7 @@ about if you ran an earlier build:
 ## 12.7 Known Defects
 
 Each is a setting the CLI accepts, renders and completes, or output the box produces, that does
-not match what actually happens. The 0.11.6 list was cleared in 0.11.7; what follows is what is
+not match what actually happens. The 0.11.6 list was cleared in 0.12.0; what follows is what is
 still open.
 
 ### Multicast and conntrack-sync interact badly on a shared segment
@@ -216,7 +216,7 @@ existing `running.json` still parses; set `peer-address` explicitly.
 
 ---
 
-## Fixed in 0.11.7
+## Fixed in 0.12.0
 
 Listed here because the previous release documented them as current behaviour.
 

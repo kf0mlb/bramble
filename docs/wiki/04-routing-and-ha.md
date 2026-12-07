@@ -479,7 +479,7 @@ provides. Dropped batches are logged at most once a minute per reason, naming wh
 the secret, the clock or the format.
 
 > [!NOTE]
-> Before 0.11.7 the stream was unauthenticated: anything that could reach the port could inject
+> Before 0.12.0 the stream was unauthenticated: anything that could reach the port could inject
 > conntrack entries and walk through `ct state new` rules. A configuration that enables sync without
 > a `secret` is now refused at `commit`, so upgrading a 0.11.6 HA pair needs the secret added to both
 > nodes. The daemon will not bind the port without one.

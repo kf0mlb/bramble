@@ -231,7 +231,7 @@ bramble# commit
 Resolution runs in `brambled`, not at commit, and writes the addresses into an `nf_tables` set. A name that does not resolve yields an empty set, and a rule matching an empty set never matches — it does not fail open.
 
 > [!WARNING]
-> **FQDN objects resolve both families.** `A` records populate a packed `nf_tables` set; `AAAA` records become `/128` entries alongside it, so a rule naming a dual-stack host matches over IPv6 as well. Before 0.11.7 the resolver discarded `AAAA` entirely, which left the v6 path of such a rule unfiltered on an `inet` table.
+> **FQDN objects resolve both families.** `A` records populate a packed `nf_tables` set; `AAAA` records become `/128` entries alongside it, so a rule naming a dual-stack host matches over IPv6 as well. Before 0.12.0 the resolver discarded `AAAA` entirely, which left the v6 path of such a rule unfiltered on an `inet` table.
 
 > [!NOTE]
 > Matching by name is only as trustworthy as the DNS answer. A host whose name resolves differently for the router than for the client will be filtered on addresses the client never uses. Do not rely on FQDN objects to block traffic an adversary controls — use them for convenience against cooperative endpoints.

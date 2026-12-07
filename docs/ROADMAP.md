@@ -37,11 +37,11 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [x] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF, and Hello parameter validation (§10.5)
 - [x] Ship IPv6 RA (`RFC 4861`/`8106`) & DHCPv6-PD (`RFC 8415`) — no stubs in a 1.0 schema
 - [x] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
-- [x] CI check (`scripts/check_schema_readers.py`) that every schema leaf has a reader outside `bramble-config`. Struct-aware since 0.11.7: a leaf `S.f` counts as read only when one reader file mentions both `.f` and a field name holding an `S`, so three structs sharing a field name each need their own reader. Covers 286 leaf fields. It still cannot tell which branch of a module handling two structs does the reading, and fields pinned by `apply_set` to one value are listed in `ALLOW_PINNED_FIELDS` with a reason.
+- [x] CI check (`scripts/check_schema_readers.py`) that every schema leaf has a reader outside `bramble-config`. Struct-aware since 0.12.0: a leaf `S.f` counts as read only when one reader file mentions both `.f` and a field name holding an `S`, so three structs sharing a field name each need their own reader. Covers 286 leaf fields. It still cannot tell which branch of a module handling two structs does the reading, and fields pinned by `apply_set` to one value are listed in `ALLOW_PINNED_FIELDS` with a reason.
 - [x] **`boot-ok` gated on usability:** `confirm_boot_ok` runs only after config load + dataplane + service reconcile, and `update system image` pre-validates running & saved config before flashing
 - [x] **Milestone 11 runtime/kernel wiring:** OSPFv3 DD/LSR/LSU/LSAck FSM + `rtnetlink` IPv6 routes, MP-BGP `[::]:179` + `MP_REACH_NLRI` IPv6 routes, and Linux `MRT_INIT`/`MRT_ADD_VIF`/`MRT_ADD_MFC` kernel multicast forwarding
 
-### Defects found reviewing 0.10.1 → 0.11.6 — all fixed in 0.11.7
+### Defects found reviewing 0.10.1 → 0.11.6 — all fixed in 0.12.0
 
 Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_VERIFICATION.md) and [Feature Status §12.7](wiki/12-feature-status-and-limitations.md). Every item below needs lab verification on real hardware; the unit tests named here cover only what can be checked off-box.
 
@@ -153,3 +153,7 @@ Every protocol and service implemented in Bramble must conform to its governing 
 | **0.11.1** | Large EDL `nf_tables` batch chunking, `spawn_blocking` offload, EDL deduplication, and Web UI navigation/page reorganization with collapsible sidebar sections. |
 | **0.11.2** | 1s live CPU/memory System Monitor on Dashboard, Web UI candidate-config/modal-clear/commit-history diff fixes, and CI `smoke_test.sh` `SIGPIPE` fix. |
 | **0.11.3** | Pure-Rust `ctnetlink` conntrack reader fallback (`show conntrack`, `conntrack-sync`, `netflow`, `metrics`, `qos`), `IP_FREEBIND` on `dns-forwarder` for VRRP VIPs, and automatic VRRP (`ip proto 112`) `input` rules. |
+| **0.11.4** | OSPF DD slave final-ACK fix and OSPF area CLI completion. |
+| **0.11.5** | GRE/VTI/VXLAN kernel modules bundled into the image; first pass at the duplicate `render_curly` blocks. |
+| **0.11.6** | Virtual and zero-MAC links ignored during interface discovery; `IFLA_GRE_*` netlink attribute IDs corrected. |
+| **0.12.0** | Fixes for the seven defects found reviewing 0.10.1 → 0.11.6: `render_curly` duplication, per-tunnel `esp-group` plus multi-tunnel IPsec traffic selectors, OSPFv3 default origination / interface re-scan / Interface IDs, persistent and `0600` ACME state, authenticated conntrack sync, dual-stack FQDN and EDL objects, and a struct-aware schema-reader check. **Breaks saved configurations:** `service conntrack-sync` will not commit without `secret` and `peer-address`, and a per-tunnel `esp-group` is refused. |

@@ -191,7 +191,7 @@ through a counting reader.
   - [ ] IPv6 dynamic routing (`set routing ospfv3 ...`, `set routing bgp <asn> ipv6-network ...`, `show ospfv3`)
   - [ ] Multicast routing (`set routing igmp-proxy ...`, `set routing pim ...`, `show multicast`)
 
-## 17. Defects Found Reviewing 0.10.1 → 0.11.6 — Fixed in 0.11.7
+## 17. Defects Found Reviewing 0.10.1 → 0.11.6 — Fixed in 0.12.0
 Every defect below is fixed in code, with unit coverage where it can be tested off-box. The
 checkboxes are the lab verification that has **not** been done: nothing here has run on hardware.
 
