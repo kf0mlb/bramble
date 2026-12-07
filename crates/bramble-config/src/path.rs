@@ -3066,6 +3066,15 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
             "interface" => {
                 push_unique(&mut config.routing.rsvp_te.interface, need(path, 2, "interface")?);
             }
+            "refresh-interval" => {
+                let raw = need(path, 2, "refresh-interval")?;
+                config.routing.rsvp_te.refresh_interval =
+                    raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
+                        field: "rsvp-te refresh-interval".into(),
+                        value: raw.into(),
+                        reason: "expected seconds (1-65535)".into(),
+                    })?;
+            }
             "tunnel" => {
                 let tname = need(path, 2, "tunnel name")?.to_owned();
                 let tcfg = config.routing.rsvp_te.tunnel.entry(tname).or_default();
@@ -3952,6 +3961,7 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                             config.routing.rsvp_te.interface.clear();
                         }
                     }
+                    "refresh-interval" => config.routing.rsvp_te.refresh_interval = 30,
                     "tunnel" => {
                         if let Some(t) = path.get(2) {
                             config.routing.rsvp_te.tunnel.remove(t);
@@ -6467,6 +6477,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("enable", "Enable RSVP-TE (RFC 3209) signaling"),
             PathOption::new("router-id", "RSVP-TE IPv4 router-id"),
             PathOption::new("interface", "Enable RSVP-TE on interface"),
+            PathOption::new("refresh-interval", "RSVP Path/Resv refresh interval in seconds (default 30)"),
             PathOption::new("tunnel", "Configure RSVP-TE LSP tunnel"),
         ],
         ["routing", "rsvp-te", "tunnel", _] => vec![
@@ -7591,8 +7602,8 @@ mod tunnel_tests {
             &["routing", "rsvp-te", "tunnel", "te1", "explicit-path", "10.0.0.2"],
             &["routing", "rsvp-te", "tunnel", "te1", "record-route", "true"],
             &["routing", "segment-routing", "enable", "true"],
-            &["routing", "segment-routing", "srgb", "start", "16000"],
-            &["routing", "segment-routing", "srgb", "range", "8000"],
+            &["routing", "segment-routing", "srgb-start", "16000"],
+            &["routing", "segment-routing", "srgb-range", "8000"],
             &["routing", "segment-routing", "prefix-sid", "10.255.0.1/32", "101"],
             &["routing", "segment-routing", "srv6", "enable", "true"],
             &["routing", "segment-routing", "srv6", "locator", "fc00:0:1::/48"],

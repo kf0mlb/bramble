@@ -3047,8 +3047,8 @@ function openSrGlobalModal() {
     await stageSetPath(['routing', 'segment-routing', 'enable', document.getElementById('m-sr-en')?.checked ? 'true' : 'false'], true);
     await stageSetPath(['routing', 'segment-routing', 'srv6', 'enable', document.getElementById('m-sr-v6en')?.checked ? 'true' : 'false'], true);
     const st = val('m-sr-st'), rg = val('m-sr-rg'), loc = val('m-sr-loc');
-    if (st) await stageSetPath(['routing', 'segment-routing', 'srgb', 'start', st], true);
-    if (rg) await stageSetPath(['routing', 'segment-routing', 'srgb', 'range', rg], true);
+    if (st) await stageSetPath(['routing', 'segment-routing', 'srgb-start', st], true);
+    if (rg) await stageSetPath(['routing', 'segment-routing', 'srgb-range', rg], true);
     if (loc) await stageSetPath(['routing', 'segment-routing', 'srv6', 'locator', loc], true);
     toast('Staged Segment Routing settings');
     await renderTab();

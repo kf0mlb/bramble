@@ -1476,13 +1476,21 @@ pub fn render_curly(config: &Config) -> String {
             writeln!(out, "    }}").ok();
         }
         let rsvp = &config.routing.rsvp_te;
-        if rsvp.enable || rsvp.router_id.is_some() || !rsvp.interface.is_empty() || !rsvp.tunnel.is_empty() {
+        if rsvp.enable
+            || rsvp.router_id.is_some()
+            || !rsvp.interface.is_empty()
+            || rsvp.refresh_interval != 30
+            || !rsvp.tunnel.is_empty()
+        {
             writeln!(out, "    rsvp-te {{").ok();
             if rsvp.enable {
                 writeln!(out, "        enable true").ok();
             }
             if let Some(rid) = &rsvp.router_id {
                 writeln!(out, "        router-id {}", quote(rid)).ok();
+            }
+            if rsvp.refresh_interval != 30 {
+                writeln!(out, "        refresh-interval {}", rsvp.refresh_interval).ok();
             }
             for ifn in &rsvp.interface {
                 writeln!(out, "        interface {}", quote(ifn)).ok();
@@ -3183,6 +3191,9 @@ pub fn render_commands(config: &Config) -> String {
     }
     if let Some(rid) = &rsvp.router_id {
         writeln!(out, "set routing rsvp-te router-id {}", quote(rid)).ok();
+    }
+    if rsvp.refresh_interval != 30 {
+        writeln!(out, "set routing rsvp-te refresh-interval {}", rsvp.refresh_interval).ok();
     }
     for ifn in &rsvp.interface {
         writeln!(out, "set routing rsvp-te interface {}", quote(ifn)).ok();

@@ -3300,7 +3300,7 @@ pub struct MplsStaticLspConfig {
 }
 
 /// RSVP-TE (RFC 3209) traffic engineering configuration (`routing rsvp-te`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RsvpTeConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3308,7 +3308,20 @@ pub struct RsvpTeConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub router_id: Option<String>,
     pub interface: Vec<String>,
+    pub refresh_interval: u16,
     pub tunnel: BTreeMap<String, RsvpTeTunnelConfig>,
+}
+
+impl Default for RsvpTeConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            router_id: None,
+            interface: Vec::new(),
+            refresh_interval: 30,
+            tunnel: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
