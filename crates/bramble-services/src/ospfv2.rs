@@ -11,7 +11,8 @@ use bramble_config::schema::SyslogLevel;
 
 use crate::routing_proto::{
     DynamicRoutingStatus, OspfNeighborStatus, addressable_interfaces, mask_to_prefix_len,
-    parse_v4_addrs, parse_v4_cidr, prefix_len_to_mask, v4_in_cidr, v4_network,
+    parse_v4_addrs, parse_v4_cidr, prefix_len_to_mask, runtime_interface_addrs, v4_in_cidr,
+    v4_network,
 };
 use crate::syslog::LogRingBuffer;
 
@@ -939,36 +940,6 @@ fn ospf_enabled_interfaces(
         }
     }
     out
-}
-
-/// Interface name -> live kernel addresses, for [`ospf_enabled_interfaces`].
-///
-/// An empty map means "ask the configuration instead", which is what happens off Linux and when
-/// the query fails; OSPF then behaves as it did before runtime addresses were consulted.
-#[cfg(target_os = "linux")]
-async fn runtime_interface_addrs(logger: &LogRingBuffer) -> HashMap<String, Vec<String>> {
-    match bramble_dataplane::linux::interfaces::query_interfaces_async().await {
-        Ok(ifaces) => ifaces
-            .into_iter()
-            .map(|i| (i.name, i.addresses))
-            .collect::<HashMap<_, _>>(),
-        Err(e) => {
-            logger.log(
-                SyslogLevel::Warning,
-                "ospf",
-                format!(
-                    "could not read live interface addresses ({e}); falling back to configured \
-                     addresses only, so a `dhcp` interface will not be enabled"
-                ),
-            );
-            HashMap::new()
-        }
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn runtime_interface_addrs(_logger: &LogRingBuffer) -> HashMap<String, Vec<String>> {
-    HashMap::new()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

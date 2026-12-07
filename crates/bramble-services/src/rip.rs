@@ -10,7 +10,8 @@ use bramble_config::schema::SyslogLevel;
 
 use crate::routing_proto::{
     DynamicRoutingStatus, RipRouteStatus, addressable_interfaces, mask_to_prefix_len,
-    parse_v4_addrs, parse_v4_cidr, prefix_len_to_mask, v4_in_cidr, v4_network,
+    parse_v4_addrs, parse_v4_cidr, prefix_len_to_mask, runtime_interface_addrs, v4_in_cidr,
+    v4_network,
 };
 use crate::syslog::LogRingBuffer;
 

@@ -1,10 +1,15 @@
 //! Shared dynamic routing status types, IPv4 CIDR helpers, and re-exports for
 //! BGP-4/MP-BGP, BFD, OSPFv2, IPv6 RA/DHCPv6-PD, and RIPv2.
 
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, RwLock};
 
 use bramble_config::Config;
+#[cfg(target_os = "linux")]
+use bramble_config::schema::SyslogLevel;
+
+use crate::syslog::LogRingBuffer;
 
 pub use crate::bfd::*;
 pub use crate::bgp::*;
@@ -191,4 +196,34 @@ pub(crate) fn parse_v4_addrs<'a>(addrs: impl IntoIterator<Item = &'a String>) ->
             Some((ip_s.parse::<Ipv4Addr>().ok()?, pfx_s.parse::<u8>().ok()?))
         })
         .collect()
+}
+
+/// Interface name -> live kernel addresses, shared by OSPFv2 and RIPv2.
+///
+/// An empty map means "ask the configuration instead", which is what happens off Linux and when
+/// the query fails.
+#[cfg(target_os = "linux")]
+pub(crate) async fn runtime_interface_addrs(logger: &LogRingBuffer) -> HashMap<String, Vec<String>> {
+    match bramble_dataplane::linux::interfaces::query_interfaces_async().await {
+        Ok(ifaces) => ifaces
+            .into_iter()
+            .map(|i| (i.name, i.addresses))
+            .collect::<HashMap<_, _>>(),
+        Err(e) => {
+            logger.log(
+                SyslogLevel::Warning,
+                "routing",
+                format!(
+                    "could not read live interface addresses ({e}); falling back to configured \
+                     addresses only, so a `dhcp` interface will not be enabled"
+                ),
+            );
+            HashMap::new()
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn runtime_interface_addrs(_logger: &LogRingBuffer) -> HashMap<String, Vec<String>> {
+    HashMap::new()
 }

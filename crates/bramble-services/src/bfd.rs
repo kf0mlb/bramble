@@ -276,3 +276,34 @@ pub async fn run_bfd_daemon(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bfd_rfc5880_codec_and_fsm_transitions() {
+        let mut fsm = BfdSessionFsm::new(0x11223344, 100, 100, 3);
+        let raw_bfd = encode_bfd_control(&fsm.build_tx());
+        let dec_bfd = decode_bfd_control(&raw_bfd).expect("valid BFD");
+        assert_eq!(dec_bfd.state, BfdState::Down);
+        let t0 = Instant::now();
+        let peer_down = BfdControlPacket {
+            my_disc: 0xAABBCCDD,
+            your_disc: 0,
+            state: BfdState::Down,
+            ..dec_bfd.clone()
+        };
+        assert_eq!(fsm.on_rx(&peer_down, t0), Some(BfdState::Init));
+        let peer_init = BfdControlPacket {
+            state: BfdState::Init,
+            your_disc: fsm.my_disc,
+            ..peer_down
+        };
+        assert_eq!(fsm.on_rx(&peer_init, t0), Some(BfdState::Up));
+        assert_eq!(
+            fsm.on_tick(t0 + fsm.detect_time() + Duration::from_millis(10)),
+            Some(BfdState::Down)
+        );
+    }
+}
