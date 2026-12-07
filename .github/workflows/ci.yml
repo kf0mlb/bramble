@@ -10,7 +10,7 @@ jobs:
   test-workspace:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux netfilter dev libraries
         run: |
@@ -26,7 +26,7 @@ jobs:
   netns-kernel-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux netfilter and netns tools
         run: |
@@ -51,7 +51,7 @@ jobs:
             cc: aarch64-linux-musl-gcc
             pkg: gcc-aarch64-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
