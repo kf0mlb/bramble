@@ -453,9 +453,10 @@ VRRP moves the address; conntrack sync moves the connection state behind it, so 
 | :--- | :--- | :--- |
 | `enable` | `true` \| `false` | Turn the service on. |
 | `interface` | interface name | Interface carrying sync traffic. Use a dedicated link or a trusted LAN. |
-| `peer-address` | IP address | The other node. |
+| `peer-address` | IP address | The other node. **Required** when enabled: batches from any other source are dropped. |
 | `port` | `1`–`65535` | UDP port for the sync stream. |
 | `sync-interval` | seconds | How often state is pushed. |
+| `secret` | 16+ characters | Shared secret, identical on both nodes. **Required** when enabled. |
 | `disable` | — | Keep the configuration, stop the service. |
 
 ```
@@ -464,10 +465,27 @@ bramble# set service conntrack-sync interface eth2
 bramble# set service conntrack-sync peer-address 10.10.254.2
 bramble# set service conntrack-sync port 3780
 bramble# set service conntrack-sync sync-interval 1
+bramble# set service conntrack-sync secret <same-on-both-nodes>
 bramble# commit
 ```
 
-Check with `show conntrack-sync`.
+Check with `show conntrack-sync`. Its `auth` line reads `HMAC-SHA256 (shared secret set)` when the
+stream is protected.
+
+Each batch carries a timestamp and an HMAC-SHA256 over its contents. A receiver drops anything that
+does not come from `peer-address`, does not verify against the secret, or is more than 30 seconds
+from its own clock — so the two nodes need roughly agreeing time, which `service ntp` already
+provides. Dropped batches are logged at most once a minute per reason, naming whether the cause was
+the secret, the clock or the format.
+
+> [!NOTE]
+> Before 0.11.7 the stream was unauthenticated: anything that could reach the port could inject
+> conntrack entries and walk through `ct state new` rules. A configuration that enables sync without
+> a `secret` is now refused at `commit`, so upgrading a 0.11.6 HA pair needs the secret added to both
+> nodes. The daemon will not bind the port without one.
 
 > [!WARNING]
-> The sync stream is **unauthenticated and unencrypted**, and it injects conntrack entries into the receiving kernel. Anyone who can send to that port can create state that bypasses `ct state new` rules. Put it on a dedicated point-to-point link between the two nodes, or inside WireGuard, and make sure the firewall does not accept it from anywhere else.
+> The stream is authenticated but **not encrypted** — the HMAC proves who sent a batch and that it
+> was not altered, while the connection tuples themselves are readable on the wire. Keep sync on a
+> dedicated point-to-point link between the two nodes, or inside WireGuard, and do not let the
+> firewall accept the port from anywhere else.

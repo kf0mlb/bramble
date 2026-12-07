@@ -3263,6 +3263,17 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                     }
                     cts.sync_interval_secs = s;
                 }
+                "secret" => {
+                    let sec = need(path, 2, "shared secret (>= 16 characters)")?;
+                    if sec.len() < 16 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "service conntrack-sync secret".into(),
+                            value: "********".into(),
+                            reason: "secret must be at least 16 characters".into(),
+                        });
+                    }
+                    cts.secret = Some(sec.to_owned());
+                }
                 "disable" => cts.disable = parse_bool_flag(path, 2, "service conntrack-sync disable")?,
                 other => return Err(ConfigError::InvalidPath(format!("conntrack-sync {other}"))),
             }
@@ -3757,6 +3768,7 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     "peer-address" => cts.peer_address = None,
                     "port" => cts.port = 3780,
                     "sync-interval" => cts.sync_interval_secs = 1,
+                    "secret" => cts.secret = None,
                     "disable" => cts.disable = false,
                     other => return Err(ConfigError::InvalidPath(format!("conntrack-sync {other}"))),
                 }
@@ -5307,6 +5319,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("peer-address", "Unicast peer IP (omit for multicast 225.0.0.50)"),
             PathOption::new("port", "UDP sync port (default 3780)"),
             PathOption::new("sync-interval", "Sync interval in seconds (default 1)"),
+            PathOption::new("secret", "Shared secret authenticating the sync stream (>= 16 chars, required)"),
             PathOption::new("disable", "Disable conntrack synchronization"),
         ],
         ["service", "qos"] => vec![PathOption::new("interface", "Interface to shape")],
@@ -5613,22 +5626,17 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
                     .collect()
             })
             .unwrap_or_default(),
+        // `esp-group` is deliberately absent: every tunnel of a peer rides one CHILD_SA and
+        // therefore one ESP cipher suite, so `Config::validate` refuses the override. Offering
+        // it in completion would walk the operator into a commit that cannot succeed.
         ["vpn", "ipsec", "site-to-site", "peer", _, "tunnel", _] => vec![
             PathOption::new("local", "Local protected subnet"),
             PathOption::new("remote", "Remote protected subnet"),
-            PathOption::new("esp-group", "Override ESP group for this tunnel"),
             PathOption::new("disable", "Disable this tunnel"),
         ],
         ["vpn", "ipsec", "site-to-site", "peer", _, "tunnel", _, "local" | "remote"] => {
             vec![PathOption::new("prefix", "CIDR prefix (e.g. 10.10.1.0/24)")]
         }
-        ["vpn", "ipsec", "site-to-site", "peer", _, "tunnel", _, "esp-group"] => config
-            .vpn
-            .ipsec
-            .esp_group
-            .keys()
-            .map(|k| PathOption::new(k, "ESP group"))
-            .collect(),
         _ => Vec::new(),
     }
 }

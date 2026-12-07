@@ -246,6 +246,20 @@ impl Config {
             }
         }
 
+        // One CHILD_SA carries every tunnel of a peer, so it has exactly one cipher suite.
+        // A per-tunnel override was accepted, rendered and tab-completed, and then resolved
+        // once per *peer* from `default-esp-group` before the tunnel loop ever ran. Honouring
+        // it would take one CHILD_SA per tunnel; until then, say so instead of lying.
+        for (paddr, peer) in &self.vpn.ipsec.site_to_site.peer {
+            for (tid, tun) in &peer.tunnel {
+                if tun.esp_group.is_some() {
+                    return Err(ConfigError::Validation(format!(
+                        "vpn ipsec site-to-site peer `{paddr}` tunnel {tid} sets `esp-group`, but all tunnels of a peer share one CHILD_SA and therefore one ESP cipher suite; set `default-esp-group` on the peer instead"
+                    )));
+                }
+            }
+        }
+
         for (uname, user) in &self.service.snmp.v3.user {
             if !matches!(user.priv_type.as_str(), "aes128" | "none") {
                 return Err(ConfigError::Validation(format!(
@@ -673,6 +687,31 @@ impl Config {
                 return Err(ConfigError::Validation(format!(
                     "service dhcp-server network `{cidr}` vrrp-group `{vg}` references unknown VRRP group"
                 )));
+            }
+        }
+
+        // Refusing the commit is the only way to keep an unauthenticated receiver off the
+        // wire: the daemon binds the port as soon as `enable` is set.
+        let cts = &self.service.conntrack_sync;
+        if cts.enable && !cts.disable {
+            match cts.secret.as_deref() {
+                None => {
+                    return Err(ConfigError::Validation(
+                        "service conntrack-sync requires `secret`; without it any host that can reach the port could inject conntrack entries".into(),
+                    ));
+                }
+                Some(sec) if sec.len() < 16 => {
+                    return Err(ConfigError::Validation(format!(
+                        "service conntrack-sync secret must be at least 16 characters (got {})",
+                        sec.len()
+                    )));
+                }
+                Some(_) => {}
+            }
+            if cts.peer_address.is_none() {
+                return Err(ConfigError::Validation(
+                    "service conntrack-sync requires `peer-address`; batches from any other source are dropped".into(),
+                ));
             }
         }
 
@@ -1919,6 +1958,12 @@ pub struct ConntrackSyncConfig {
     pub peer_address: Option<String>,
     pub port: u16,
     pub sync_interval_secs: u64,
+    /// Shared secret authenticating the sync stream. Every batch carries an HMAC-SHA256 over
+    /// its contents; a receiver with no secret, or the wrong one, drops the batch. Without
+    /// this, anything that can reach the port could write entries straight into the kernel's
+    /// conntrack table and walk through a stateful firewall.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disable: bool,
 }
@@ -1931,6 +1976,7 @@ impl Default for ConntrackSyncConfig {
             peer_address: None,
             port: 3780,
             sync_interval_secs: 1,
+            secret: None,
             disable: false,
         }
     }

@@ -1330,8 +1330,8 @@ async function renderTab() {
       c.innerHTML = pageDesc('Replicate stateful firewall conntrack sessions to a standby HA peer for seamless failover without dropping active flows.')
         + `<div class="card">
           ${cardHdr('Stateful Conntrack HA Sync', `<button class="icon-btn primary" title="Configure Conntrack Sync" onclick="openConntrackSyncModal()">&#x270E;</button>`)}
-          <table><thead><tr><th>Enabled</th><th>Interface</th><th>Peer</th><th>Port</th><th>Interval</th><th class="act-col"></th></tr></thead>
-          <tbody><tr><td>${cts.enable ? 'yes' : 'no'}</td><td>${esc(cts.interface||'any')}</td><td>${esc(cts.peer_address||'225.0.0.50 (mcast)')}</td><td>${cts.port??3780}</td><td>${cts.sync_interval_secs??1}s</td>${rowActs('openConntrackSyncModal()', `confirmDelPath('Reset conntrack-sync?', ['service','conntrack-sync'])`)}</tr></tbody></table>
+          <table><thead><tr><th>Enabled</th><th>Interface</th><th>Peer</th><th>Port</th><th>Interval</th><th>Secret</th><th class="act-col"></th></tr></thead>
+          <tbody><tr><td>${cts.enable ? 'yes' : 'no'}</td><td>${esc(cts.interface||'any')}</td><td>${esc(cts.peer_address||'225.0.0.50 (mcast)')}</td><td>${cts.port??3780}</td><td>${cts.sync_interval_secs??1}s</td><td>${cts.secret ? 'set' : '<span style="color:var(--err)">unset</span>'}</td>${rowActs('openConntrackSyncModal()', `confirmDelPath('Reset conntrack-sync?', ['service','conntrack-sync'])`)}</tr></tbody></table>
         </div>`;
     } else if (activeTab === 'system') {
       const sys = (cfg && cfg.system) || {};
@@ -2454,13 +2454,15 @@ function openConntrackSyncModal() {
     + selFld('Interface', 'm-ct-if', c2.interface || '', window._allIfs, '', '(any)')
     + fld('Peer IP (blank = mcast)', 'm-ct-peer', c2.peer_address || '', '10.10.99.2')
     + fld('UDP Port', 'm-ct-port', c2.port ?? 3780, '3780')
-    + fld('Sync Interval (s)', 'm-ct-iv', c2.sync_interval_secs ?? 1, '1');
+    + fld('Sync Interval (s)', 'm-ct-iv', c2.sync_interval_secs ?? 1, '1')
+    + fld('Shared Secret (>= 16 chars)', 'm-ct-sec', '', c2.secret ? '(unchanged)' : 'required to enable');
   openFormModal('Configure Conntrack HA Sync', body, async () => {
     await stageSetPath(['service', 'conntrack-sync', 'enable', val('m-ct-en')], true);
     if (val('m-ct-if')) await stageSetPath(['service', 'conntrack-sync', 'interface', val('m-ct-if')], true);
     if (val('m-ct-peer')) await stageSetPath(['service', 'conntrack-sync', 'peer-address', val('m-ct-peer')], true);
     if (val('m-ct-port')) await stageSetPath(['service', 'conntrack-sync', 'port', val('m-ct-port')], true);
     if (val('m-ct-iv')) await stageSetPath(['service', 'conntrack-sync', 'sync-interval', val('m-ct-iv')], true);
+    if (val('m-ct-sec')) await stageSetPath(['service', 'conntrack-sync', 'secret', val('m-ct-sec')], true);
     toast('Staged Conntrack HA Sync');
     await renderTab();
   });

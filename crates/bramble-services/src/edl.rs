@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -98,17 +98,26 @@ pub fn parse_edl_text(text: &str) -> (Vec<Ipv4Addr>, Vec<String>) {
         }
         if let Ok(ip) = token.parse::<Ipv4Addr>() {
             host_ips.push(ip);
+        } else if let Ok(ip) = token.parse::<Ipv6Addr>() {
+            // v6 has no packed set here, so it travels as a /128 in `cidrs`; the dataplane
+            // already matches either family from a CIDR string.
+            cidrs.push(format!("{ip}/128"));
         } else if let Some((ip_str, prefix_str)) = token.split_once('/')
-            && ip_str.parse::<Ipv4Addr>().is_ok()
             && let Ok(prefix) = prefix_str.parse::<u8>()
-            && prefix <= 32
         {
-            if prefix == 32 {
-                if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
-                    host_ips.push(ip);
+            if ip_str.parse::<Ipv4Addr>().is_ok() && prefix <= 32 {
+                if prefix == 32 {
+                    if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
+                        host_ips.push(ip);
+                    }
+                } else {
+                    cidrs.push(format!("{ip_str}/{prefix}"));
                 }
-            } else {
-                cidrs.push(format!("{ip_str}/{prefix}"));
+            } else if let Ok(ip) = ip_str.parse::<Ipv6Addr>()
+                && prefix <= 128
+            {
+                // Normalise, so `2001:DB8::/32` and `2001:db8:0::/32` dedupe to one rule.
+                cidrs.push(format!("{ip}/{prefix}"));
             }
         }
     }
@@ -504,13 +513,26 @@ pub async fn run_fqdn_and_schedule_refresher(
             let mut entries = Vec::with_capacity(config.firewall.fqdn.len());
             for (name, fq) in &config.firewall.fqdn {
                 let mut host_ips = Vec::new();
+                let mut cidrs = Vec::new();
                 for host in &fq.hostname {
                     if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), 0)).await {
                         for addr in addrs {
-                            if let std::net::IpAddr::V4(v4) = addr.ip()
-                                && !host_ips.contains(&v4)
-                            {
-                                host_ips.push(v4);
+                            match addr.ip() {
+                                std::net::IpAddr::V4(v4) => {
+                                    if !host_ips.contains(&v4) {
+                                        host_ips.push(v4);
+                                    }
+                                }
+                                // Dropping AAAA records made an FQDN object silently
+                                // one-sided: a dual-stack host matched the rule over IPv4 and
+                                // sailed past it over IPv6. v6 addresses ride as /128 CIDRs,
+                                // which the dataplane matches the same way.
+                                std::net::IpAddr::V6(v6) => {
+                                    let pfx = format!("{v6}/128");
+                                    if !cidrs.contains(&pfx) {
+                                        cidrs.push(pfx);
+                                    }
+                                }
                             }
                         }
                     }
@@ -518,7 +540,7 @@ pub async fn run_fqdn_and_schedule_refresher(
                 entries.push(EdlDataplaneEntry {
                     name: format!("fqdn_{name}"),
                     host_ips,
-                    cidrs: Vec::new(),
+                    cidrs,
                 });
             }
             if !entries.is_empty() {
@@ -553,5 +575,50 @@ pub async fn run_fqdn_and_schedule_refresher(
         }
 
         sleep(Duration::from_secs(15)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every IPv6 line in a downloaded list used to be dropped on the floor: the parser only
+    /// ever tried `Ipv4Addr`, so a dual-stack blocklist (Spamhaus publishes DROPv6) was applied
+    /// over IPv4 and silently ignored over IPv6.
+    #[test]
+    fn parse_edl_text_keeps_both_families() {
+        let list = "\
+# comment line
+203.0.113.7
+198.51.100.0/24
+192.0.2.9/32
+2001:db8:dead::1          ; inline comment
+2001:db8:beef::/48
+2001:DB8:BEEF::/48
+not-an-address
+";
+        let (ips, cidrs) = parse_edl_text(list);
+
+        assert_eq!(ips, vec![Ipv4Addr::new(192, 0, 2, 9), Ipv4Addr::new(203, 0, 113, 7)]);
+        // A /32 collapses into the packed v4 set rather than becoming a one-address rule.
+        assert!(!cidrs.iter().any(|c| c.contains("192.0.2.9")));
+
+        assert!(cidrs.contains(&"198.51.100.0/24".to_string()));
+        assert!(cidrs.contains(&"2001:db8:dead::1/128".to_string()));
+        assert!(cidrs.contains(&"2001:db8:beef::/48".to_string()));
+        // The two spellings of the same v6 prefix must collapse to one rule.
+        assert_eq!(
+            cidrs.iter().filter(|c| c.as_str() == "2001:db8:beef::/48").count(),
+            1
+        );
+        assert!(!cidrs.iter().any(|c| c.contains("not-an-address")));
+    }
+
+    /// A prefix length that belongs to the other family must not be accepted.
+    #[test]
+    fn parse_edl_text_rejects_out_of_range_prefixes() {
+        let (ips, cidrs) = parse_edl_text("198.51.100.0/64\n2001:db8::/129\n");
+        assert!(ips.is_empty(), "got {ips:?}");
+        assert!(cidrs.is_empty(), "got {cidrs:?}");
     }
 }

@@ -191,17 +191,17 @@ through a counting reader.
   - [ ] IPv6 dynamic routing (`set routing ospfv3 ...`, `set routing bgp <asn> ipv6-network ...`, `show ospfv3`)
   - [ ] Multicast routing (`set routing igmp-proxy ...`, `set routing pim ...`, `show multicast`)
 
-## 17. Defects Found Reviewing 0.10.1 → 0.11.6
-Each item below is a current defect, not a regression test for a fix. Re-run these after the fix lands.
+## 17. Defects Found Reviewing 0.10.1 → 0.11.6 — Fixed in 0.11.7
+Every defect below is fixed in code, with unit coverage where it can be tested off-box. The
+checkboxes are the lab verification that has **not** been done: nothing here has run on hardware.
 
-### 17.1 `render_curly` repeats BFD / prefix-list / route-map blocks — FIXED
-`render_curly` emitted the `bfd`, `prefix-list` and `route-map` blocks four times — inside `firewall { }`,
-`routing { }`, `service { }` and `vpn { }`. Only the `routing` copy belonged. `render_commands` and
-`render_json` were always correct. `7bf1bd8` removed one of five copies; the remaining three strays are
-now gone. Removing them exposed a second defect in the same gate: `has_dyn` never tested
-`routing.bfd.peer`, `routing.prefix_list` or `routing.route_map`, so a config carrying only those objects
-rendered no `routing` block at all. Both are covered by
-`bramble-config::tests::routing_policy_blocks_render_exactly_once`.
+### 17.1 `render_curly` repeated BFD / prefix-list / route-map blocks
+`render_curly` emitted each block four times — inside `firewall { }`, `routing { }`, `service { }` and
+`vpn { }`. Only the `routing` copy belonged. `render_commands` and `render_json` were always correct.
+`7bf1bd8` removed one of five copies; the remaining three strays are now gone. Removing them exposed a
+second defect in the same gate: `has_dyn` never tested `routing.bfd.peer`, `routing.prefix_list` or
+`routing.route_map`, so a config carrying only those objects rendered no `routing` block at all.
+Covered by `bramble-config::tests::routing_policy_blocks_render_exactly_once`.
 
 - [ ] With one BFD peer, one prefix-list and one route-map configured, `show configuration` prints each block exactly once, under `routing`
 - [ ] The same blocks do not appear under `firewall`, `service` or `vpn`
@@ -209,51 +209,103 @@ rendered no `routing` block at all. Both are covered by
 - [ ] `show configuration commands | match "bfd peer"` prints one line per peer (was already correct — confirm it stays so)
 - [ ] With a BFD peer and no other routing config, `show configuration` still prints a `routing { }` block containing it
 
-### 17.2 Per-tunnel `esp-group` is accepted and ignored
-`ipsec.rs` resolves the ESP group once per peer from `default-esp-group`, before iterating tunnels, so
-`vpn ipsec site-to-site peer <ip> tunnel <id> esp-group <name>` changes nothing.
+### 17.2 Per-tunnel `esp-group`, and every tunnel after the first
+`ipsec.rs` resolves the ESP group once per peer from `default-esp-group` before iterating tunnels, because
+all of a peer's tunnels share one CHILD_SA and therefore one cipher suite. The override could not have
+worked, so `Config::validate` refuses it and names `default-esp-group`; completion no longer offers it.
 
-- [ ] Configure a peer whose `default-esp-group` uses `aes128`/`sha1` and a tunnel overriding it to `aes256`/`sha256`; the installed SA must use the tunnel's group
-- [ ] `show vpn ipsec sa` must report the per-tunnel algorithms, not the peer default
-- [ ] Two tunnels to one peer with different `esp-group` values must install two SAs with different algorithms
-- [ ] Unit test to add: assert the resolved ESP proposal for a tunnel with an override differs from the peer default
+Investigating that turned up a larger defect. The CHILD_SA built its TS payload from `tunnels.first()` and
+installed an XFRM policy only for that pair, so `tunnel 2` and beyond were accepted, rendered, listed by
+`show vpn ipsec` — and carried no traffic. TS payloads now carry every selector (RFC 7296 §3.13) and a
+policy triple is installed per tunnel. Covered by
+`ipsec::tests::every_configured_tunnel_reaches_the_traffic_selectors`,
+`an_sa_with_no_tunnels_falls_back_to_its_scalar_pair`,
+`bramble-config::tests::commit_rejects_a_per_tunnel_esp_group_override` and
+`a_peer_with_several_tunnels_commits_and_round_trips`.
 
-### 17.3 `routing ospfv3 default-information originate` is accepted and ignored
-Declared on `Ospfv3Config`, never read by `ospfv3.rs`.
+- [ ] `set vpn ipsec site-to-site peer <ip> tunnel 1 esp-group <name>` is refused at `commit`, with a message naming `default-esp-group`
+- [ ] `?` and tab completion under `tunnel <id>` no longer offer `esp-group`
+- [ ] **A peer with two tunnels passes traffic on both.** Ping across the second subnet pair; before the fix this failed while the first worked
+- [ ] `ip xfrm policy` lists an in/out/fwd triple per tunnel, all sharing one `reqid` and SPI pair
+- [ ] `ip xfrm state` lists exactly one SA pair for the peer, not one per tunnel
+- [ ] Interop: strongSwan accepts a multi-selector TSi/TSr and narrows as expected
+- [ ] Rekey (CREATE_CHILD_SA) preserves policies for every tunnel, not just the first
 
-- [ ] With the flag set and a default route present, an OSPFv3 neighbour must receive a default route
-- [ ] Unit test to add: assert `Ospfv3Config::default_information_originate` is read on the OSPFv3 path
+### 17.3 `routing ospfv3 default-information originate` was accepted and ignored
+Declared on `Ospfv3Config`, never read by `ospfv3.rs`. It now originates an AS-External-LSA
+(RFC 5340 §A.4.7) with `prefix_len 0`, E-bit set and metric 1, flooded in the LSU that answers an LS
+Request. A receiving Bramble installs `::/0` toward the lowest-metric originator whose link-local it has
+learned, router ID breaking ties.
 
-### 17.4 `scripts/check_schema_readers.py` does not deliver its guarantee
-The check matches field **names** across the whole reader corpus rather than fields on a given struct, and
-counts any `name,` or `name}` as a read. `default_information_originate` is declared on three structs and
-read on two, and the check still reports all 256 fields covered.
+- [ ] With the flag set, an OSPFv3 neighbour receives and installs a default route
+- [ ] `tcpdump` shows an LSA of type `0x4005` carrying a zero-length prefix
+- [ ] With two routers originating the default, every other router in the area picks the same one
+- [ ] Clearing the flag withdraws the default within MaxAge
+- [ ] A non-Bramble neighbour (FRR) accepts the LSA without a checksum or length complaint
 
-- [ ] Make the check struct-aware, or at minimum fail when a field name is declared on more structs than it has distinct reader receivers
-- [ ] After tightening it, re-run against 0.11.6 and triage every new failure before merging the stricter version
-- [ ] Confirm it fails on a deliberately orphaned field added to one struct whose name exists elsewhere
+### 17.4 `scripts/check_schema_readers.py` did not deliver its guarantee
+It matched field **names** across the whole reader corpus rather than fields on a given struct, so
+`default_information_originate` — declared on three structs, read on two — passed. That is why none of
+these defects was caught. It is struct-aware now: a leaf `S.f` counts as read only when one reader file
+mentions both `.f` and a field name holding an `S`. It covers 286 leaf fields, against a name count of 256.
+
+- [x] Struct-aware, and verified to fail on the original orphan: stubbing out the OSPFv3 read reports `Ospfv3Config.default_information_originate`
+- [x] A full run against the fixed tree is clean, with one documented exception in `ALLOW_PINNED_FIELDS` (`IpsecAuthConfig.mode`, which `apply_set` pins to its only implemented value)
+- [ ] Add a deliberately orphaned field to one struct whose name exists elsewhere and confirm CI goes red
 
 ### 17.5 OSPFv3 interface binding and Interface ID
-- [ ] Interfaces are joined once before the main loop; add an interface after `brambled` starts and confirm it is never used, then confirm the fix picks it up within one re-scan interval
-- [ ] Every Hello carries `interface_id: 1`; with two OSPFv3 interfaces toward one neighbour, confirm the collision, then confirm unique IDs after the fix
-- [ ] OSPFv2's 15-second re-scan is the model to follow
+Interfaces were joined to `ff02::5` once before the main loop, so one appearing later never received its
+neighbour's hellos. The join is re-checked every hello tick and re-issued when an interface appears or its
+index changes. The Hello's Interface ID was the constant `1`; it is the kernel ifindex now, matching what
+the Router-LSA and Link-LSA already advertised, and neighbour Interface IDs are echoed from their hellos
+instead of assumed.
 
-### 17.6 ACME state is not persistent and keys are world-readable
-`state_dir` defaults to `/var/lib/bramble/acme` on the initramfs tmpfs; only `/config` persists.
+- [ ] Add an OSPFv3 interface after `brambled` starts; an adjacency forms within one hello interval, without a restart
+- [ ] `joined ff02::5 on <if> (ifindex N)` appears once per interface, not once per tick
+- [ ] Two OSPFv3 interfaces toward one neighbour carry distinct Interface IDs in their hellos
+- [ ] Flap an interface and confirm the join is re-issued on the new index
+- [ ] A Router-LSA's `neighbor_interface_id` matches what the neighbour advertises
 
-- [ ] Issue a staging certificate, reboot, and confirm a *new* account key and certificate are created rather than the cached pair being loaded
-- [ ] Set `state-dir /config/acme`, reboot, and confirm `loaded cached ACME certificate` appears in the log
-- [ ] `ls -l` the state directory: `account.pkcs8` and `key.pem` must not be world-readable
-- [ ] Count issuances against Let's Encrypt's 5-per-week duplicate-certificate limit before testing on a real domain; use `staging true`
+### 17.6 ACME state was not persistent and keys were world-readable
+`state_dir` defaulted to `/var/lib/bramble/acme` on the initramfs tmpfs; only `/config` persists. The
+default is `/config/acme` now, and the account key and `key.pem` are created `0600` inside a `0700`
+directory, with the mode reset on every write so a key from an older build is repaired in place.
 
-### 17.7 Conntrack sync is unauthenticated
-No HMAC, no encryption, and received entries are injected into the kernel conntrack table.
+- [ ] Issue a staging certificate, reboot, and confirm `loaded cached ACME certificate` appears — no new account key, no re-issue
+- [ ] `ls -l /config/acme`: directory `0700`, `account.pkcs8` and `key.pem` `0600`; `cert.pem` may stay world-readable
+- [ ] Upgrade a box whose keys are already `0644` and confirm the next renewal repairs the mode
+- [ ] Confirm `/config/acme` survives a firmware slot switch
+- [ ] Use `staging true` throughout; Let's Encrypt allows 5 duplicate certificates per week
 
-- [ ] From a third host on the sync interface, send a crafted update and confirm it is accepted (demonstrates the exposure)
-- [ ] Confirm the documented mitigation works: sync on a dedicated point-to-point link with a firewall rule permitting the port only from the peer address
+### 17.7 Conntrack sync was unauthenticated
+There was no HMAC and no source check, and received entries were injected straight into the kernel
+conntrack table — a forged `ESTABLISHED` entry walks through a stateful policy. The wire format is now v2:
+`magic | version | count | unix seconds | records | HMAC-SHA256`. A batch is dropped unless it arrives from
+the configured `peer-address`, verifies against the shared secret, and carries a timestamp within 30
+seconds. v1 batches are refused outright rather than accepted for compatibility, since accepting them
+would let anyone reopen the hole by sending a 1 in the version byte. `Config::validate` refuses to enable
+sync without `secret` (16 characters minimum) and `peer-address`, and the daemon refuses to bind without a
+secret. Covered by `conntrack_sync::tests::a_batch_signed_with_the_wrong_secret_is_rejected`,
+`tampering_with_an_authenticated_batch_is_rejected`, `a_replayed_batch_expires`,
+`an_unauthenticated_v1_batch_is_refused`, and two `bramble-config` tests.
 
-### 17.8 FQDN objects are IPv4-only
-The resolver keeps `A` records and discards `AAAA`.
+- [ ] From a third host on the sync interface, send a crafted v1 and a crafted v2 batch; both are dropped, and logged at most once a minute per reason
+- [ ] Sync between two correctly configured peers still replicates sessions — `show conntrack-sync` counters rise on both
+- [ ] `show conntrack-sync` reports `auth : HMAC-SHA256 (shared secret set)`
+- [ ] Skew one peer's clock by 60 seconds; batches are dropped as stale, with the clock hint in the log
+- [ ] Mismatched secrets report `authentication failed`, not silence
+- [ ] `show configuration` prints `secret "********"`; `show configuration commands` prints the real value
+- [ ] An existing 0.11.6 config that enables sync without a secret fails to commit on upgrade, with a message saying why
 
-- [ ] A rule naming an IPv6-only host must be confirmed never to match
-- [ ] A dual-stack host must be confirmed to match on IPv4 only, leaving the v6 path of that rule unfiltered
+### 17.8 FQDN objects were IPv4-only
+The resolver kept `A` records and discarded `AAAA`, so a rule naming a dual-stack host matched over IPv4
+and left the v6 path open. `AAAA` records are kept now, as `/128` entries. The same parser fix covers
+external dynamic lists, which discarded every IPv6 line in a downloaded list — Spamhaus publishes DROPv6.
+Covered by `edl::tests::parse_edl_text_keeps_both_families` and
+`parse_edl_text_rejects_out_of_range_prefixes`.
+
+- [ ] A rule naming a dual-stack host matches over IPv6 as well as IPv4
+- [ ] A rule naming an IPv6-only host matches at all
+- [ ] `nft list ruleset` shows `/128` rules in the `obj_fqdn_<name>_s` / `_d` chains
+- [ ] Load an EDL containing IPv6 prefixes and confirm they are installed
+- [ ] A large IPv4 EDL still uses the packed set rather than per-address rules — the v6 path must not have changed v4 performance

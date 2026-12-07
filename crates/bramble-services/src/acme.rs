@@ -23,7 +23,10 @@ use crate::syslog::LogRingBuffer;
 
 const LETS_ENCRYPT_PROD: &str = "https://acme-v02.api.letsencrypt.org/directory";
 const LETS_ENCRYPT_STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
-const DEFAULT_STATE_DIR: &str = "/var/lib/bramble/acme";
+/// `/config` is the only partition that survives a reboot: everything else lives in the
+/// initramfs tmpfs. Keeping ACME state anywhere else means a fresh account key and a fresh
+/// certificate on every boot, and Let's Encrypt allows only 5 duplicate certificates per week.
+const DEFAULT_STATE_DIR: &str = "/config/acme";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AcmeSnapshot {
@@ -430,13 +433,51 @@ fn post_jws(
     Ok((text, location))
 }
 
+/// Create a directory that only root may traverse. The account key and the leaf private key
+/// live here; the default mode would leave them world-readable.
+fn create_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("create state_dir {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("chmod 0700 {}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// Write a private key with mode 0600. The file is created with the mode already set, so the
+/// key is never world-readable even briefly.
+#[cfg(unix)]
+fn write_secret(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    f.write_all(bytes)
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    // `.mode()` applies only when the file is created. A key written by an older build keeps
+    // its 0644 until something resets it, so reset it on every write.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("chmod 0600 {}: {e}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn write_secret(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 fn provision_certificate_blocking(
     cfg: &AcmeConfig,
     status: &AcmeStatus,
     state_dir: &Path,
 ) -> Result<(String, String), String> {
-    std::fs::create_dir_all(state_dir)
-        .map_err(|e| format!("create state_dir {}: {e}", state_dir.display()))?;
+    create_private_dir(state_dir)?;
 
     let acct_path = state_dir.join("account.pkcs8");
     let rng = SystemRandom::new();
@@ -444,7 +485,7 @@ fn provision_certificate_blocking(
         std::fs::read(&acct_path).map_err(|e| format!("read account key: {e}"))?
     } else {
         let k = generate_ecdsa_p256_pkcs8()?;
-        std::fs::write(&acct_path, &k).map_err(|e| format!("write account key: {e}"))?;
+        write_secret(&acct_path, &k)?;
         k
     };
     let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &acct_pkcs8, &rng)
@@ -580,10 +621,10 @@ fn provision_certificate_blocking(
     let (cert_pem, _) = post_jws(&agent, &kp, &cert_url, &mut nonce, Some(&kid), None)?;
     let key_pem = encode_pem("PRIVATE KEY", &leaf_pkcs8);
 
+    // The certificate is public; the key it belongs to is not.
     std::fs::write(state_dir.join("cert.pem"), &cert_pem)
         .map_err(|e| format!("write cert.pem: {e}"))?;
-    std::fs::write(state_dir.join("key.pem"), &key_pem)
-        .map_err(|e| format!("write key.pem: {e}"))?;
+    write_secret(&state_dir.join("key.pem"), key_pem.as_bytes())?;
     Ok((cert_pem, key_pem))
 }
 

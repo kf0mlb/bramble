@@ -20,6 +20,11 @@ pub const LSA_NETWORK: u16 = 0x2002;
 pub const LSA_LINK: u16 = 0x0008;
 pub const LSA_INTRA_AREA_PREFIX: u16 = 0x2009;
 pub const LSA_AS_EXTERNAL: u16 = 0x4005;
+/// RFC 2328 sec 3.3 MaxAge, carried into OSPFv3 unchanged: an LSA at this age is a withdrawal.
+pub const MAX_LSA_AGE: u16 = 3600;
+/// Cost advertised with an originated default route. Matches the OSPFv2 path, which also
+/// originates the default with metric 1.
+pub const DEFAULT_ORIGINATE_METRIC: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -437,6 +442,87 @@ pub fn decode_intra_prefix_lsa(raw: &[u8]) -> Option<Ospfv3IntraPrefixLsa> {
     })
 }
 
+/// AS-External-LSA (RFC 5340 sec A.4.7). Bramble originates exactly one, for the default
+/// route, when `routing ospfv3 default-information originate` is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ospfv3AsExternalLsa {
+    pub header: Ospfv3LsaHeader,
+    /// E bit (bit 6 of the flags octet): set means a type-2 metric, comparable across ASes.
+    pub e_bit: bool,
+    /// 24-bit metric.
+    pub metric: u32,
+    pub prefix_len: u8,
+    pub prefix_options: u8,
+    pub referenced_ls_type: u16,
+    pub addr: Ipv6Addr,
+}
+
+pub fn encode_as_external_lsa(lsa: &Ospfv3AsExternalLsa) -> Vec<u8> {
+    let words = usize::from(lsa.prefix_len).div_ceil(32);
+    let mut out = Vec::with_capacity(28 + words * 4);
+    out.extend_from_slice(&encode_lsa_header(&lsa.header));
+    // Flags octet then a 24-bit metric. F and T are left clear: no forwarding address and no
+    // external route tag follow, which is what a plain default origination needs.
+    out.push(if lsa.e_bit { 0x40 } else { 0x00 });
+    let m = lsa.metric & 0x00ff_ffff;
+    out.extend_from_slice(&[(m >> 16) as u8, (m >> 8) as u8, m as u8]);
+    out.push(lsa.prefix_len);
+    out.push(lsa.prefix_options);
+    out.extend_from_slice(&lsa.referenced_ls_type.to_be_bytes());
+    out.extend_from_slice(&lsa.addr.octets()[..words * 4]);
+    stamp_lsa_len_and_checksum(&mut out);
+    out
+}
+
+pub fn decode_as_external_lsa(raw: &[u8]) -> Option<Ospfv3AsExternalLsa> {
+    let header = decode_lsa_header(raw)?;
+    if raw.len() < 28 || header.ls_type != LSA_AS_EXTERNAL {
+        return None;
+    }
+    let e_bit = raw[20] & 0x40 != 0;
+    let metric = u32::from_be_bytes([0, raw[21], raw[22], raw[23]]);
+    let prefix_len = raw[24];
+    let prefix_options = raw[25];
+    let referenced_ls_type = u16::from_be_bytes([raw[26], raw[27]]);
+    let words = usize::from(prefix_len).div_ceil(32);
+    let byte_len = words * 4;
+    if byte_len > 16 || 28 + byte_len > raw.len() {
+        return None;
+    }
+    let mut octs = [0u8; 16];
+    octs[..byte_len].copy_from_slice(&raw[28..28 + byte_len]);
+    Some(Ospfv3AsExternalLsa {
+        header,
+        e_bit,
+        metric,
+        prefix_len,
+        prefix_options,
+        referenced_ls_type,
+        addr: Ipv6Addr::from(octs),
+    })
+}
+
+/// The one AS-External-LSA Bramble originates: a type-2 default route.
+pub fn default_origination_lsa(rid: Ipv4Addr, metric: u32) -> Ospfv3AsExternalLsa {
+    Ospfv3AsExternalLsa {
+        header: Ospfv3LsaHeader {
+            ls_age: 1,
+            ls_type: LSA_AS_EXTERNAL,
+            link_state_id: 0,
+            adv_router: rid,
+            ls_seq: 0x8000_0001,
+            checksum: 0,
+            length: 0,
+        },
+        e_bit: true,
+        metric,
+        prefix_len: 0,
+        prefix_options: 0,
+        referenced_ls_type: 0,
+        addr: Ipv6Addr::UNSPECIFIED,
+    }
+}
+
 pub fn encode_ospfv3_dd(dd: &Ospfv3Dd) -> Vec<u8> {
     let mut out = Vec::with_capacity(12 + dd.headers.len() * 20);
     out.push(0);
@@ -730,24 +816,29 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
         };
         let _ = sock.set_nonblocking(true);
         let _ = sock.set_multicast_hops_v6(1);
-        for (aid_str, area_cfg) in &o3.area {
-            let _ = aid_str;
-            for ifname in &area_cfg.interface {
-                let c_if = std::ffi::CString::new(ifname.as_str()).ok();
-                if let Some(c) = c_if {
-                    let idx = unsafe { libc::if_nametoindex(c.as_ptr()) };
-                    if idx != 0 {
-                        let _ = sock.join_multicast_v6(&ALL_SPF_ROUTERS_V6, idx);
-                    }
-                }
-            }
-        }
+
+        // Joining ff02::5 once at start would bind only the interfaces that already existed.
+        // A PPPoE link coming up, a DHCP lease arriving, or a VLAN created after boot would
+        // never be joined, so its neighbour's hellos would never reach us. Re-check on every
+        // hello tick instead, and re-join when an interface appears or its index changes.
+        let mut joined: BTreeMap<String, u32> = BTreeMap::new();
+        let if_index = |ifname: &str| -> u32 {
+            std::ffi::CString::new(ifname)
+                .map(|c| unsafe { libc::if_nametoindex(c.as_ptr()) })
+                .unwrap_or(0)
+        };
 
         let mut last_hello = Instant::now() - Duration::from_secs(15);
         let mut buf = [0u8; 4096];
         let mut lsdb = Ospfv3Lsdb::default();
         let mut installed_v6: BTreeMap<(Ipv6Addr, u8), Ipv6Addr> = BTreeMap::new();
         let mut nbr_ifaces: BTreeMap<Ipv4Addr, u32> = BTreeMap::new();
+        // The Interface ID each neighbour advertises in its hellos. RFC 5340 sec A.4.3 wants
+        // this echoed in our Router-LSA, not a constant.
+        let mut nbr_iface_ids: BTreeMap<Ipv4Addr, u32> = BTreeMap::new();
+        // Routers advertising a default route in an AS-External-LSA, with the metric. Keyed by
+        // (area, advertising router) so a withdrawal by one of them does not drop the others.
+        let mut ext_defaults: BTreeMap<(u32, Ipv4Addr), u32> = BTreeMap::new();
         let mut dd_seq_counter = 100u32;
 
         let send_v6 = |pkt: &[u8], dst_v6: Ipv6Addr, scope_id: u32| {
@@ -773,11 +864,36 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                 for (aid_str, area_cfg) in &o3.area {
                     let aid = parse_area_id(aid_str);
                     for ifname in &area_cfg.interface {
+                        let idx = if_index(ifname.as_str());
+                        if idx == 0 {
+                            joined.remove(ifname);
+                            continue;
+                        }
+                        if joined.get(ifname) != Some(&idx) {
+                            match sock.join_multicast_v6(&ALL_SPF_ROUTERS_V6, idx) {
+                                Ok(()) => {
+                                    joined.insert(ifname.clone(), idx);
+                                    logger.info(
+                                        "ospfv3",
+                                        format!("joined ff02::5 on {ifname} (ifindex {idx})"),
+                                    );
+                                }
+                                Err(e) => {
+                                    logger.warn(
+                                        "ospfv3",
+                                        format!("ff02::5 join failed on {ifname}: {e}"),
+                                    );
+                                }
+                            }
+                        }
                         if o3.passive_interface.contains(ifname) {
                             continue;
                         }
                         let hello = Ospfv3Hello {
-                            interface_id: 1,
+                            // RFC 5340 sec A.3.2: the Interface ID must be unique among this
+                            // router's interfaces. The kernel ifindex already is, and it is
+                            // what the Router-LSA and Link-LSA advertise, so the three agree.
+                            interface_id: idx,
                             rtr_priority: 1,
                             options: [0x00, 0x00, 0x13], // V6 | E | R
                             hello_interval: 10,
@@ -798,10 +914,7 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                             Ipv6Addr::UNSPECIFIED,
                             ALL_SPF_ROUTERS_V6,
                         );
-                        let scope_id = std::ffi::CString::new(ifname.as_str())
-                            .map(|c| unsafe { libc::if_nametoindex(c.as_ptr()) })
-                            .unwrap_or(0);
-                        send_v6(&pkt, ALL_SPF_ROUTERS_V6, scope_id);
+                        send_v6(&pkt, ALL_SPF_ROUTERS_V6, idx);
                     }
                 }
                 last_hello = Instant::now();
@@ -831,6 +944,7 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                 match hdr.pkt_type {
                     1 => {
                         if let Some(hello) = decode_ospfv3_hello(body) {
+                            nbr_iface_ids.insert(hdr.router_id, hello.interface_id);
                             let seen_us = hello.neighbors.contains(&rid);
                             let new_state = if seen_us { "ExStart" } else { "Init" };
                             {
@@ -939,7 +1053,10 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 link_type: 1,
                                 metric: 10,
                                 interface_id: ifidx,
-                                neighbor_interface_id: 1,
+                                neighbor_interface_id: nbr_iface_ids
+                                    .get(&n_rid)
+                                    .copied()
+                                    .unwrap_or(ifidx),
                                 neighbor_router_id: n_rid,
                             })
                             .collect();
@@ -963,9 +1080,19 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                             area_id: hdr.area_id,
                             instance_id: 0,
                         };
+                        // `routing ospfv3 default-information originate` was accepted,
+                        // rendered and tab-completed while nothing ever read it. Flood the
+                        // default alongside the Router-LSA that the request asked for.
+                        let mut lsas = vec![rlsa];
+                        if o3.default_information_originate {
+                            lsas.push(encode_as_external_lsa(&default_origination_lsa(
+                                rid,
+                                DEFAULT_ORIGINATE_METRIC,
+                            )));
+                        }
                         let lsu_pkt = encode_ospfv3_packet(
                             &lsu_hdr,
-                            &encode_ospfv3_lsu(&[rlsa]),
+                            &encode_ospfv3_lsu(&lsas),
                             Ipv6Addr::UNSPECIFIED,
                             src_v6,
                         );
@@ -993,6 +1120,20 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                             lsdb.intra_prefixes.insert((hdr.area_id, ipfx.ref_adv_router), ipfx.prefixes);
                                         }
                                     }
+                                    LSA_AS_EXTERNAL => {
+                                        if let Some(ext) = decode_as_external_lsa(&raw) {
+                                            // Only a default origination is honoured; Bramble
+                                            // does not redistribute arbitrary externals.
+                                            let key = (hdr.area_id, lh.adv_router);
+                                            if ext.prefix_len == 0 {
+                                                if lh.ls_age >= MAX_LSA_AGE {
+                                                    ext_defaults.remove(&key);
+                                                } else {
+                                                    ext_defaults.insert(key, ext.metric);
+                                                }
+                                            }
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
@@ -1018,7 +1159,25 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 n.state = "Full".into();
                             }
                         }
-                        let desired = lsdb.compute_spf(hdr.area_id, rid);
+                        let mut desired = lsdb.compute_spf(hdr.area_id, rid);
+                        // Install ::/0 toward whichever default originator in this area has
+                        // the lowest metric and a link-local address we have actually learned.
+                        // Router ID breaks ties, so every router in the area picks the same one.
+                        let mut best: Option<(u32, Ipv4Addr)> = None;
+                        for (&(area, adv), &metric) in &ext_defaults {
+                            if area != hdr.area_id {
+                                continue;
+                            }
+                            match best {
+                                Some((bm, badv)) if (bm, badv) <= (metric, adv) => {}
+                                _ => best = Some((metric, adv)),
+                            }
+                        }
+                        if let Some((_, adv)) = best
+                            && let Some(&gw) = lsdb.link_locals.get(&(hdr.area_id, adv))
+                        {
+                            desired.insert((Ipv6Addr::UNSPECIFIED, 0), gw);
+                        }
                         for (pfx, gw) in &installed_v6 {
                             if desired.get(pfx) != Some(gw) {
                                 let _ = bramble_dataplane::withdraw_dynamic_route_async(

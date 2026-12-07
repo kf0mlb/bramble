@@ -412,7 +412,9 @@ fn build_sk_packet(
 }
 
 /// Build IKEv2 Traffic Selector payload body (`TSi` or `TSr`) for a single CIDR.
-pub fn build_ts_body(cidr: &str) -> Option<Vec<u8>> {
+/// Encode one traffic selector (RFC 7296 sec 3.13.1), without the surrounding TS payload
+/// header. Returns `None` when `cidr` does not parse.
+fn encode_one_ts(cidr: &str) -> Option<Vec<u8>> {
     let (ip_s, pfx_s) = cidr.split_once('/')?;
     let ip: IpAddr = ip_s.parse().ok()?;
     let pfx: u8 = pfx_s.parse().ok()?;
@@ -445,9 +447,7 @@ pub fn build_ts_body(cidr: &str) -> Option<Vec<u8>> {
             )
         }
     };
-    let mut out = Vec::with_capacity(4 + ts_len as usize);
-    out.push(1); // 1 TS
-    out.extend_from_slice(&[0u8; 3]);
+    let mut out = Vec::with_capacity(ts_len as usize);
     out.push(ts_type);
     out.push(0); // IP protocol = any
     out.extend_from_slice(&ts_len.to_be_bytes());
@@ -456,6 +456,33 @@ pub fn build_ts_body(cidr: &str) -> Option<Vec<u8>> {
     out.extend_from_slice(&start);
     out.extend_from_slice(&end);
     Some(out)
+}
+
+/// Build a TS payload body carrying one selector.
+pub fn build_ts_body(cidr: &str) -> Option<Vec<u8>> {
+    let ts = encode_one_ts(cidr)?;
+    let mut out = Vec::with_capacity(4 + ts.len());
+    out.push(1);
+    out.extend_from_slice(&[0u8; 3]);
+    out.extend_from_slice(&ts);
+    Some(out)
+}
+
+/// Build a TS payload body carrying every configured selector for one side of the peer.
+///
+/// A peer with `tunnel 1` and `tunnel 2` used to propose only the first: the TS payload was
+/// built from a single prefix, so the second tunnel was accepted, rendered and listed by
+/// `show vpn ipsec` while never being negotiated or installed. RFC 7296 sec 3.13 lets one
+/// CHILD_SA carry several selectors, which is what a multi-subnet site-to-site needs.
+pub fn build_ts_body_multi(cidrs: &[String]) -> Vec<u8> {
+    let encoded: Vec<Vec<u8>> = cidrs.iter().filter_map(|c| encode_one_ts(c)).collect();
+    let mut out = Vec::with_capacity(4 + encoded.iter().map(Vec::len).sum::<usize>());
+    out.push(encoded.len().min(255) as u8);
+    out.extend_from_slice(&[0u8; 3]);
+    for ts in encoded.iter().take(255) {
+        out.extend_from_slice(ts);
+    }
+    out
 }
 
 /// Build an IKEv2 ID payload body (`ID_IPV4_ADDR` or `ID_FQDN`).
@@ -518,6 +545,9 @@ struct ActiveSa {
     spi_out: u32,
     local_prefix: String,
     remote_prefix: String,
+    /// Every configured tunnel for this peer, in rule order. The CHILD_SA proposes all of
+    /// them as traffic selectors and installs an XFRM policy pair for each.
+    tunnels: Vec<(String, String)>,
     /// Our own IKE_SA_INIT message, verbatim.
     init_pkt: Vec<u8>,
     /// The peer's IKE_SA_INIT message, verbatim.
@@ -540,6 +570,35 @@ struct ActiveSa {
     ike_rekey_ni: Vec<u8>,
     ike_rekey_spi_i: [u8; 8],
     ike_rekey_msg_id: Option<u32>,
+}
+
+impl ActiveSa {
+    /// Local selectors for the TS payload. Falls back to the scalar pair so an SA built
+    /// before any tunnel resolved still proposes something coherent.
+    fn locals(&self) -> Vec<String> {
+        if self.tunnels.is_empty() {
+            vec![self.local_prefix.clone()]
+        } else {
+            self.tunnels.iter().map(|(l, _)| l.clone()).collect()
+        }
+    }
+
+    fn remotes(&self) -> Vec<String> {
+        if self.tunnels.is_empty() {
+            vec![self.remote_prefix.clone()]
+        } else {
+            self.tunnels.iter().map(|(_, r)| r.clone()).collect()
+        }
+    }
+
+    /// Every (local, remote) pair the kernel needs an XFRM policy for.
+    fn tunnel_pairs(&self) -> Vec<(String, String)> {
+        if self.tunnels.is_empty() {
+            vec![(self.local_prefix.clone(), self.remote_prefix.clone())]
+        } else {
+            self.tunnels.clone()
+        }
+    }
 }
 
 /// Verify the peer's IKE_AUTH payload and identity.
@@ -770,8 +829,7 @@ fn install_tunnel_xfrm_with_pfs(
     esp_enc: EncAlg,
     esp_hash: HashAlg,
     ike_hash: HashAlg,
-    local_pfx: &str,
-    remote_pfx: &str,
+    tunnels: &[(String, String)],
     spi_in: u32,
     spi_out: u32,
     keys: &Ikev2Keys,
@@ -782,12 +840,6 @@ fn install_tunnel_xfrm_with_pfs(
     encap_ports: Option<(u16, u16)>,
     logger: &LogRingBuffer,
 ) {
-    let Some((lnet, lplen)) = parse_cidr(local_pfx) else {
-        return;
-    };
-    let Some((rnet, rplen)) = parse_cidr(remote_pfx) else {
-        return;
-    };
     let (ei, ai, er, ar) =
         derive_child_sa_keys_pfs(ike_hash, esp_enc, &keys.sk_d, g_ir_pfs, ni, nr);
     let (out_ek, out_ak, in_ek, in_ak) = if is_initiator {
@@ -847,29 +899,46 @@ fn install_tunnel_xfrm_with_pfs(
         return;
     }
 
-    for dir in [XFRM_POLICY_OUT, XFRM_POLICY_IN, XFRM_POLICY_FWD] {
-        let (ts, td) = if dir == XFRM_POLICY_OUT {
-            (peer.local_ip, peer.remote_ip)
-        } else {
-            (peer.remote_ip, peer.local_ip)
-        };
-        let pol = XfrmPolicySpec {
-            dir,
-            local_net: lnet,
-            local_prefix: lplen,
-            remote_net: rnet,
-            remote_prefix: rplen,
-            tunnel_src: ts,
-            tunnel_dst: td,
-            reqid,
-            priority: 1000,
-        };
-        if let Err(e) = xfrm::upsert_policy(&pol) {
+    // One SA pair carries every tunnel of this peer; each tunnel needs its own policy triple.
+    // Installing only the first pair is what left `tunnel 2` and beyond inert.
+    for (local_pfx, remote_pfx) in tunnels {
+        let (Some((lnet, lplen)), Some((rnet, rplen))) =
+            (parse_cidr(local_pfx), parse_cidr(remote_pfx))
+        else {
             logger.log(
                 SyslogLevel::Warning,
                 "ipsec",
-                format!("XFRM policy install failed for {}: {e}", peer.name),
+                format!(
+                    "{}: skipping tunnel {local_pfx} <-> {remote_pfx}: unparsable prefix",
+                    peer.name
+                ),
             );
+            continue;
+        };
+        for dir in [XFRM_POLICY_OUT, XFRM_POLICY_IN, XFRM_POLICY_FWD] {
+            let (ts, td) = if dir == XFRM_POLICY_OUT {
+                (peer.local_ip, peer.remote_ip)
+            } else {
+                (peer.remote_ip, peer.local_ip)
+            };
+            let pol = XfrmPolicySpec {
+                dir,
+                local_net: lnet,
+                local_prefix: lplen,
+                remote_net: rnet,
+                remote_prefix: rplen,
+                tunnel_src: ts,
+                tunnel_dst: td,
+                reqid,
+                priority: 1000,
+            };
+            if let Err(e) = xfrm::upsert_policy(&pol) {
+                logger.log(
+                    SyslogLevel::Warning,
+                    "ipsec",
+                    format!("XFRM policy install failed for {}: {e}", peer.name),
+                );
+            }
         }
     }
 }
@@ -949,11 +1018,12 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                 pkt.extend_from_slice(&pl_bytes);
                 let _ = sock500.send_to(&pkt, SocketAddr::new(p.remote_ip, 500));
 
-                let (lp, rp) = p
+                let sa_tunnels: Vec<(String, String)> = p
                     .tunnels
-                    .first()
+                    .iter()
                     .map(|(_, l, r)| (l.clone(), r.clone()))
-                    .unwrap_or_default();
+                    .collect();
+                let (lp, rp) = sa_tunnels.first().cloned().unwrap_or_default();
                 active.insert(
                     p.name.clone(),
                     ActiveSa {
@@ -975,6 +1045,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         spi_out: 0,
                         local_prefix: lp,
                         remote_prefix: rp,
+                        tunnels: sa_tunnels,
                         init_pkt: pkt,
                         peer_init_pkt: Vec::new(),
                         ni,
@@ -1013,8 +1084,8 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         let new_spi = u32::from_be_bytes(new_spi_b);
                         let esp_sa = build_ikev2_sa_body_multi(3, &new_spi_b, &p.esp_proposals);
                         let notify = build_rekey_notify_body(3, &sa.spi_in.to_be_bytes());
-                        let tsi = build_ts_body(&sa.local_prefix).unwrap_or_default();
-                        let tsr = build_ts_body(&sa.remote_prefix).unwrap_or_default();
+                        let tsi = build_ts_body_multi(&sa.locals());
+                        let tsr = build_ts_body_multi(&sa.remotes());
                         let mut pls = vec![
                             (PL_NOTIFY, notify),
                             (PL_SA, esp_sa),
@@ -1220,11 +1291,12 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                     resp.extend_from_slice(&pl_bytes);
                     let _ = sock.send_to(&resp, src);
 
-                    let (lp, rp) = peer
+                    let sa_tunnels: Vec<(String, String)> = peer
                         .tunnels
-                        .first()
+                        .iter()
                         .map(|(_, l, r)| (l.clone(), r.clone()))
-                        .unwrap_or_default();
+                        .collect();
+                    let (lp, rp) = sa_tunnels.first().cloned().unwrap_or_default();
                     active.insert(
                         peer.name.clone(),
                         ActiveSa {
@@ -1238,6 +1310,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             spi_out: 0,
                             local_prefix: lp,
                             remote_prefix: rp,
+                            tunnels: sa_tunnels,
                             init_pkt: resp,
                             peer_init_pkt: raw.to_vec(),
                             ni,
@@ -1318,8 +1391,8 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                     auth_body.extend_from_slice(&auth_sig);
 
                     let esp_sa = build_ikev2_sa_body_multi(3, &spi_in_b, &peer.esp_proposals);
-                    let tsi = build_ts_body(&sa.local_prefix).unwrap_or_default();
-                    let tsr = build_ts_body(&sa.remote_prefix).unwrap_or_default();
+                    let tsi = build_ts_body_multi(&sa.locals());
+                    let tsr = build_ts_body_multi(&sa.remotes());
                     if let Some(pkt) = build_sk_packet(
                         sa.spi_i,
                         sa.spi_r,
@@ -1422,8 +1495,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         sa.negotiated_esp_enc,
                         sa.negotiated_esp_hash,
                         sa.negotiated_hash,
-                        &sa.local_prefix,
-                        &sa.remote_prefix,
+                        &sa.tunnel_pairs(),
                         sa.spi_in,
                         sa.spi_out,
                         &sa.keys,
@@ -1460,8 +1532,8 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             sa.negotiated_esp_hash,
                             None,
                         );
-                        let tsi = build_ts_body(&sa.local_prefix).unwrap_or_default();
-                        let tsr = build_ts_body(&sa.remote_prefix).unwrap_or_default();
+                        let tsi = build_ts_body_multi(&sa.locals());
+                        let tsr = build_ts_body_multi(&sa.remotes());
                         if let Some(pkt) = build_sk_packet(
                             sa.spi_i,
                             sa.spi_r,
@@ -1592,8 +1664,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                                 sa.negotiated_esp_enc,
                                 sa.negotiated_esp_hash,
                                 sa.negotiated_hash,
-                                &sa.local_prefix,
-                                &sa.remote_prefix,
+                                &sa.tunnel_pairs(),
                                 sa.spi_in,
                                 sa.spi_out,
                                 &sa.keys,
@@ -1618,8 +1689,8 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                                 matched_esp.hash,
                                 ke_resp.as_ref().map(|(dg, _)| *dg),
                             );
-                            let tsi = build_ts_body(&sa.local_prefix).unwrap_or_default();
-                            let tsr = build_ts_body(&sa.remote_prefix).unwrap_or_default();
+                            let tsi = build_ts_body_multi(&sa.locals());
+                            let tsr = build_ts_body_multi(&sa.remotes());
                             let mut resp_pls = vec![(PL_SA, esp_sa), (PL_NONCE, nr_new)];
                             if let Some((_, ke)) = ke_resp {
                                 resp_pls.push((PL_KE, ke));
@@ -1769,8 +1840,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                                     sa.negotiated_esp_enc,
                                     sa.negotiated_esp_hash,
                                     sa.negotiated_hash,
-                                    &sa.local_prefix,
-                                    &sa.remote_prefix,
+                                    &sa.tunnel_pairs(),
                                     sa.spi_in,
                                     sa.spi_out,
                                     &sa.keys,
@@ -2102,6 +2172,10 @@ mod tests {
             spi_out: 0x2000,
             local_prefix: "10.0.0.0/24".into(),
             remote_prefix: "10.0.1.0/24".into(),
+            tunnels: vec![
+                ("10.0.0.0/24".into(), "10.0.1.0/24".into()),
+                ("10.0.2.0/24".into(), "10.0.3.0/24".into()),
+            ],
             init_pkt: b"our-sa-init".to_vec(),
             peer_init_pkt: b"their-sa-init".to_vec(),
             ni,
@@ -2168,6 +2242,47 @@ mod tests {
         let pls = initiator_auth_payloads(&sa, &peer.psk, "203.0.113.250");
         let err = verify_peer_auth(&peer, &sa, &pls).unwrap_err();
         assert!(err.contains("remote-id"), "unexpected error: {err}");
+    }
+
+    /// Every tunnel of a peer has to reach the wire. The TS payload used to be built from a
+    /// single prefix, so `tunnel 2` and beyond were accepted, rendered, listed by
+    /// `show vpn ipsec` -- and never negotiated or installed.
+    #[test]
+    fn every_configured_tunnel_reaches_the_traffic_selectors() {
+        let sa = responder_sa();
+        assert_eq!(sa.locals(), vec!["10.0.0.0/24", "10.0.2.0/24"]);
+        assert_eq!(sa.remotes(), vec!["10.0.1.0/24", "10.0.3.0/24"]);
+        assert_eq!(sa.tunnel_pairs().len(), 2);
+
+        let tsi = build_ts_body_multi(&sa.locals());
+        assert_eq!(tsi[0], 2, "the TS payload must declare two selectors");
+        // 4-byte payload header, then one 16-byte IPv4 selector per tunnel.
+        assert_eq!(tsi.len(), 4 + 2 * 16);
+        // Second selector starts at 10.0.2.0 and ends at 10.0.2.255.
+        assert_eq!(&tsi[28..32], &[10, 0, 2, 0]);
+        assert_eq!(&tsi[32..36], &[10, 0, 2, 255]);
+
+        // One selector still encodes exactly as the single-prefix builder did, so an existing
+        // peer sees no change on the wire.
+        let one = vec!["10.0.0.0/24".to_string()];
+        assert_eq!(
+            build_ts_body_multi(&one),
+            build_ts_body("10.0.0.0/24").expect("valid cidr")
+        );
+    }
+
+    /// An SA built before any tunnel resolved still has to propose something coherent rather
+    /// than an empty selector list, which a peer would reject outright.
+    #[test]
+    fn an_sa_with_no_tunnels_falls_back_to_its_scalar_pair() {
+        let mut sa = responder_sa();
+        sa.tunnels.clear();
+        assert_eq!(sa.locals(), vec!["10.0.0.0/24"]);
+        assert_eq!(sa.remotes(), vec!["10.0.1.0/24"]);
+        assert_eq!(
+            sa.tunnel_pairs(),
+            vec![("10.0.0.0/24".to_string(), "10.0.1.0/24".to_string())]
+        );
     }
 
     #[test]

@@ -107,7 +107,7 @@ Router Advertisement (RFC 4861, RFC 8106 RDNSS) and the DHCPv6-PD client (RFC 84
 > [!NOTE]
 > Earlier releases accepted `routing ipv6 ra` and `routing ipv6 dhcpv6-pd`, rendered them, and never transmitted a packet. If you are reading this against a build older than 0.11.0, that caveat still applies.
 
-Static IPv6 addressing, IPv6 firewall rules (the `inet` table is dual-stack), IPv6 static routes, OSPFv3 and MP-BGP IPv6 unicast all work. Remaining gaps: policy-based routing is IPv4-only, and FQDN firewall objects resolve `A` records only.
+Static IPv6 addressing, IPv6 firewall rules (the `inet` table is dual-stack), IPv6 static routes, OSPFv3 and MP-BGP IPv6 unicast all work. Remaining gap: policy-based routing is IPv4-only. FQDN firewall objects resolve both `A` and `AAAA` since 0.11.7.
 
 ---
 
@@ -187,9 +187,7 @@ This was not previously the case — see [§12.6](#126-security).
 Covered in full in [Security & Hardening](13-security-and-hardening.md). The short list:
 
 - **The REST API is plain HTTP unless ACME is configured.** Without `service api acme`, tokens and the login password cross the network in plaintext. There is still no static cert/key option and no self-signed fallback.
-- **ACME state does not survive a reboot.** `state_dir` defaults to `/var/lib/bramble/acme`, which is on the initramfs tmpfs — only `/config` is a real partition. The account key, `cert.pem` and `key.pem` are therefore lost on every reboot, a fresh ACME account is registered, and a new certificate is issued. Let's Encrypt allows 5 duplicate certificates per week, so roughly five reboots exhausts issuance for the rest of the week. Set `state_dir` to a path under `/config`.
-- **ACME writes private keys with default permissions.** The account key and the TLS private key are written with `std::fs::write`, so they land world-readable (0644 under the usual umask). Nothing in the codebase sets a mode on a secret file.
-- **Conntrack sync is unauthenticated.** The sync stream carries no HMAC and no encryption, and it injects entries into the receiving kernel's conntrack table. Anyone who can reach the port can create state that bypasses `ct state new` rules.
+- **Conntrack sync is authenticated but not encrypted.** Since 0.11.7 every batch carries an HMAC-SHA256 and a timestamp, and a receiver drops anything that is not from the configured peer, so state can no longer be injected. The connection tuples themselves are still readable to a passive listener on the HA link.
 - **Upgrade bundles are unsigned.** Integrity is checked; authenticity is not, unless you pin a digest out of band.
 - **The default image ships a published password** (`admin` / `bramble`) and does not force a change.
 - **SNMP v1/v2c community strings are not redacted** anywhere, because they are configuration map keys.
@@ -205,31 +203,69 @@ about if you ran an earlier build:
 
 ## 12.7 Known Defects
 
-Open at 0.11.6. Each is a setting the CLI accepts, renders and completes, or output the box produces, that does not match what actually happens.
+Each is a setting the CLI accepts, renders and completes, or output the box produces, that does
+not match what actually happens. The 0.11.6 list was cleared in 0.11.7; what follows is what is
+still open.
 
-### Per-tunnel `esp-group` is ignored
+### Multicast and conntrack-sync interact badly on a shared segment
 
-```
-set vpn ipsec site-to-site peer <ip> tunnel <id> esp-group <name>
-```
+`service conntrack-sync` defaults to the multicast group `225.0.0.50` when `peer-address` is
+unset, but a commit now requires `peer-address` (the receiver drops anything from another
+source). The multicast default is therefore unreachable in practice. It is kept only so an
+existing `running.json` still parses; set `peer-address` explicitly.
 
-is accepted, rendered, tab-completed and described in the CLI as "Override ESP group for this tunnel". It overrides nothing. `ipsec.rs` resolves the ESP group once per peer from `default-esp-group` before it iterates the tunnels, so every tunnel to a peer uses the peer default regardless of what the tunnel says.
+---
 
-This matters when the per-tunnel group is the stronger one: the box negotiates the weaker peer default and reports success. Until it is fixed, set the group you actually want as the peer's `default-esp-group`, and give a peer only tunnels that should share it.
+## Fixed in 0.11.7
 
-### `routing ospfv3 default-information originate` is ignored
+Listed here because the previous release documented them as current behaviour.
 
-Accepted, rendered, completed, present in the Web UI; never read. No default route is originated into OSPFv3. The OSPFv2 and RIP equivalents do work.
-
-### The schema-reader CI check does not catch these
-
-`scripts/check_schema_readers.py` is the Milestone 11 guard against settings that are accepted and then ignored. It matches **field names across the whole codebase**, not fields on a particular struct, so a field passes whenever any struct's identically-named field is read somewhere. `default_information_originate` is declared on three structs and read on two — and the check reports all 256 fields as covered. The regex also treats any `name,` or `name}` in reader code as a read, so a local variable or function argument satisfies a schema field of the same name.
-
-Treat a green run as "no obviously orphaned name", not as the guarantee the roadmap item describes.
+- **`show configuration` repeated BFD, prefix-lists and route-maps.** `render_curly` emitted
+  each block four times. Fixed, along with a second defect it was masking: the `routing`
+  section gate never tested those three objects, so a config holding only them rendered no
+  `routing` block at all.
+- **Per-tunnel `esp-group` was ignored.** Every tunnel of a peer rides one CHILD_SA and so one
+  ESP cipher suite; the override could never have worked. `Config::validate` now refuses it and
+  points at `default-esp-group`, and it is gone from tab completion. Fixing it surfaced a
+  larger one: a peer's CHILD_SA proposed only `tunnel 1` as its traffic selector and installed
+  an XFRM policy only for that pair, so every tunnel after the first was accepted, rendered and
+  listed by `show vpn ipsec` while carrying nothing. All tunnels now reach both.
+- **`routing ospfv3 default-information originate` was ignored.** It now originates an
+  AS-External-LSA (RFC 5340 §A.4.7) for `::/0`, and a receiving Bramble installs the default
+  toward the lowest-metric originator.
+- **OSPFv3 bound interfaces once at start-up.** An interface appearing later never joined
+  `ff02::5`, so its neighbour's hellos never arrived. The join is now re-checked every hello
+  tick. The Interface ID in hellos was also hard-coded to `1`; it is the kernel ifindex now, so
+  it is unique per interface as RFC 5340 §A.3.2 requires, and neighbour IDs are echoed rather
+  than assumed.
+- **ACME state did not survive a reboot.** `state_dir` now defaults to `/config/acme`, the only
+  partition that persists. The account key and `key.pem` are written `0600` into a `0700`
+  directory instead of world-readable.
+- **Conntrack sync accepted entries from anyone.** See §13 — it is now authenticated.
+- **FQDN address objects kept only `A` records**, so a dual-stack host matched a rule over IPv4
+  and walked past it over IPv6. `AAAA` records are now kept. The same fix covers external
+  dynamic lists, whose parser discarded every IPv6 line.
+- **The schema-reader CI check could not catch any of this.** It matched field names across the
+  whole codebase, so a field declared on three structs and read on two passed. It is
+  struct-aware now; see §12.8.
 
 ---
 
 ## 12.8 Testing Gaps
+
+`scripts/check_schema_readers.py` runs in CI and fails the build when a field in
+`schema.rs` has no reader outside `bramble-config` — the guard against settings that are
+accepted, stored and rendered, and then quietly ignored.
+
+It is struct-aware: a leaf `S.f` counts as read only when one reader file mentions both `.f`
+and a field name that *holds* an `S`, so `OspfConfig`, `Ospfv3Config` and `RipConfig` each need
+their own reader for `default_information_originate`. The earlier name-only version reported
+every field covered while OSPFv3 read none of it.
+
+Know what it does not prove. It cannot tell which branch of a module that handles two structs
+does the reading, and a field pinned by `apply_set` to a single value has no reader by
+construction — those are listed in `ALLOW_PINNED_FIELDS` with the reason. A green run means no
+setting is wired to nothing; it does not mean a setting behaves as documented.
 
 No unit test touches the kernel. Netlink programming, firewall emission, and service orchestration are covered only by the netns harness and manual testing. On Windows and macOS, `cargo test --workspace` skips every Linux-gated module entirely, so a green local run does not mean the dataplane compiles. See [Development & Testing](11-development-and-testing.md).
 

@@ -19,8 +19,38 @@ use crate::vrrp::VrrpState;
 
 pub const CONNTRACK_SYNC_MCAST_ADDR: Ipv4Addr = Ipv4Addr::new(225, 0, 0, 50);
 const BATCH_MAGIC: &[u8; 4] = b"BCTS";
-const BATCH_VERSION: u8 = 1;
+/// Version 1 was unauthenticated: a batch was `magic | version | count | records`, and the
+/// receiver injected whatever arrived into the kernel conntrack table from any source. Version
+/// 2 adds a timestamp and a trailing HMAC-SHA256 over everything before it. v1 batches are
+/// rejected outright rather than accepted for compatibility - accepting them would leave the
+/// hole open for anyone who simply sends the old version byte.
+const BATCH_VERSION: u8 = 2;
 const RECORD_LEN: usize = 34;
+/// Bytes before the records: magic(4) | version(1) | count(2) | unix seconds(8).
+const BATCH_HEADER_LEN: usize = 15;
+const BATCH_TAG_LEN: usize = 32;
+/// How far a batch's timestamp may sit from our clock. Long enough to tolerate a second or two
+/// of drift between HA peers, short enough that a captured batch is not worth replaying.
+const BATCH_MAX_SKEW_SECS: u64 = 30;
+
+type HmacSha256 = hmac::Hmac<sha2::Sha256>;
+
+fn batch_tag(secret: &[u8], body: &[u8]) -> [u8; BATCH_TAG_LEN] {
+    use hmac::Mac;
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(secret).expect("hmac accepts any key length");
+    mac.update(body);
+    let digest = mac.finalize().into_bytes();
+    let mut tag = [0u8; BATCH_TAG_LEN];
+    tag.copy_from_slice(&digest);
+    tag
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConntrackSyncEntry {
@@ -106,12 +136,20 @@ impl ConntrackSyncStatus {
 }
 
 /// Encode a batch of conntrack entries into a compact UDP payload (`BCTS` v1).
-pub fn encode_conntrack_batch(entries: &[ConntrackSyncEntry]) -> Vec<u8> {
+/// Encode and authenticate a batch. `now_unix` is taken as an argument so the codec stays
+/// testable without a clock.
+pub fn encode_conntrack_batch_at(
+    entries: &[ConntrackSyncEntry],
+    secret: &[u8],
+    now_unix: u64,
+) -> Vec<u8> {
     let entries = &entries[..entries.len().min(36)];
-    let mut out = Vec::with_capacity(7 + entries.len() * RECORD_LEN);
+    let mut out =
+        Vec::with_capacity(BATCH_HEADER_LEN + entries.len() * RECORD_LEN + BATCH_TAG_LEN);
     out.extend_from_slice(BATCH_MAGIC);
     out.push(BATCH_VERSION);
     out.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+    out.extend_from_slice(&now_unix.to_be_bytes());
     for e in entries {
         out.push(e.proto);
         out.extend_from_slice(&e.src_ip.octets());
@@ -126,21 +164,64 @@ pub fn encode_conntrack_batch(entries: &[ConntrackSyncEntry]) -> Vec<u8> {
         out.push(e.tcp_state);
         out.extend_from_slice(&e.mark.to_be_bytes());
     }
+    let tag = batch_tag(secret, &out);
+    out.extend_from_slice(&tag);
     out
 }
 
-/// Decode a `BCTS` v1 UDP conntrack sync payload.
-pub fn decode_conntrack_batch(buf: &[u8]) -> Option<Vec<ConntrackSyncEntry>> {
-    if buf.len() < 7 || &buf[0..4] != BATCH_MAGIC || buf[4] != BATCH_VERSION {
-        return None;
+pub fn encode_conntrack_batch(entries: &[ConntrackSyncEntry], secret: &[u8]) -> Vec<u8> {
+    encode_conntrack_batch_at(entries, secret, unix_now())
+}
+
+/// Why a received batch was not applied. Reported so an operator can tell a misconfigured
+/// secret from a clock skew from someone probing the port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchReject {
+    /// Not a `BCTS` batch, or a version this build does not speak (v1 is unauthenticated).
+    Malformed,
+    /// The HMAC did not match: the wrong secret, or a forgery.
+    BadTag,
+    /// Timestamp outside the replay window.
+    Stale,
+}
+
+/// Decode and authenticate a `BCTS` v2 payload. `now_unix` is an argument so the replay
+/// window is testable.
+pub fn decode_conntrack_batch_at(
+    buf: &[u8],
+    secret: &[u8],
+    now_unix: u64,
+) -> Result<Vec<ConntrackSyncEntry>, BatchReject> {
+    if buf.len() < BATCH_HEADER_LEN + BATCH_TAG_LEN
+        || &buf[0..4] != BATCH_MAGIC
+        || buf[4] != BATCH_VERSION
+    {
+        return Err(BatchReject::Malformed);
     }
     let count = usize::from(u16::from_be_bytes([buf[5], buf[6]]));
-    if buf.len() < 7 + count * RECORD_LEN {
-        return None;
+    let body_len = BATCH_HEADER_LEN + count * RECORD_LEN;
+    if buf.len() < body_len + BATCH_TAG_LEN {
+        return Err(BatchReject::Malformed);
+    }
+    // Authenticate before looking at anything else in the payload.
+    let expect = batch_tag(secret, &buf[..body_len]);
+    let got = &buf[body_len..body_len + BATCH_TAG_LEN];
+    let mut diff = 0u8;
+    for (a, b) in expect.iter().zip(got) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        return Err(BatchReject::BadTag);
+    }
+    let stamp = u64::from_be_bytes([
+        buf[7], buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14],
+    ]);
+    if now_unix.abs_diff(stamp) > BATCH_MAX_SKEW_SECS {
+        return Err(BatchReject::Stale);
     }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let r = &buf[7 + i * RECORD_LEN..7 + (i + 1) * RECORD_LEN];
+        let r = &buf[BATCH_HEADER_LEN + i * RECORD_LEN..BATCH_HEADER_LEN + (i + 1) * RECORD_LEN];
         out.push(ConntrackSyncEntry {
             proto: r[0],
             src_ip: Ipv4Addr::new(r[1], r[2], r[3], r[4]),
@@ -156,7 +237,14 @@ pub fn decode_conntrack_batch(buf: &[u8]) -> Option<Vec<ConntrackSyncEntry>> {
             mark: u32::from_be_bytes([r[30], r[31], r[32], r[33]]),
         });
     }
-    Some(out)
+    Ok(out)
+}
+
+pub fn decode_conntrack_batch(
+    buf: &[u8],
+    secret: &[u8],
+) -> Result<Vec<ConntrackSyncEntry>, BatchReject> {
+    decode_conntrack_batch_at(buf, secret, unix_now())
 }
 
 fn tcp_state_code(tok: &str) -> u8 {
@@ -398,6 +486,19 @@ pub async fn run_conntrack_sync(
         return;
     }
 
+    // `Config::validate` refuses a commit that enables sync without a secret, so reaching
+    // here without one means a hand-edited running.json. Refuse to bind rather than fall back
+    // to the unauthenticated behaviour.
+    let Some(secret) = cts.secret.as_deref().map(|s| s.as_bytes().to_vec()) else {
+        status.configure(false, None, String::new(), cts.port);
+        status.record_error("conntrack-sync has no `secret`; receiver not started".into());
+        logger.warn(
+            "conntrack-sync",
+            "refusing to start: `service conntrack-sync secret` is unset, and an unauthenticated receiver would let any host inject conntrack entries",
+        );
+        return;
+    };
+
     let peer_ip: IpAddr = cts
         .peer_address
         .as_deref()
@@ -408,7 +509,7 @@ pub async fn run_conntrack_sync(
 
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = vrrp;
+        let _ = (vrrp, &secret);
         logger.info(
             "conntrack-sync",
             format!(
@@ -473,14 +574,48 @@ pub async fn run_conntrack_sync(
 
         let rx_udp = Arc::clone(&udp);
         let rx_status = status.clone();
+        let rx_secret = secret.clone();
+        let rx_logger = logger.clone();
         tokio::spawn(async move {
             let mut buf = [0u8; 2048];
-            while let Ok((n, _)) = rx_udp.recv_from(&mut buf).await {
-                if let Some(entries) = decode_conntrack_batch(&buf[..n])
-                    && !entries.is_empty()
-                {
-                    inject_conntrack_batch_linux(&entries);
-                    rx_status.record_rx(entries.len() as u64);
+            // Rejections are logged at most once a minute per reason: a host spraying the
+            // port must not be able to fill the log ring and push real events out of it.
+            let mut last_report: Option<(BatchReject, std::time::Instant)> = None;
+            while let Ok((n, from)) = rx_udp.recv_from(&mut buf).await {
+                // The batch is authenticated below; this only keeps the obvious case cheap
+                // and makes `show conntrack-sync` honest about where traffic came from.
+                if from.ip() != peer_ip {
+                    continue;
+                }
+                match decode_conntrack_batch(&buf[..n], &rx_secret) {
+                    Ok(entries) if !entries.is_empty() => {
+                        inject_conntrack_batch_linux(&entries);
+                        rx_status.record_rx(entries.len() as u64);
+                    }
+                    Ok(_) => {}
+                    Err(why) => {
+                        let fresh = match last_report {
+                            Some((prev, at))
+                                if prev == why && at.elapsed() < Duration::from_secs(60) =>
+                            {
+                                false
+                            }
+                            _ => true,
+                        };
+                        if fresh {
+                            last_report = Some((why, std::time::Instant::now()));
+                            let msg = match why {
+                                BatchReject::BadTag => "authentication failed (wrong secret?)",
+                                BatchReject::Stale => "timestamp outside the replay window (clocks out of step?)",
+                                BatchReject::Malformed => "malformed or unauthenticated (v1) batch",
+                            };
+                            rx_status.record_error(format!("dropped batch from {}: {msg}", from.ip()));
+                            rx_logger.warn(
+                                "conntrack-sync",
+                                format!("dropped batch from {}: {msg}", from.ip()),
+                            );
+                        }
+                    }
                 }
             }
         });
@@ -503,7 +638,7 @@ pub async fn run_conntrack_sync(
                 continue;
             }
             for chunk in entries.chunks(36) {
-                let pkt = encode_conntrack_batch(chunk);
+                let pkt = encode_conntrack_batch(chunk, &secret);
                 if let Err(e) = udp.send_to(&pkt, target).await {
                     status.record_error(format!("send: {e}"));
                 } else {
@@ -530,14 +665,97 @@ mod tests {
         assert_eq!(e.tcp_state, 3);
         assert_eq!(e.mark, 7);
 
-        let encoded = encode_conntrack_batch(&entries);
-        let decoded = decode_conntrack_batch(&encoded).expect("valid batch");
+        let secret = b"correct horse battery staple";
+        let encoded = encode_conntrack_batch_at(&entries, secret, 1_000_000);
+        let decoded =
+            decode_conntrack_batch_at(&encoded, secret, 1_000_000).expect("valid batch");
         assert_eq!(decoded, entries);
-        assert!(decode_conntrack_batch(b"BAD!").is_none());
+        assert_eq!(
+            decode_conntrack_batch_at(b"BAD!", secret, 1_000_000),
+            Err(BatchReject::Malformed)
+        );
 
         let nl = build_ctnetlink_new_msg(e, 1);
         let nl_len = u32::from_ne_bytes([nl[0], nl[1], nl[2], nl[3]]) as usize;
         assert_eq!(nl_len, nl.len());
         assert_eq!(nl[16], 2); // AF_INET
+    }
+
+    fn one_entry() -> Vec<ConntrackSyncEntry> {
+        vec![ConntrackSyncEntry {
+            proto: 6,
+            src_ip: Ipv4Addr::new(10, 0, 0, 1),
+            dst_ip: Ipv4Addr::new(10, 0, 0, 2),
+            src_port: 1234,
+            dst_port: 443,
+            reply_src_ip: Ipv4Addr::new(10, 0, 0, 2),
+            reply_dst_ip: Ipv4Addr::new(10, 0, 0, 1),
+            reply_src_port: 443,
+            reply_dst_port: 1234,
+            timeout_secs: 60,
+            tcp_state: 3,
+            mark: 0,
+        }]
+    }
+
+    /// The whole point of the HMAC: a batch forged by anything that does not hold the secret
+    /// must not reach `inject_conntrack_batch_linux`, because that writes straight into the
+    /// kernel's conntrack table and a forged ESTABLISHED entry walks through a stateful policy.
+    #[test]
+    fn a_batch_signed_with_the_wrong_secret_is_rejected() {
+        let entries = one_entry();
+        let forged = encode_conntrack_batch_at(&entries, b"the attacker's guess", 1_000_000);
+        assert_eq!(
+            decode_conntrack_batch_at(&forged, b"the real shared secret", 1_000_000),
+            Err(BatchReject::BadTag)
+        );
+    }
+
+    /// Flipping any byte of the payload has to invalidate the tag, including the ones an
+    /// attacker would most want to change.
+    #[test]
+    fn tampering_with_an_authenticated_batch_is_rejected() {
+        let secret = b"the real shared secret";
+        let good = encode_conntrack_batch_at(&one_entry(), secret, 1_000_000);
+        for i in 0..good.len() {
+            let mut bad = good.clone();
+            bad[i] ^= 0x01;
+            assert!(
+                decode_conntrack_batch_at(&bad, secret, 1_000_000).is_err(),
+                "flipping byte {i} must invalidate the batch"
+            );
+        }
+    }
+
+    /// A batch captured off the wire stops being useful once it ages out of the window.
+    #[test]
+    fn a_replayed_batch_expires() {
+        let secret = b"the real shared secret";
+        let pkt = encode_conntrack_batch_at(&one_entry(), secret, 1_000_000);
+        assert!(decode_conntrack_batch_at(&pkt, secret, 1_000_020).is_ok());
+        assert_eq!(
+            decode_conntrack_batch_at(&pkt, secret, 1_000_000 + BATCH_MAX_SKEW_SECS + 1),
+            Err(BatchReject::Stale)
+        );
+        // Also in the other direction, so a peer running fast cannot pre-date batches.
+        assert_eq!(
+            decode_conntrack_batch_at(&pkt, secret, 1_000_000 - BATCH_MAX_SKEW_SECS - 1),
+            Err(BatchReject::Stale)
+        );
+    }
+
+    /// v1 had no authentication at all. Accepting it "for compatibility" would mean anyone
+    /// could opt back into the hole by sending a 1 in the version byte.
+    #[test]
+    fn an_unauthenticated_v1_batch_is_refused() {
+        let mut v1 = Vec::new();
+        v1.extend_from_slice(BATCH_MAGIC);
+        v1.push(1);
+        v1.extend_from_slice(&1u16.to_be_bytes());
+        v1.extend_from_slice(&[0u8; RECORD_LEN]);
+        assert_eq!(
+            decode_conntrack_batch_at(&v1, b"the real shared secret", 1_000_000),
+            Err(BatchReject::Malformed)
+        );
     }
 }

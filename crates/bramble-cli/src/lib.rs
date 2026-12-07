@@ -1470,11 +1470,20 @@ impl ShellState {
                 if !s.enabled {
                     return Ok("Conntrack HA sync is disabled.\n".into());
                 }
+                let authenticated = {
+                    let guard = self.store.lock().expect("config store lock");
+                    guard.running().service.conntrack_sync.secret.is_some()
+                };
                 Ok(format!(
-                    "Conntrack HA Sync:\n  interface : {}\n  peer      : {}:{}\n  tx/rx     : {} / {} entries\n  last error: {}\n",
+                    "Conntrack HA Sync:\n  interface : {}\n  peer      : {}:{}\n  auth      : {}\n  tx/rx     : {} / {} entries\n  last error: {}\n",
                     s.interface.as_deref().unwrap_or("(any)"),
                     s.peer,
                     s.port,
+                    if authenticated {
+                        "HMAC-SHA256 (shared secret set)"
+                    } else {
+                        "NONE - receiver not started"
+                    },
                     s.entries_tx,
                     s.entries_rx,
                     s.last_error.as_deref().unwrap_or("none"),

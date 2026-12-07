@@ -21,6 +21,7 @@ const SECRET_LEAF_TOKENS: &[&str] = &[
     "auth-password",
     "priv-password",
     "token",
+    "secret",
 ];
 
 /// Truncate a rendered `set ...` line after a credential keyword, replacing the value with
@@ -1054,6 +1055,7 @@ pub fn render_curly(config: &Config) -> String {
         || config.service.conntrack_sync.enable
         || config.service.conntrack_sync.interface.is_some()
         || config.service.conntrack_sync.peer_address.is_some()
+        || config.service.conntrack_sync.secret.is_some()
         || !config.service.snmp.community.is_empty()
         || !config.service.snmp.v3.user.is_empty()
         || config.service.metrics.enable
@@ -1277,7 +1279,12 @@ pub fn render_curly(config: &Config) -> String {
             writeln!(out, "    }}").ok();
         }
         let cts = &config.service.conntrack_sync;
-        if cts.enable || cts.interface.is_some() || cts.peer_address.is_some() || cts.disable {
+        if cts.enable
+            || cts.interface.is_some()
+            || cts.peer_address.is_some()
+            || cts.secret.is_some()
+            || cts.disable
+        {
             writeln!(out, "    conntrack-sync {{").ok();
             if cts.enable {
                 writeln!(out, "        enable").ok();
@@ -1293,6 +1300,9 @@ pub fn render_curly(config: &Config) -> String {
             }
             if cts.sync_interval_secs != 1 {
                 writeln!(out, "        sync-interval {}", cts.sync_interval_secs).ok();
+            }
+            if cts.secret.is_some() {
+                writeln!(out, "        secret \"********\"").ok();
             }
             if cts.disable {
                 writeln!(out, "        disable").ok();
@@ -2589,6 +2599,9 @@ pub fn render_commands(config: &Config) -> String {
             cts.sync_interval_secs
         )
         .ok();
+    }
+    if let Some(sec) = &cts.secret {
+        writeln!(out, "set service conntrack-sync secret {}", quote(sec)).ok();
     }
     if cts.disable {
         writeln!(out, "set service conntrack-sync disable").ok();

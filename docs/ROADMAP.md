@@ -37,22 +37,23 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [x] Full RFC 2328 OSPFv2: LSDB, DR/BDR election, DD exchange, Dijkstra SPF, and Hello parameter validation (§10.5)
 - [x] Ship IPv6 RA (`RFC 4861`/`8106`) & DHCPv6-PD (`RFC 8415`) — no stubs in a 1.0 schema
 - [x] IKEv2 `CREATE_CHILD_SA`: rekey before lifetime expiry, PFS as a real option
-- [~] CI check (`scripts/check_schema_readers.py`) that every schema leaf has a reader outside `bramble-config` — **lands but does not yet deliver the guarantee.** It matches field *names* across the whole reader corpus, not fields on a given struct, and counts any `name,` / `name}` as a read. `Ospfv3Config::default_information_originate` is orphaned and the check still passes. Make it struct-aware before relying on a green run.
+- [x] CI check (`scripts/check_schema_readers.py`) that every schema leaf has a reader outside `bramble-config`. Struct-aware since 0.11.7: a leaf `S.f` counts as read only when one reader file mentions both `.f` and a field name holding an `S`, so three structs sharing a field name each need their own reader. Covers 286 leaf fields. It still cannot tell which branch of a module handling two structs does the reading, and fields pinned by `apply_set` to one value are listed in `ALLOW_PINNED_FIELDS` with a reason.
 - [x] **`boot-ok` gated on usability:** `confirm_boot_ok` runs only after config load + dataplane + service reconcile, and `update system image` pre-validates running & saved config before flashing
 - [x] **Milestone 11 runtime/kernel wiring:** OSPFv3 DD/LSR/LSU/LSAck FSM + `rtnetlink` IPv6 routes, MP-BGP `[::]:179` + `MP_REACH_NLRI` IPv6 routes, and Linux `MRT_INIT`/`MRT_ADD_VIF`/`MRT_ADD_MFC` kernel multicast forwarding
 
-### Open defects found reviewing 0.10.1 → 0.11.6
+### Defects found reviewing 0.10.1 → 0.11.6 — all fixed in 0.11.7
 
-Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_VERIFICATION.md) and [Feature Status §12.7](wiki/12-feature-status-and-limitations.md).
+Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_VERIFICATION.md) and [Feature Status §12.7](wiki/12-feature-status-and-limitations.md). Every item below needs lab verification on real hardware; the unit tests named here cover only what can be checked off-box.
 
 - [x] `render_curly` emitted the `bfd`, `prefix-list` and `route-map` blocks four times, three of them nested inside `firewall`, `service` and `vpn`; the routing section gate also ignored all three, so a config holding only those objects rendered no `routing` block at all. Both fixed, with `routing_policy_blocks_render_exactly_once` guarding them
-- [ ] Per-tunnel `vpn ipsec site-to-site peer <ip> tunnel <id> esp-group` is accepted, rendered, completed and described as an override — and ignored. The peer `default-esp-group` is resolved before the tunnel loop
-- [ ] `routing ospfv3 default-information originate` is accepted and never read
-- [ ] OSPFv3 binds interfaces once at daemon start with no re-scan, and hard-codes the Hello Interface ID to `1` (RFC 5340 §A.3.2 wants it unique per interface)
-- [ ] ACME `state_dir` defaults to tmpfs, so the account key and certificate are discarded every reboot and re-issued — about five reboots exhausts Let's Encrypt's duplicate-certificate allowance. Default it under `/config`
-- [ ] ACME writes the account key and `key.pem` with default permissions (world-readable). No code path in the workspace sets a mode on a secret file
-- [ ] Conntrack sync has no authentication or encryption and injects state into the receiving kernel
-- [ ] FQDN firewall objects keep `A` records only, so a rule naming an IPv6-capable host leaves its v6 path unmatched
+- [x] Per-tunnel `vpn ipsec site-to-site peer <ip> tunnel <id> esp-group` was accepted, rendered, completed and described as an override — and ignored, because all of a peer's tunnels share one CHILD_SA and so one cipher suite. `Config::validate` refuses it and names `default-esp-group`; completion no longer offers it. Fixing it exposed a larger defect: the CHILD_SA proposed only `tunnel 1` as a traffic selector and installed an XFRM policy only for that pair, so every later tunnel carried nothing. TS payloads now carry every selector (RFC 7296 §3.13) and policies are installed per tunnel
+- [x] `routing ospfv3 default-information originate` was accepted and never read. It originates an AS-External-LSA (RFC 5340 §A.4.7) for `::/0` now, and a receiving Bramble installs the default toward the lowest-metric originator, router ID breaking ties
+- [x] OSPFv3 bound interfaces once at daemon start with no re-scan, and hard-coded the Hello Interface ID to `1`. The `ff02::5` join is re-checked every hello tick, and the Interface ID is the kernel ifindex, unique per interface as RFC 5340 §A.3.2 wants; neighbour Interface IDs are echoed from their hellos instead of assumed
+- [x] ACME `state_dir` defaulted to tmpfs, so the account key and certificate were discarded every reboot and re-issued — about five reboots exhausts Let's Encrypt's duplicate-certificate allowance. It defaults to `/config/acme` now
+- [x] ACME wrote the account key and `key.pem` world-readable. Both are created `0600` inside a `0700` directory, and the mode is reset on every write so a key from an older build is repaired
+- [x] Conntrack sync had no authentication and injected state straight into the receiving kernel — a forged `ESTABLISHED` entry walks through a stateful policy. The wire format carries an HMAC-SHA256 and a timestamp (v2); batches are dropped unless they come from the configured peer, verify, and fall inside a 30-second window. `Config::validate` refuses to enable sync without `secret` and `peer-address`, and the daemon refuses to bind without a secret
+- [x] FQDN firewall objects kept `A` records only, so a rule naming a dual-stack host left its v6 path unmatched. `AAAA` records are kept now, as `/128` entries. The same parser fix covers external dynamic lists, which discarded every IPv6 line in a downloaded list
+- [x] `scripts/check_schema_readers.py` matched field names across the whole codebase, so a field declared on three structs and read on two passed — which is why none of the above was caught. It is struct-aware now and covers 286 leaf fields
 
 ### Milestone 11 (0.11.0) — Enterprise Routing, HA & Observability
 - [x] Stateful Conntrack Sync (`ctnetlink` session replication across VRRP HA pairs)

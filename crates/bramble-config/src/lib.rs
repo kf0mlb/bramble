@@ -1198,4 +1198,119 @@ mod tests {
             "a BFD peer on its own must still open a routing section, got:\n{bare}"
         );
     }
+    /// The receiver injected whatever arrived on the port straight into the kernel conntrack
+    /// table, from any source. A forged ESTABLISHED entry walks through a stateful policy, so
+    /// enabling sync without a shared secret must not be a configuration the box will accept.
+    #[test]
+    fn conntrack_sync_will_not_commit_without_a_secret() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("service conntrack-sync enable true")).unwrap();
+        store.set(&tok("service conntrack-sync peer-address 10.10.99.2")).unwrap();
+        let err = store.commit().expect_err("unauthenticated sync must be refused");
+        assert!(
+            format!("{err}").contains("secret"),
+            "the error must name what is missing, got: {err}"
+        );
+
+        // A secret short enough to brute-force is not a secret.
+        assert!(
+            store.set(&tok("service conntrack-sync secret tooshort")).is_err(),
+            "a secret under 16 characters must be refused"
+        );
+
+        store
+            .set(&tok("service conntrack-sync secret correct-horse-battery-staple"))
+            .unwrap();
+        store.commit().expect("an authenticated config must commit");
+
+        // ...and the peer it accepts batches from has to be pinned, or the source check in the
+        // receiver has nothing to compare against.
+        let mut no_peer = ConfigStore::default();
+        no_peer.set(&tok("service conntrack-sync enable true")).unwrap();
+        no_peer
+            .set(&tok("service conntrack-sync secret correct-horse-battery-staple"))
+            .unwrap();
+        let err = no_peer.commit().expect_err("sync without a peer must be refused");
+        assert!(format!("{err}").contains("peer-address"), "got: {err}");
+    }
+
+    /// `show configuration` is pasted into tickets and chat. The secret must never be in it,
+    /// while `show configuration commands` stays a faithful backup.
+    #[test]
+    fn conntrack_sync_secret_is_redacted_in_curly_output() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("service conntrack-sync enable true")).unwrap();
+        store.set(&tok("service conntrack-sync peer-address 10.10.99.2")).unwrap();
+        store
+            .set(&tok("service conntrack-sync secret correct-horse-battery-staple"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("secret \"********\""), "got:\n{curly}");
+        assert!(
+            !curly.contains("correct-horse-battery-staple"),
+            "the real secret leaked into curly output:\n{curly}"
+        );
+
+        let cmds = render_commands(store.running());
+        assert!(
+            cmds.contains("set service conntrack-sync secret correct-horse-battery-staple"),
+            "commands output must round-trip the real value:\n{cmds}"
+        );
+    }
+    /// `tunnel <n> esp-group` was accepted, stored, rendered and tab-completed, and then
+    /// ignored: `ipsec.rs` resolves one ESP group per *peer* from `default-esp-group` before
+    /// it ever reaches the tunnel loop, because all of a peer's tunnels ride one CHILD_SA.
+    /// Refusing the commit is what makes `show configuration` true again.
+    #[test]
+    fn commit_rejects_a_per_tunnel_esp_group_override() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 1 encryption aes256")).unwrap();
+        store.set(&tok("vpn ipsec esp-group ESP1 proposal 1 encryption aes256")).unwrap();
+        store.set(&tok("vpn ipsec esp-group ESP2 proposal 1 encryption aes128")).unwrap();
+        let base = "vpn ipsec site-to-site peer 198.51.100.2";
+        store.set(&tok(&format!("{base} ike-group IKE1"))).unwrap();
+        store.set(&tok(&format!("{base} default-esp-group ESP1"))).unwrap();
+        store.set(&tok(&format!("{base} tunnel 1 local prefix 10.10.1.0/24"))).unwrap();
+        store.set(&tok(&format!("{base} tunnel 1 remote prefix 10.20.1.0/24"))).unwrap();
+        store.commit().expect("a peer without the override must commit");
+
+        store.set(&tok(&format!("{base} tunnel 1 esp-group ESP2"))).unwrap();
+        let err = store.commit().expect_err("the override must be refused");
+        let msg = format!("{err}");
+        assert!(msg.contains("esp-group"), "got: {msg}");
+        assert!(
+            msg.contains("default-esp-group"),
+            "the error must point at what to use instead, got: {msg}"
+        );
+    }
+
+    /// A peer may protect several subnet pairs. All of them have to survive a round trip, and
+    /// the commit must not object: only the per-tunnel *cipher* override is refused.
+    #[test]
+    fn a_peer_with_several_tunnels_commits_and_round_trips() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 1 encryption aes256")).unwrap();
+        store.set(&tok("vpn ipsec esp-group ESP1 proposal 1 encryption aes256")).unwrap();
+        let base = "vpn ipsec site-to-site peer 198.51.100.2";
+        store.set(&tok(&format!("{base} ike-group IKE1"))).unwrap();
+        store.set(&tok(&format!("{base} default-esp-group ESP1"))).unwrap();
+        for (n, (l, r)) in [("10.10.1.0/24", "10.20.1.0/24"), ("10.10.2.0/24", "10.20.2.0/24")]
+            .iter()
+            .enumerate()
+        {
+            let id = n + 1;
+            store.set(&tok(&format!("{base} tunnel {id} local prefix {l}"))).unwrap();
+            store.set(&tok(&format!("{base} tunnel {id} remote prefix {r}"))).unwrap();
+        }
+        store.commit().expect("a multi-tunnel peer must commit");
+
+        let peer = &store.running().vpn.ipsec.site_to_site.peer["198.51.100.2"];
+        assert_eq!(peer.tunnel.len(), 2);
+        assert_eq!(peer.tunnel[&2].local_prefix.as_deref(), Some("10.10.2.0/24"));
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains(&format!("set {base} tunnel 2 remote prefix 10.20.2.0/24")));
+    }
 }

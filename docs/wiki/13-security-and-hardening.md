@@ -44,9 +44,7 @@ Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
 | Gap | Consequence |
 | :--- | :--- |
 | REST API is plain HTTP unless ACME is configured | Without `service api acme`, bearer tokens and the login password are readable on the wire. There is no static cert/key option and no self-signed fallback |
-| ACME state is not persistent | `state_dir` defaults to tmpfs, so the account key and certificate are lost on every reboot and re-issued — enough reboots in a week exhausts Let's Encrypt issuance |
-| ACME private keys are world-readable | The account key and `key.pem` are written with default permissions; nothing in the codebase sets a mode on a secret file |
-| Conntrack sync is unauthenticated | No HMAC, no encryption, and it injects state into the receiving kernel's conntrack table |
+| Conntrack sync is not encrypted | Authenticated with HMAC-SHA256 since 0.11.7, so state cannot be injected or altered — but the connection tuples are still readable on the wire |
 | Upgrade bundles unsigned | A compromised download host can serve a backdoored image, unless you pin a digest out of band |
 | Published default password | `admin` / `bramble` on every freshly flashed box, with no forced change on first login |
 | No kernel-path test coverage | Netlink and `nf_tables` emission are verified by hand, not by CI |
@@ -131,8 +129,8 @@ bramble# set service api acme state-dir /config/acme
 bramble# commit
 ```
 
-  The default, `/var/lib/bramble/acme`, is on tmpfs — the account key and certificate are discarded at every reboot and re-issued, which burns Let's Encrypt's duplicate-certificate allowance (5 per week) after about five reboots. The files are also written world-readable, so restrict the directory out of band until Bramble sets the mode itself.
-- Keep conntrack sync on a dedicated point-to-point link between the HA pair, or inside WireGuard. It is unauthenticated, so anything that can reach the port can insert conntrack state and bypass `ct state new` rules.
+  Since 0.11.7 `state_dir` defaults to `/config/acme`, so this is only worth setting to move the state somewhere else. `/config` is the one partition that survives a reboot; anywhere else means a fresh account key and a fresh certificate on every boot, and Let's Encrypt allows 5 duplicate certificates per week. Bramble creates the directory `0700` and writes `account.pkcs8` and `key.pem` `0600`, resetting the mode on every write so keys left `0644` by an older build are repaired at the next renewal.
+- Set `service conntrack-sync secret` to the same value on both nodes; a commit that enables sync without it is refused, and the daemon will not bind the port. Keep sync on a dedicated point-to-point link between the HA pair, or inside WireGuard: the stream is authenticated but not encrypted, so the connection tuples are readable to anyone on the segment.
 - Prefer SSH keys over passwords.
 - Do not set `cors-allow-origin` to `*`.
 - Make sure no `wan → local` policy permits the API port, SSH, or SNMP. The defaults do not; check anything you added.
@@ -202,8 +200,9 @@ Ordered by how much each one moves the needle.
 | # | Work | Closes |
 | :--- | :--- | :--- |
 | 1 | **TLS on the REST API without ACME** — self-signed by default, configurable static cert/key, HTTP redirect or refusal. ACMEv2 covers the case where the box has a public name and reachable port 80; nothing covers a private management address | Plaintext tokens and passwords on any box that cannot use ACME |
-| 1b | **Persist and protect ACME state** — default `state_dir` under `/config`, and `0600` on the account key and `key.pem` | Certificate re-issue storms after reboot; private keys readable by any local account |
-| 1c | **Authenticate conntrack sync** — a pre-shared key and an HMAC over each update | Unauthenticated conntrack injection on the HA link |
+| 1b | ~~**Persist and protect ACME state**~~ — done in 0.11.7: `state_dir` defaults to `/config/acme`, and the account key and `key.pem` are `0600` inside a `0700` directory | Certificate re-issue storms after reboot; private keys readable by any local account |
+| 1c | ~~**Authenticate conntrack sync**~~ — done in 0.11.7: a shared secret and an HMAC-SHA256 with a timestamp over every batch, plus a source check | Unauthenticated conntrack injection on the HA link |
+| 1d | **Encrypt conntrack sync** — the batches are authenticated but readable; a passive listener on the HA link learns every connection tuple | Session metadata disclosure on the HA link |
 | 2 | **Signed upgrade bundles** — detached signature over the archive, release public key embedded in the image, unsigned bundles refused without an explicit override | Unauthenticated software distribution |
 | 3 | **Forced password change on first login** — the seeded account cannot do anything but change its own password until it has | The published default credential |
 | 4 | **Authentication rate limiting and lockout** on SSH, console, and the API, with a syslog event per failure | Unlimited credential guessing |
