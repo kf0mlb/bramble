@@ -6,6 +6,10 @@ on:
       - 'v*'
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-release:
     runs-on: ${{ github.api_url == 'https://api.github.com' && 'ubuntu-24.04' || 'ubuntu-latest' }}
