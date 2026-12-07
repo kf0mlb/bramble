@@ -309,3 +309,15 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
 - [ ] `nft list ruleset` shows `/128` rules in the `obj_fqdn_<name>_s` / `_d` chains
 - [ ] Load an EDL containing IPv6 prefixes and confirm they are installed
 - [ ] A large IPv4 EDL still uses the packed set rather than per-address rules — the v6 path must not have changed v4 performance
+
+## 18. Milestone 13 (0.13.0) — Protocol Hardening, RFC Upgrades & Firewall Tuning
+- **Unit Tests:** `[x]` `firewall_presets_and_rate_limit_config_render`, `syn_flood_plan_carries_custom_thresholds_and_scope`, `ospf_rfc2328_dr_election_dd_lsr_and_spf`, `ospfv3_rfc5340_dr_bdr_election_and_transit_network_lsa_spf`, `bgp_rfc8950_ext_nh_rfc4724_graceful_restart_and_tcp_auth`, `bgp_milestone13_rfc_upgrades_config_and_validation`, `redacted_config_drops_every_stored_credential`, `ipv6_pbr_classification_and_rule_args`, `ipv6_pbr_config_validates_and_rejects_mixed_family`, `webui_html_is_embedded`
+- **Hardware / Live Commands:**
+  - [ ] Configurable SYN flood protection (`set firewall syn-flood-protection enable`, `rate <n>`, `burst <n>`, `scope global|wan-only`): verify `nft list ruleset` shows the custom rate/burst and `iifname` match when `scope wan-only`
+  - [ ] OSPFv2 3-router broadcast DR/BDR election (`RFC 2328 §9.4`): verify distinct DR and BDR, `2-Way` state between two `DROther` routers, `224.0.0.6` membership on DR/BDR, and BDR promotion on DR loss
+  - [ ] OSPFv3 3-router broadcast DR/BDR election (`RFC 5340`): verify distinct DR and BDR Router IDs, `ff02::6` membership, `0x2002` Network-LSA origination by DR, and multi-router Transit SPF route installation
+  - [ ] BGP Unnumbered / Extended Next Hop (`RFC 8950`): peer over IPv6 link-local (`interface eth1`, `extended-nexthop true`), verify IPv4 prefixes install with `via inet6 fe80::... dev eth1` in `ip route`
+  - [ ] BGP Graceful Restart (`RFC 4724`): enable `graceful-restart true`, kill peer TCP session without NOTIFICATION, verify routes stay in kernel FIB during `graceful-restart-time` and unrefreshed stale routes are swept on End-of-RIB
+  - [ ] BGP TCP MD5 (`RFC 2385`) & TCP-AO (`RFC 5925`): verify authenticated sessions establish with matching keys, reject mismatched keys, and redact `password` / `tcp-ao-key` on all read paths
+  - [ ] IPv6 Policy-Based Routing (`set routing table <id> route ::/0 next-hop ...`, `set routing policy rule <n> source <v6-cidr> table <id>`): verify `ip -6 rule` and `ip -6 route show table <id>` match and steer traffic
+  - [ ] Web UI Bramble Orchid palette + Light/Dark theme switcher (header & login screen)

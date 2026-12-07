@@ -330,6 +330,25 @@ mod tests {
             .set(&tok("firewall syn-flood-protection enable"))
             .unwrap();
         store
+            .set(&tok("firewall syn-flood-protection rate 100"))
+            .unwrap();
+        store
+            .set(&tok("firewall syn-flood-protection burst 250"))
+            .unwrap();
+        store
+            .set(&tok("firewall syn-flood-protection scope wan-only"))
+            .unwrap();
+        assert!(
+            store
+                .set(&tok("firewall syn-flood-protection rate 0"))
+                .is_err()
+        );
+        assert!(
+            store
+                .set(&tok("firewall syn-flood-protection burst 0"))
+                .is_err()
+        );
+        store
             .set(&tok("firewall wan-bogon-protection enable"))
             .unwrap();
         store
@@ -344,8 +363,34 @@ mod tests {
 
         let cmds = render_commands(store.running());
         assert!(cmds.contains("set firewall syn-flood-protection enable"));
+        assert!(cmds.contains("set firewall syn-flood-protection rate 100"));
+        assert!(cmds.contains("set firewall syn-flood-protection burst 250"));
+        assert!(cmds.contains("set firewall syn-flood-protection scope wan-only"));
         assert!(cmds.contains("set firewall wan-bogon-protection enable"));
         assert!(cmds.contains("set firewall policy from wan to local rule 10 limit 50"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("syn-flood-protection rate 100"));
+        assert!(curly.contains("syn-flood-protection burst 250"));
+        assert!(curly.contains("syn-flood-protection scope wan-only"));
+
+        store
+            .delete(&tok("firewall syn-flood-protection scope"))
+            .unwrap();
+        assert_eq!(
+            store.candidate().firewall.syn_flood_scope,
+            crate::schema::SynFloodScope::Global
+        );
+        store.delete(&tok("firewall syn-flood-protection")).unwrap();
+        assert!(!store.candidate().firewall.syn_flood_protection);
+        assert_eq!(
+            store.candidate().firewall.syn_flood_rate,
+            crate::schema::DEFAULT_SYN_FLOOD_RATE
+        );
+        assert_eq!(
+            store.candidate().firewall.syn_flood_burst,
+            crate::schema::DEFAULT_SYN_FLOOD_BURST
+        );
     }
 
     #[test]
@@ -910,6 +955,12 @@ mod tests {
                 "vpn ipsec site-to-site peer 198.51.100.2 authentication pre-shared-secret ipsec-s3cr3t",
             ))
             .unwrap();
+        store
+            .set(&tok("routing bgp 65001 neighbor 192.0.2.2 password bgp-md5-s3cr3t"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 neighbor 2001:db8::2 tcp-ao-key bgp-ao-s3cr3t"))
+            .unwrap();
 
         let redacted = store.candidate().redacted();
         let json = render_json(&redacted).expect("serialize redacted config");
@@ -921,6 +972,8 @@ mod tests {
             "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
             "ddns-s3cr3t",
             "ipsec-s3cr3t",
+            "bgp-md5-s3cr3t",
+            "bgp-ao-s3cr3t",
         ] {
             assert!(!json.contains(secret), "redacted config still contains {secret}");
         }
@@ -932,6 +985,77 @@ mod tests {
             redacted.system.login.user["admin"].encrypted_password.as_deref() == Some(REDACTED)
         );
         assert!(store.candidate().system.login.user["admin"].encrypted_password.as_deref() != Some(REDACTED));
+    }
+
+    #[test]
+    fn bgp_milestone13_rfc_upgrades_config_and_validation() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("routing bgp 65001 router-id 10.0.0.1"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 graceful-restart true"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 graceful-restart-time 180"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 neighbor fe80::2 remote-as 65002"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 neighbor fe80::2 interface eth1"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 neighbor fe80::2 extended-nexthop true"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 neighbor fe80::2 tcp-ao-key ao-secret"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 neighbor fe80::2 tcp-ao-send-id 3"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 neighbor fe80::2 tcp-ao-recv-id 4"))
+            .unwrap();
+        store
+            .set(&tok("routing bgp 65001 neighbor fe80::2 tcp-ao-alg aes-128-cmac"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("graceful-restart"));
+        assert!(curly.contains("graceful-restart-time 180"));
+        assert!(curly.contains("extended-nexthop"));
+        assert!(curly.contains("interface eth1"));
+        assert!(curly.contains("tcp-ao-key \"********\""));
+        assert!(!curly.contains("ao-secret"));
+        assert!(curly.contains("tcp-ao-alg aes-128-cmac"));
+
+        // Mutual exclusion: cannot set both TCP MD5 password and TCP-AO key on the same peer.
+        store
+            .set(&tok("routing bgp 65001 neighbor fe80::2 password md5-conflict"))
+            .unwrap();
+        assert!(store.commit().is_err());
+    }
+
+    #[test]
+    fn ipv6_pbr_config_validates_and_rejects_mixed_family() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("routing table 60 route ::/0 next-hop 2001:db8:2::1"))
+            .unwrap();
+        store
+            .set(&tok("routing policy rule 10 source 2001:db8:10::/48"))
+            .unwrap();
+        store
+            .set(&tok("routing policy rule 10 table 60"))
+            .unwrap();
+        store.commit().unwrap();
+
+        store
+            .set(&tok("routing policy rule 10 destination 10.0.0.0/8"))
+            .unwrap();
+        assert!(store.commit().is_err());
     }
 
     /// A changed credential must still show up as a diff line, with the value removed.

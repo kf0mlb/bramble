@@ -120,6 +120,17 @@ const BGP_AS_TRANS: u16 = 23456;
 const BGP_LOCAL_HOLD_TIME: u16 = 90;
 const BGP_DEFAULT_LOCAL_PREF: u32 = 100;
 
+/// RFC 4724 BGP Graceful Restart capability (Capability Code 64).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgpGracefulRestartCap {
+    /// Upper 4 bits of the 16-bit Restart Flags/Time field (`0x8` = Restart State `R` bit).
+    pub restart_flags: u8,
+    /// 12-bit Restart Time in seconds (`0..=4095`).
+    pub restart_time: u16,
+    /// Per-(AFI, SAFI) forwarding state tuples `(afi, safi, flags)` where `flags & 0x80` = `F` bit.
+    pub afis: Vec<(u16, u8, u8)>,
+}
+
 /// RFC 5492 BGP Capabilities negotiated in OPEN Optional Parameters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BgpCapabilities {
@@ -129,6 +140,10 @@ pub struct BgpCapabilities {
     pub mp_ipv6_unicast: bool,
     /// Capability 2: Route Refresh (RFC 2918).
     pub route_refresh: bool,
+    /// Capability 5: Extended Next Hop Encoding for IPv4 Unicast via IPv6 next-hop (RFC 8950).
+    pub extended_nexthop_v4_via_v6: bool,
+    /// Capability 64: Graceful Restart (RFC 4724).
+    pub graceful_restart: Option<BgpGracefulRestartCap>,
     /// Capability 65: Support for 4-octet AS number space (RFC 6793).
     pub four_byte_as: Option<u32>,
 }
@@ -146,6 +161,25 @@ impl BgpCapabilities {
         }
         if self.route_refresh {
             caps.extend_from_slice(&[2, 0]);
+        }
+        if self.extended_nexthop_v4_via_v6 {
+            // RFC 8950 Cap 5, len 6: NLRI AFI=1 (IPv4), NLRI SAFI=1 (Unicast), NH AFI=2 (IPv6)
+            caps.extend_from_slice(&[5, 6, 0, 1, 0, 1, 0, 2]);
+        }
+        if let Some(gr) = &self.graceful_restart {
+            // RFC 4724 Cap 64: 2-byte flags+time followed by N * 4-byte (AFI, SAFI, flags)
+            let clen = 2 + gr.afis.len() * 4;
+            if clen <= 255 {
+                caps.push(64);
+                caps.push(clen as u8);
+                let hdr = (u16::from(gr.restart_flags & 0x0f) << 12) | (gr.restart_time & 0x0fff);
+                caps.extend_from_slice(&hdr.to_be_bytes());
+                for &(afi, safi, flags) in &gr.afis {
+                    caps.extend_from_slice(&afi.to_be_bytes());
+                    caps.push(safi);
+                    caps.push(flags);
+                }
+            }
         }
         if let Some(asn) = self.four_byte_as {
             caps.extend_from_slice(&[65, 4]);
@@ -182,6 +216,31 @@ impl BgpCapabilities {
                         1 if cval == [0, 1, 0, 1] => out.mp_ipv4_unicast = true,
                         1 if cval == [0, 2, 0, 1] => out.mp_ipv6_unicast = true,
                         2 => out.route_refresh = true,
+                        5 if cval.len() >= 6 && cval.len() % 6 == 0 => {
+                            for chunk in cval.chunks_exact(6) {
+                                let nlri_afi = u16::from_be_bytes([chunk[0], chunk[1]]);
+                                let nlri_safi = u16::from_be_bytes([chunk[2], chunk[3]]);
+                                let nh_afi = u16::from_be_bytes([chunk[4], chunk[5]]);
+                                if nlri_afi == 1 && nlri_safi == 1 && nh_afi == 2 {
+                                    out.extended_nexthop_v4_via_v6 = true;
+                                }
+                            }
+                        }
+                        64 if cval.len() >= 2 && (cval.len() - 2) % 4 == 0 => {
+                            let hdr = u16::from_be_bytes([cval[0], cval[1]]);
+                            let restart_flags = ((hdr >> 12) & 0x0f) as u8;
+                            let restart_time = hdr & 0x0fff;
+                            let mut afis = Vec::new();
+                            for chunk in cval[2..].chunks_exact(4) {
+                                let afi = u16::from_be_bytes([chunk[0], chunk[1]]);
+                                afis.push((afi, chunk[2], chunk[3]));
+                            }
+                            out.graceful_restart = Some(BgpGracefulRestartCap {
+                                restart_flags,
+                                restart_time,
+                                afis,
+                            });
+                        }
                         65 if cval.len() == 4 => {
                             out.four_byte_as =
                                 Some(u32::from_be_bytes([cval[0], cval[1], cval[2], cval[3]]));
@@ -405,6 +464,414 @@ pub fn decode_bgp_mp_v6_attrs(
         cur = &cur[hdr + alen..];
     }
     (reach, unreach)
+}
+
+/// Encode RFC 8950 `MP_REACH_NLRI` (Attr 14) for AFI=1 (IPv4), SAFI=1 (Unicast) with a
+/// 16-byte IPv6 next-hop (BGP Unnumbered / Extended Next Hop Encoding).
+pub fn encode_mp_reach_ipv4_via_ipv6(next_hop: Ipv6Addr, prefixes: &[(Ipv4Addr, u8)]) -> Vec<u8> {
+    let mut val = Vec::new();
+    val.extend_from_slice(&1u16.to_be_bytes()); // AFI = 1 (IPv4)
+    val.push(1); // SAFI = 1 (Unicast)
+    val.push(16); // Next hop len = 16 (IPv6)
+    val.extend_from_slice(&next_hop.octets());
+    val.push(0); // Reserved
+    encode_nlri(prefixes, &mut val);
+    let mut attr = Vec::with_capacity(4 + val.len());
+    attr.push(0x90); // Optional, non-transitive, extended-length
+    attr.push(14); // MP_REACH_NLRI
+    attr.extend_from_slice(&(val.len() as u16).to_be_bytes());
+    attr.extend_from_slice(&val);
+    attr
+}
+
+/// Decode RFC 8950 `MP_REACH_NLRI` attribute value for AFI=1, SAFI=1 with 16- or 32-byte IPv6 next-hop.
+pub fn decode_mp_reach_ipv4_via_ipv6(val: &[u8]) -> Option<(Ipv6Addr, Vec<(Ipv4Addr, u8)>)> {
+    if val.len() < 5 {
+        return None;
+    }
+    let afi = u16::from_be_bytes([val[0], val[1]]);
+    let safi = val[2];
+    if afi != 1 || safi != 1 {
+        return None;
+    }
+    let nh_len = usize::from(val[3]);
+    if (nh_len != 16 && nh_len != 32) || 4 + nh_len + 1 > val.len() {
+        return None;
+    }
+    let mut nh = [0u8; 16];
+    nh.copy_from_slice(&val[4..20]);
+    let nlri = decode_nlri(&val[4 + nh_len + 1..]);
+    Some((Ipv6Addr::from(nh), nlri))
+}
+
+/// Encode RFC 8950 `MP_UNREACH_NLRI` (Attr 15) for AFI=1 (IPv4), SAFI=1 (Unicast).
+pub fn encode_mp_unreach_ipv4(prefixes: &[(Ipv4Addr, u8)]) -> Vec<u8> {
+    let mut val = Vec::new();
+    val.extend_from_slice(&1u16.to_be_bytes()); // AFI = 1 (IPv4)
+    val.push(1); // SAFI = 1 (Unicast)
+    encode_nlri(prefixes, &mut val);
+    let mut attr = Vec::with_capacity(4 + val.len());
+    attr.push(0x90); // Optional, non-transitive, extended-length
+    attr.push(15); // MP_UNREACH_NLRI
+    attr.extend_from_slice(&(val.len() as u16).to_be_bytes());
+    attr.extend_from_slice(&val);
+    attr
+}
+
+/// Decode `MP_UNREACH_NLRI` attribute value for AFI=1, SAFI=1.
+pub fn decode_mp_unreach_ipv4(val: &[u8]) -> Option<Vec<(Ipv4Addr, u8)>> {
+    if val.len() < 3 {
+        return None;
+    }
+    let afi = u16::from_be_bytes([val[0], val[1]]);
+    let safi = val[2];
+    if afi != 1 || safi != 1 {
+        return None;
+    }
+    Some(decode_nlri(&val[3..]))
+}
+
+/// Extract RFC 8950 IPv4-via-IPv6 `MP_REACH_NLRI` (14) and `MP_UNREACH_NLRI` (15) from a BGP UPDATE body.
+pub fn decode_bgp_mp_v4_ext_nh_attrs(
+    body: &[u8],
+) -> (Option<(Ipv6Addr, Vec<(Ipv4Addr, u8)>)>, Vec<(Ipv4Addr, u8)>) {
+    let mut reach = None;
+    let mut unreach = Vec::new();
+    if body.len() < 4 {
+        return (reach, unreach);
+    }
+    let w_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+    if 2 + w_len + 2 > body.len() {
+        return (reach, unreach);
+    }
+    let pa_off = 2 + w_len;
+    let pa_len = usize::from(u16::from_be_bytes([body[pa_off], body[pa_off + 1]]));
+    let nlri_off = pa_off + 2 + pa_len;
+    if nlri_off > body.len() {
+        return (reach, unreach);
+    }
+    let mut cur = &body[pa_off + 2..nlri_off];
+    while cur.len() >= 3 {
+        let flags = cur[0];
+        let tc = cur[1];
+        let ext = (flags & 0x10) != 0;
+        let (alen, hdr) = if ext && cur.len() >= 4 {
+            (usize::from(u16::from_be_bytes([cur[2], cur[3]])), 4)
+        } else {
+            (usize::from(cur[2]), 3)
+        };
+        if hdr + alen > cur.len() {
+            break;
+        }
+        let val = &cur[hdr..hdr + alen];
+        match tc {
+            14 => {
+                if let Some(r) = decode_mp_reach_ipv4_via_ipv6(val) {
+                    reach = Some(r);
+                }
+            }
+            15 => {
+                if let Some(u) = decode_mp_unreach_ipv4(val) {
+                    unreach.extend(u);
+                }
+            }
+            _ => {}
+        }
+        cur = &cur[hdr + alen..];
+    }
+    (reach, unreach)
+}
+
+/// Encode a complete BGP UPDATE frame advertising IPv4 unicast prefixes via an IPv6 next-hop (RFC 8950).
+pub fn encode_bgp_mp_ipv4_via_ipv6_update(
+    origin: u8,
+    as_path: &[u32],
+    next_hop: Ipv6Addr,
+    prefixes: &[(Ipv4Addr, u8)],
+    four_byte_as: bool,
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&0u16.to_be_bytes()); // withdrawn len = 0
+    let mut pa = Vec::new();
+    pa.extend_from_slice(&[0x40, 1, 1, origin]);
+    let as_width = if four_byte_as { 4 } else { 2 };
+    let seg_len = if as_path.is_empty() { 0 } else { 2 + as_path.len() * as_width };
+    pa.extend_from_slice(&[0x40, 2, seg_len as u8]);
+    if !as_path.is_empty() {
+        pa.push(2); // AS_SEQUENCE
+        pa.push(as_path.len() as u8);
+        for &asn in as_path {
+            if four_byte_as {
+                pa.extend_from_slice(&asn.to_be_bytes());
+            } else {
+                pa.extend_from_slice(&(asn.min(65535) as u16).to_be_bytes());
+            }
+        }
+    }
+    pa.extend_from_slice(&encode_mp_reach_ipv4_via_ipv6(next_hop, prefixes));
+    body.extend_from_slice(&(pa.len() as u16).to_be_bytes());
+    body.extend_from_slice(&pa);
+    let total = 19 + body.len();
+    let mut frame = Vec::with_capacity(total);
+    frame.extend_from_slice(&BGP_MARKER);
+    frame.extend_from_slice(&(total as u16).to_be_bytes());
+    frame.push(2); // UPDATE
+    frame.extend_from_slice(&body);
+    frame
+}
+
+/// RFC 4724 §2 End-of-RIB (EoR) marker for IPv4 Unicast (empty 23-byte UPDATE).
+pub fn encode_bgp_eor_ipv4() -> Vec<u8> {
+    let mut frame = Vec::with_capacity(23);
+    frame.extend_from_slice(&BGP_MARKER);
+    frame.extend_from_slice(&23u16.to_be_bytes());
+    frame.push(2); // UPDATE
+    frame.extend_from_slice(&[0, 0, 0, 0]); // withdrawn=0, path_attr=0
+    frame
+}
+
+/// RFC 4724 §2 End-of-RIB (EoR) marker for IPv6 Unicast (empty `MP_UNREACH_NLRI` AFI=2, SAFI=1).
+pub fn encode_bgp_eor_ipv6() -> Vec<u8> {
+    let pa = encode_mp_unreach_ipv6(&[]);
+    let total = 19 + 4 + pa.len();
+    let mut frame = Vec::with_capacity(total);
+    frame.extend_from_slice(&BGP_MARKER);
+    frame.extend_from_slice(&(total as u16).to_be_bytes());
+    frame.push(2); // UPDATE
+    frame.extend_from_slice(&0u16.to_be_bytes()); // withdrawn=0
+    frame.extend_from_slice(&(pa.len() as u16).to_be_bytes());
+    frame.extend_from_slice(&pa);
+    frame
+}
+
+/// Return `true` if a BGP UPDATE body is an RFC 4724 IPv4 Unicast End-of-RIB marker.
+pub fn is_bgp_eor_ipv4(body: &[u8]) -> bool {
+    body.len() == 4 && body == [0, 0, 0, 0]
+}
+
+/// Return `true` if a BGP UPDATE body is an RFC 4724 IPv6 Unicast End-of-RIB marker.
+pub fn is_bgp_eor_ipv6(body: &[u8]) -> bool {
+    if body.len() < 4 {
+        return false;
+    }
+    let w_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+    if w_len != 0 || 2 + 2 > body.len() {
+        return false;
+    }
+    let pa_len = usize::from(u16::from_be_bytes([body[2], body[3]]));
+    if 4 + pa_len != body.len() || pa_len == 0 {
+        return false;
+    }
+    let mut cur = &body[4..];
+    let mut saw_empty_v6_unreach = false;
+    while cur.len() >= 3 {
+        let flags = cur[0];
+        let tc = cur[1];
+        let ext = (flags & 0x10) != 0;
+        let (alen, hdr) = if ext && cur.len() >= 4 {
+            (usize::from(u16::from_be_bytes([cur[2], cur[3]])), 4)
+        } else {
+            (usize::from(cur[2]), 3)
+        };
+        if hdr + alen > cur.len() {
+            return false;
+        }
+        let val = &cur[hdr..hdr + alen];
+        if tc == 15 && val == [0, 2, 1] {
+            saw_empty_v6_unreach = true;
+        } else {
+            return false;
+        }
+        cur = &cur[hdr + alen..];
+    }
+    saw_empty_v6_unreach
+}
+
+/// BGP TCP session authentication mode (RFC 2385 TCP MD5 or RFC 5925 TCP-AO).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BgpTcpAuth {
+    None,
+    Md5(String),
+    TcpAo {
+        key: String,
+        send_id: u8,
+        recv_id: u8,
+        alg: bramble_config::schema::TcpAoAlgorithm,
+    },
+}
+
+impl BgpTcpAuth {
+    pub fn from_neighbor(nbr: &bramble_config::schema::BgpNeighborConfig) -> Self {
+        if let Some(key) = &nbr.tcp_ao_key {
+            Self::TcpAo {
+                key: key.clone(),
+                send_id: nbr.tcp_ao_send_id,
+                recv_id: nbr.tcp_ao_recv_id,
+                alg: nbr.tcp_ao_alg,
+            }
+        } else if let Some(pw) = &nbr.password {
+            Self::Md5(pw.clone())
+        } else {
+            Self::None
+        }
+    }
+}
+
+/// Linux `<linux/tcp.h>` ABI constants for RFC 2385 (`TCP_MD5SIG`) and RFC 5925 (`TCP_AO_ADD_KEY`).
+pub const LINUX_TCP_MD5SIG: i32 = 14;
+pub const LINUX_TCP_AO_ADD_KEY: i32 = 38;
+pub const LINUX_TCP_KEY_MAXLEN: usize = 80;
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct LinuxTcpMd5Sig {
+    tcpm_addr: libc::sockaddr_storage,
+    tcpm_flags: u8,
+    tcpm_prefixlen: u8,
+    tcpm_keylen: u16,
+    tcpm_ifindex: libc::c_int,
+    tcpm_key: [u8; LINUX_TCP_KEY_MAXLEN],
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C, align(8))]
+struct LinuxTcpAoAdd {
+    addr: libc::sockaddr_storage,
+    alg_name: [u8; 64],
+    ifindex: i32,
+    /// Bit 0 = `set_current`, Bit 1 = `set_rnext`, Bits 2..31 = reserved.
+    flags: u32,
+    reserved2: u16,
+    prefix: u8,
+    sndid: u8,
+    rcvid: u8,
+    maclen: u8,
+    keyflags: u8,
+    keylen: u8,
+    key: [u8; LINUX_TCP_KEY_MAXLEN],
+}
+
+#[cfg(target_os = "linux")]
+const _: () = {
+    assert!(std::mem::size_of::<LinuxTcpMd5Sig>() == 216);
+    assert!(std::mem::size_of::<LinuxTcpAoAdd>() == 288);
+};
+
+#[cfg(target_os = "linux")]
+fn ip_to_sockaddr_storage(ip: IpAddr, scope_id: u32) -> libc::sockaddr_storage {
+    let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    match ip {
+        IpAddr::V4(v4) => {
+            let sin = unsafe { &mut *(&mut ss as *mut _ as *mut libc::sockaddr_in) };
+            sin.sin_family = libc::AF_INET as libc::sa_family_t;
+            sin.sin_port = 0;
+            sin.sin_addr.s_addr = u32::from_ne_bytes(v4.octets());
+        }
+        IpAddr::V6(v6) => {
+            let sin6 = unsafe { &mut *(&mut ss as *mut _ as *mut libc::sockaddr_in6) };
+            sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            sin6.sin6_port = 0;
+            sin6.sin6_addr.s6_addr = v6.octets();
+            sin6.sin6_scope_id = scope_id;
+        }
+    }
+    ss
+}
+
+/// Apply RFC 2385 TCP MD5 (`TCP_MD5SIG`) or RFC 5925 TCP-AO (`TCP_AO_ADD_KEY`) to a Linux TCP socket
+/// for `peer_ip` before `connect()` or on the listening socket.
+#[cfg(target_os = "linux")]
+fn apply_bgp_tcp_auth(
+    fd: std::os::unix::io::RawFd,
+    peer_ip: IpAddr,
+    ifindex: u32,
+    auth: &BgpTcpAuth,
+) -> Result<(), String> {
+    match auth {
+        BgpTcpAuth::None => Ok(()),
+        BgpTcpAuth::Md5(pw) => {
+            let bytes = pw.as_bytes();
+            if bytes.is_empty() || bytes.len() > LINUX_TCP_KEY_MAXLEN {
+                return Err("TCP MD5 key length must be 1..=80 bytes".into());
+            }
+            let mut opt = LinuxTcpMd5Sig {
+                tcpm_addr: ip_to_sockaddr_storage(peer_ip, ifindex),
+                tcpm_flags: 0,
+                tcpm_prefixlen: 0,
+                tcpm_keylen: bytes.len() as u16,
+                tcpm_ifindex: ifindex as libc::c_int,
+                tcpm_key: [0u8; LINUX_TCP_KEY_MAXLEN],
+            };
+            opt.tcpm_key[..bytes.len()].copy_from_slice(bytes);
+            let rc = unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::IPPROTO_TCP,
+                    LINUX_TCP_MD5SIG,
+                    &opt as *const _ as *const libc::c_void,
+                    std::mem::size_of::<LinuxTcpMd5Sig>() as libc::socklen_t,
+                )
+            };
+            if rc < 0 {
+                return Err(format!(
+                    "setsockopt(TCP_MD5SIG) for {peer_ip}: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(())
+        }
+        BgpTcpAuth::TcpAo {
+            key,
+            send_id,
+            recv_id,
+            alg,
+        } => {
+            let bytes = key.as_bytes();
+            if bytes.is_empty() || bytes.len() > LINUX_TCP_KEY_MAXLEN {
+                return Err("TCP-AO key length must be 1..=80 bytes".into());
+            }
+            let mut alg_name = [0u8; 64];
+            let an = alg.kernel_alg_name().as_bytes();
+            alg_name[..an.len()].copy_from_slice(an);
+            let mut key_buf = [0u8; LINUX_TCP_KEY_MAXLEN];
+            key_buf[..bytes.len()].copy_from_slice(bytes);
+            let prefix = match peer_ip {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            let opt = LinuxTcpAoAdd {
+                addr: ip_to_sockaddr_storage(peer_ip, ifindex),
+                alg_name,
+                ifindex: ifindex as i32,
+                flags: 0x03, // set_current=1, set_rnext=1
+                reserved2: 0,
+                prefix,
+                sndid: *send_id,
+                rcvid: *recv_id,
+                maclen: 12, // RFC 5926 standard 96-bit (12-byte) MAC
+                keyflags: 0,
+                keylen: bytes.len() as u8,
+                key: key_buf,
+            };
+            let rc = unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::IPPROTO_TCP,
+                    LINUX_TCP_AO_ADD_KEY,
+                    &opt as *const _ as *const libc::c_void,
+                    std::mem::size_of::<LinuxTcpAoAdd>() as libc::socklen_t,
+                )
+            };
+            if rc < 0 {
+                return Err(format!(
+                    "setsockopt(TCP_AO_ADD_KEY, {}) for {peer_ip}: {}",
+                    alg.kernel_alg_name(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Encode a complete 19-byte-header BGP UPDATE frame advertising IPv6 unicast prefixes via RFC 4760 `MP_REACH_NLRI`.
@@ -793,11 +1260,14 @@ fn compare_bgp_paths(a: &BgpRoute, b: &BgpRoute) -> std::cmp::Ordering {
         .then_with(|| a.peer_ip.cmp(&b.peer_ip))
 }
 
-/// Shared BGP Adj-RIB-In and Loc-RIB implementing RFC 4271 §9.1.2 decision process.
+/// Shared BGP Adj-RIB-In and Loc-RIB implementing RFC 4271 §9.1.2 decision process
+/// plus RFC 4724 Graceful Restart stale-route retention.
 #[derive(Debug, Default)]
 struct BgpRib {
     adj_rib_in: HashMap<IpAddr, HashMap<(Ipv4Addr, u8), BgpRoute>>,
     loc_rib: HashMap<(Ipv4Addr, u8), BgpRoute>,
+    /// Prefixes from a peer currently marked stale during an RFC 4724 Graceful Restart window.
+    stale_prefixes: HashMap<IpAddr, std::collections::HashSet<(Ipv4Addr, u8)>>,
 }
 
 impl BgpRib {
@@ -810,9 +1280,13 @@ impl BgpRib {
         upd: &BgpUpdateFull,
     ) -> (Vec<((Ipv4Addr, u8), IpAddr)>, Vec<((Ipv4Addr, u8), IpAddr)>) {
         let mut affected = std::collections::HashSet::new();
-        let peer_rib = self.adj_rib_in.entry(peer_ip).or_default();
         for pfx in &upd.withdrawn {
-            if peer_rib.remove(pfx).is_some() {
+            if let Some(ss) = self.stale_prefixes.get_mut(&peer_ip) {
+                ss.remove(pfx);
+            }
+            if let Some(peer_rib) = self.adj_rib_in.get_mut(&peer_ip)
+                && peer_rib.remove(pfx).is_some()
+            {
                 affected.insert(*pfx);
             }
         }
@@ -824,6 +1298,9 @@ impl BgpRib {
                 IpAddr::V6(_) => peer_bgp_id,
             });
             for &pfx in &upd.nlri {
+                if let Some(ss) = self.stale_prefixes.get_mut(&peer_ip) {
+                    ss.remove(&pfx);
+                }
                 let route = BgpRoute {
                     prefix: pfx,
                     origin: upd.origin,
@@ -835,17 +1312,55 @@ impl BgpRib {
                     peer_ip,
                     peer_bgp_id,
                 };
-                peer_rib.insert(pfx, route);
+                self.adj_rib_in.entry(peer_ip).or_default().insert(pfx, route);
                 affected.insert(pfx);
             }
         }
         self.recompute_prefixes(affected.into_iter())
     }
 
+    /// RFC 4724 §4.2: retain a restarting peer's Adj-RIB-In entries as stale while awaiting
+    /// reconnection and End-of-RIB.
+    fn mark_peer_stale(&mut self, peer_ip: IpAddr) -> usize {
+        let Some(routes) = self.adj_rib_in.get(&peer_ip) else {
+            return 0;
+        };
+        let keys: std::collections::HashSet<(Ipv4Addr, u8)> = routes.keys().copied().collect();
+        let count = keys.len();
+        if count > 0 {
+            self.stale_prefixes.insert(peer_ip, keys);
+        }
+        count
+    }
+
+    /// RFC 4724 §4.2: sweep any routes still marked stale for `peer_ip` (called on End-of-RIB
+    /// receipt or Restart Timer expiry).
+    fn sweep_peer_stale(
+        &mut self,
+        peer_ip: IpAddr,
+    ) -> (Vec<((Ipv4Addr, u8), IpAddr)>, Vec<((Ipv4Addr, u8), IpAddr)>) {
+        let Some(stale) = self.stale_prefixes.remove(&peer_ip) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut removed = Vec::new();
+        if let Some(peer_rib) = self.adj_rib_in.get_mut(&peer_ip) {
+            for pfx in stale {
+                if peer_rib.remove(&pfx).is_some() {
+                    removed.push(pfx);
+                }
+            }
+            if peer_rib.is_empty() {
+                self.adj_rib_in.remove(&peer_ip);
+            }
+        }
+        self.recompute_prefixes(removed.into_iter())
+    }
+
     fn drop_peer(
         &mut self,
         peer_ip: IpAddr,
     ) -> (Vec<((Ipv4Addr, u8), IpAddr)>, Vec<((Ipv4Addr, u8), IpAddr)>) {
+        self.stale_prefixes.remove(&peer_ip);
         let Some(removed) = self.adj_rib_in.remove(&peer_ip) else {
             return (Vec::new(), Vec::new());
         };
@@ -1083,6 +1598,17 @@ fn apply_route_map_to_update(
     upd.nlri = kept;
 }
 
+#[derive(Debug, Clone)]
+struct BgpPeerSessionOpts {
+    bfd_enabled: bool,
+    extended_nexthop: bool,
+    oif_index: Option<u32>,
+    graceful_restart: bool,
+    graceful_restart_time: u16,
+    route_map_in: Option<String>,
+    route_map_out: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_bgp_peer_session(
     mut stream: TcpStream,
@@ -1099,11 +1625,12 @@ async fn run_bgp_peer_session(
     sessions: BgpSessionRegistry,
     status: DynamicRoutingStatus,
     policy: Arc<BgpPolicyContext>,
-    bfd_enabled: bool,
-    route_map_in: Option<String>,
-    route_map_out: Option<String>,
+    opts: BgpPeerSessionOpts,
     logger: LogRingBuffer,
 ) {
+    let bfd_enabled = opts.bfd_enabled;
+    let route_map_in = opts.route_map_in;
+    let route_map_out = opts.route_map_out;
     let local_nh = match stream.local_addr() {
         Ok(SocketAddr::V4(v4)) => *v4.ip(),
         _ => router_id,
@@ -1113,11 +1640,19 @@ async fn run_bgp_peer_session(
         _ => Ipv6Addr::UNSPECIFIED,
     };
     let mut installed_v6_routes: HashMap<(Ipv6Addr, u8), Ipv6Addr> = HashMap::new();
+    let mut installed_v4_via_v6_routes: HashMap<(Ipv4Addr, u8), Ipv6Addr> = HashMap::new();
     let is_ebgp = remote_as != my_as;
+    let advertise_ext_nh = opts.extended_nexthop || peer_addr.is_ipv6();
     let local_caps = BgpCapabilities {
         mp_ipv4_unicast: true,
         mp_ipv6_unicast: true,
         route_refresh: true,
+        extended_nexthop_v4_via_v6: advertise_ext_nh,
+        graceful_restart: opts.graceful_restart.then(|| BgpGracefulRestartCap {
+            restart_flags: 0,
+            restart_time: opts.graceful_restart_time.min(4095),
+            afis: vec![(1, 1, 0x80), (2, 1, 0x80)],
+        }),
         four_byte_as: Some(my_as),
     };
     let open = BgpMessage::encode_open_with_caps(
@@ -1145,6 +1680,9 @@ async fn run_bgp_peer_session(
         IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
     };
     let mut four_byte_as_negotiated = false;
+    let mut ext_nh_negotiated = false;
+    let mut peer_gr_time: u16 = 0;
+    let mut closed_gracefully_with_notification = false;
 
     let send_local_and_rib = |four_byte: bool, rib_snap: Vec<BgpUpdateFull>| {
         let mut frames = Vec::new();
@@ -1341,6 +1879,17 @@ async fn run_bgp_peer_session(
                                 BGP_LOCAL_HOLD_TIME.min(hold_time)
                             };
                             four_byte_as_negotiated = peer_caps.four_byte_as.is_some();
+                            ext_nh_negotiated =
+                                advertise_ext_nh && peer_caps.extended_nexthop_v4_via_v6;
+                            peer_gr_time = if opts.graceful_restart {
+                                peer_caps
+                                    .graceful_restart
+                                    .as_ref()
+                                    .map(|g| g.restart_time)
+                                    .unwrap_or(0)
+                            } else {
+                                0
+                            };
 
                             let _ = stream.write_all(&BgpMessage::Keepalive.encode()).await;
                             let exported = {
@@ -1353,8 +1902,23 @@ async fn run_bgp_peer_session(
                                 )
                             };
                             tx_count = (networks.len() + networks_v6.len() + exported.len()) as u32;
-                            for frame in send_local_and_rib(four_byte_as_negotiated, exported) {
-                                let _ = stream.write_all(&frame).await;
+                            if ext_nh_negotiated && peer_addr.is_ipv6() && !local_nh_v6.is_unspecified() {
+                                if !networks.is_empty() {
+                                    let as_path_v4: Vec<u32> =
+                                        if is_ebgp { vec![my_as] } else { Vec::new() };
+                                    let ext_frame = encode_bgp_mp_ipv4_via_ipv6_update(
+                                        0,
+                                        &as_path_v4,
+                                        local_nh_v6,
+                                        &networks,
+                                        four_byte_as_negotiated,
+                                    );
+                                    let _ = stream.write_all(&ext_frame).await;
+                                }
+                            } else {
+                                for frame in send_local_and_rib(four_byte_as_negotiated, exported) {
+                                    let _ = stream.write_all(&frame).await;
+                                }
                             }
                             if peer_caps.mp_ipv6_unicast && !networks_v6.is_empty() {
                                 let as_path_v6: Vec<u32> = if is_ebgp { vec![my_as] } else { Vec::new() };
@@ -1367,12 +1931,19 @@ async fn run_bgp_peer_session(
                                 );
                                 let _ = stream.write_all(&v6_frame).await;
                             }
+                            // RFC 4724 §2: send End-of-RIB markers after initial Adj-RIB-Out dump.
+                            if opts.graceful_restart || peer_caps.graceful_restart.is_some() {
+                                let _ = stream.write_all(&encode_bgp_eor_ipv4()).await;
+                                if peer_caps.mp_ipv6_unicast {
+                                    let _ = stream.write_all(&encode_bgp_eor_ipv6()).await;
+                                }
+                            }
                             established = true;
                             logger.log(
                                 LogLevelProxy::Notice,
                                 "bgp",
                                 format!(
-                                    "BGP neighbor {peer_ip} (AS {remote_as}, id {peer_bgp_id}) Established (hold={negotiated_hold}s, 4byte-as={four_byte_as_negotiated})"
+                                    "BGP neighbor {peer_ip} (AS {remote_as}, id {peer_bgp_id}) Established (hold={negotiated_hold}s, 4byte-as={four_byte_as_negotiated}, ext-nh={ext_nh_negotiated}, gr={peer_gr_time}s)"
                                 ),
                             );
                         }
@@ -1383,6 +1954,21 @@ async fn run_bgp_peer_session(
                         }
                         BgpMessage::Update { .. } => {
                             let body = &raw_frame[19..];
+                            if is_bgp_eor_ipv4(body) {
+                                // RFC 4724 §4.2: peer finished re-advertising IPv4 RIB; sweep unrefreshed stale routes.
+                                let (to_install, to_withdraw) = {
+                                    let mut rguard = rib.lock().await;
+                                    rguard.sweep_peer_stale(peer_addr)
+                                };
+                                apply_bgp_fib_changes(to_install, to_withdraw, &logger, &peer_ip)
+                                    .await;
+                                off += used;
+                                continue;
+                            }
+                            if is_bgp_eor_ipv6(body) {
+                                off += used;
+                                continue;
+                            }
                             if let Some(mut upd) =
                                 decode_bgp_update_body(body, four_byte_as_negotiated)
                             {
@@ -1406,15 +1992,45 @@ async fn run_bgp_peer_session(
                                 apply_bgp_fib_changes(to_install, to_withdraw, &logger, &peer_ip)
                                     .await;
                             }
+                            // RFC 8950: IPv4 unicast routes carried in MP_REACH_NLRI with an IPv6 next-hop.
+                            let (mp_v4_reach, mp_v4_unreach) = decode_bgp_mp_v4_ext_nh_attrs(body);
+                            if let Some((nh_v6, v4_nlri)) = mp_v4_reach {
+                                rx_count += v4_nlri.len() as u32;
+                                for (ip4, plen) in v4_nlri {
+                                    let pfx_str = format!("{ip4}/{plen}");
+                                    if bramble_dataplane::install_dynamic_route_on_iface_async(
+                                        &pfx_str,
+                                        IpAddr::V6(nh_v6),
+                                        bramble_dataplane::RTPROT_BGP,
+                                        opts.oif_index,
+                                    )
+                                    .await
+                                    .is_ok()
+                                    {
+                                        installed_v4_via_v6_routes.insert((ip4, plen), nh_v6);
+                                    }
+                                }
+                            }
+                            for (ip4, plen) in mp_v4_unreach {
+                                if let Some(old_nh) = installed_v4_via_v6_routes.remove(&(ip4, plen)) {
+                                    let _ = bramble_dataplane::withdraw_dynamic_route_async(
+                                        &format!("{ip4}/{plen}"),
+                                        IpAddr::V6(old_nh),
+                                        bramble_dataplane::RTPROT_BGP,
+                                    )
+                                    .await;
+                                }
+                            }
                             let (mp_reach, mp_unreach) = decode_bgp_mp_v6_attrs(body);
                             if let Some((nh_v6, v6_nlri)) = mp_reach {
                                 rx_count += v6_nlri.len() as u32;
                                 for (ip6, plen) in v6_nlri {
                                     let pfx_str = format!("{ip6}/{plen}");
-                                    if bramble_dataplane::install_dynamic_route_async(
+                                    if bramble_dataplane::install_dynamic_route_on_iface_async(
                                         &pfx_str,
                                         IpAddr::V6(nh_v6),
-                                        186,
+                                        bramble_dataplane::RTPROT_BGP,
+                                        opts.oif_index,
                                     )
                                     .await
                                     .is_ok()
@@ -1428,7 +2044,7 @@ async fn run_bgp_peer_session(
                                     let _ = bramble_dataplane::withdraw_dynamic_route_async(
                                         &format!("{ip6}/{plen}"),
                                         IpAddr::V6(old_nh),
-                                        186,
+                                        bramble_dataplane::RTPROT_BGP,
                                     )
                                     .await;
                                 }
@@ -1449,7 +2065,10 @@ async fn run_bgp_peer_session(
                             }
                         }
                         BgpMessage::RouteRefresh { .. } => {}
-                        BgpMessage::Notification { .. } => peer_notified = true,
+                        BgpMessage::Notification { .. } => {
+                            peer_notified = true;
+                            closed_gracefully_with_notification = true;
+                        }
                     }
                     off += used;
                 }
@@ -1495,12 +2114,68 @@ async fn run_bgp_peer_session(
         }
     }
 
-    // Session dropped: remove peer's Adj-RIB-In, recompute Loc-RIB, and apply FIB changes.
-    let (to_install, to_withdraw) = {
-        let mut rguard = rib.lock().await;
-        rguard.drop_peer(peer_addr)
-    };
-    apply_bgp_fib_changes(to_install, to_withdraw, &logger, &peer_ip).await;
+    // Session dropped: if RFC 4724 Graceful Restart was negotiated and the peer did not send an
+    // explicit NOTIFICATION, mark routes stale and start the Restart Timer instead of immediately
+    // withdrawing them from the kernel FIB.
+    if established && peer_gr_time > 0 && !closed_gracefully_with_notification {
+        let stale_count = {
+            let mut rguard = rib.lock().await;
+            rguard.mark_peer_stale(peer_addr)
+        };
+        if stale_count > 0 {
+            logger.log(
+                SyslogLevel::Notice,
+                "bgp",
+                format!(
+                    "BGP neighbor {peer_ip}: Graceful Restart retaining {stale_count} stale route(s) for up to {peer_gr_time}s"
+                ),
+            );
+            let rib_t = rib.clone();
+            let log_t = logger.clone();
+            let pip_t = peer_ip.clone();
+            let gr_secs = u64::from(peer_gr_time);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(gr_secs)).await;
+                let (to_install, to_withdraw) = {
+                    let mut rguard = rib_t.lock().await;
+                    rguard.sweep_peer_stale(peer_addr)
+                };
+                if !to_withdraw.is_empty() || !to_install.is_empty() {
+                    log_t.log(
+                        SyslogLevel::Warning,
+                        "bgp",
+                        format!(
+                            "BGP neighbor {pip_t}: Graceful Restart timer ({gr_secs}s) expired; sweeping {} stale route(s)",
+                            to_withdraw.len()
+                        ),
+                    );
+                    apply_bgp_fib_changes(to_install, to_withdraw, &log_t, &pip_t).await;
+                }
+            });
+        }
+    } else {
+        let (to_install, to_withdraw) = {
+            let mut rguard = rib.lock().await;
+            rguard.drop_peer(peer_addr)
+        };
+        apply_bgp_fib_changes(to_install, to_withdraw, &logger, &peer_ip).await;
+        for ((ip4, plen), nh) in installed_v4_via_v6_routes {
+            let _ = bramble_dataplane::withdraw_dynamic_route_async(
+                &format!("{ip4}/{plen}"),
+                IpAddr::V6(nh),
+                bramble_dataplane::RTPROT_BGP,
+            )
+            .await;
+        }
+        for ((ip6, plen), nh) in installed_v6_routes {
+            let _ = bramble_dataplane::withdraw_dynamic_route_async(
+                &format!("{ip6}/{plen}"),
+                IpAddr::V6(nh),
+                bramble_dataplane::RTPROT_BGP,
+            )
+            .await;
+        }
+    }
 
     let mut snap = status.snapshot().bgp_peers;
     snap.retain(|p| p.neighbor != peer_ip);
@@ -1570,6 +2245,46 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
     };
     #[cfg(not(target_os = "linux"))]
     let listener_v6: Option<TcpListener> = None;
+
+    // Install RFC 2385 TCP MD5 / RFC 5925 TCP-AO keys on the listening sockets for authenticated peers.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        for (nip, nbr) in &bgp.neighbor {
+            if nbr.disable {
+                continue;
+            }
+            let auth = BgpTcpAuth::from_neighbor(nbr);
+            if auth == BgpTcpAuth::None {
+                continue;
+            }
+            let Ok(ip) = nip.parse::<IpAddr>() else {
+                continue;
+            };
+            let ifidx = nbr
+                .interface
+                .as_deref()
+                .and_then(|ifn| std::ffi::CString::new(ifn).ok())
+                .map(|c| unsafe { libc::if_nametoindex(c.as_ptr()) })
+                .unwrap_or(0);
+            let target_fd = match ip {
+                IpAddr::V4(_) => listener.as_ref().map(|l| l.as_raw_fd()),
+                IpAddr::V6(_) => listener_v6.as_ref().map(|l| l.as_raw_fd()),
+            };
+            if let Some(fd) = target_fd
+                && let Err(e) = apply_bgp_tcp_auth(fd, ip, ifidx, &auth)
+            {
+                logger.log(
+                    SyslogLevel::Warning,
+                    "bgp",
+                    format!("listener TCP auth setup for {nip} failed: {e}"),
+                );
+            }
+        }
+    }
+
+    let bgp_gr = bgp.graceful_restart;
+    let bgp_gr_time = bgp.graceful_restart_time;
     let rib = Arc::new(tokio::sync::Mutex::new(BgpRib::default()));
     let sessions: BgpSessionRegistry = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let next_sid = Arc::new(std::sync::atomic::AtomicU64::new(1));
@@ -1604,6 +2319,9 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         let sid_gen = next_sid.clone();
         let pol_c = policy.clone();
         let bfd_en = nbr.bfd;
+        let ext_nh = nbr.extended_nexthop;
+        let iface_name = nbr.interface.clone();
+        let auth = BgpTcpAuth::from_neighbor(nbr);
         let rm_in = nbr.route_map_in.clone();
         let rm_out = nbr.route_map_out.clone();
         // eBGP peers default to TTL 1, so a session to a neighbour that is not directly connected
@@ -1614,39 +2332,138 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
             loop {
                 if let Ok(ip) = nip_c.parse::<IpAddr>()
                     && !sess_c.lock().expect("bgp session lock").contains_key(&ip)
-                    && let Ok(stream) = TcpStream::connect(SocketAddr::new(ip, BGP_PORT)).await
                 {
-                    if let Some(ttl) = multihop_ttl
-                        && let Err(e) = stream.set_ttl(u32::from(ttl))
-                    {
-                        log.log(
-                            SyslogLevel::Warning,
-                            "bgp",
-                            format!("neighbor {nip_c}: could not set multihop TTL {ttl}: {e}"),
-                        );
+                    #[cfg(target_os = "linux")]
+                    let oif_index = iface_name
+                        .as_deref()
+                        .and_then(|ifn| std::ffi::CString::new(ifn).ok())
+                        .map(|c| unsafe { libc::if_nametoindex(c.as_ptr()) })
+                        .filter(|&idx| idx > 0);
+                    #[cfg(not(target_os = "linux"))]
+                    let oif_index: Option<u32> = {
+                        let _ = (&iface_name, &auth);
+                        None
+                    };
+
+                    #[cfg(target_os = "linux")]
+                    let connect_res: Option<TcpStream> = {
+                        use std::os::unix::io::AsRawFd;
+                        let dom = match ip {
+                            IpAddr::V4(_) => socket2::Domain::IPV4,
+                            IpAddr::V6(_) => socket2::Domain::IPV6,
+                        };
+                        match socket2::Socket::new(
+                            dom,
+                            socket2::Type::STREAM,
+                            Some(socket2::Protocol::TCP),
+                        ) {
+                            Ok(sock) => {
+                                if let Some(ttl) = multihop_ttl {
+                                    let _ = match ip {
+                                        IpAddr::V4(_) => sock.set_ttl(u32::from(ttl)),
+                                        IpAddr::V6(_) => sock.set_unicast_hops_v6(u32::from(ttl)),
+                                    };
+                                }
+                                let auth_ok = match apply_bgp_tcp_auth(
+                                    sock.as_raw_fd(),
+                                    ip,
+                                    oif_index.unwrap_or(0),
+                                    &auth,
+                                ) {
+                                    Ok(()) => true,
+                                    Err(e) => {
+                                        log.log(
+                                            SyslogLevel::Warning,
+                                            "bgp",
+                                            format!("neighbor {nip_c}: TCP auth failed: {e}"),
+                                        );
+                                        false
+                                    }
+                                };
+                                if auth_ok {
+                                    let dst: SocketAddr = match ip {
+                                        IpAddr::V4(v4) => {
+                                            SocketAddr::V4(std::net::SocketAddrV4::new(v4, BGP_PORT))
+                                        }
+                                        IpAddr::V6(v6) => SocketAddr::V6(
+                                            std::net::SocketAddrV6::new(
+                                                v6,
+                                                BGP_PORT,
+                                                0,
+                                                oif_index.unwrap_or(0),
+                                            ),
+                                        ),
+                                    };
+                                    let std_sock: std::net::TcpStream = sock.into();
+                                    let connected = tokio::task::spawn_blocking(move || {
+                                        let s2 = socket2::Socket::from(std_sock);
+                                        s2.connect_timeout(&dst.into(), Duration::from_secs(5))
+                                            .and_then(|()| {
+                                                s2.set_nonblocking(true)?;
+                                                Ok(std::net::TcpStream::from(s2))
+                                            })
+                                    })
+                                    .await
+                                    .ok()
+                                    .and_then(|r| r.ok())
+                                    .and_then(|s| TcpStream::from_std(s).ok());
+                                    connected
+                                } else {
+                                    None
+                                }
+                            }
+                            Err(_) => None,
+                        }
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let connect_res: Option<TcpStream> = {
+                        match TcpStream::connect(SocketAddr::new(ip, BGP_PORT)).await {
+                            Ok(stream) => {
+                                if let Some(ttl) = multihop_ttl
+                                    && let Err(e) = stream.set_ttl(u32::from(ttl))
+                                {
+                                    log.log(
+                                        SyslogLevel::Warning,
+                                        "bgp",
+                                        format!("neighbor {nip_c}: could not set multihop TTL {ttl}: {e}"),
+                                    );
+                                }
+                                Some(stream)
+                            }
+                            Err(_) => None,
+                        }
+                    };
+
+                    if let Some(stream) = connect_res {
+                        let sid = sid_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        run_bgp_peer_session(
+                            stream,
+                            sid,
+                            false,
+                            my_as,
+                            router_id,
+                            ras,
+                            nets_c.clone(),
+                            nets_v6_c.clone(),
+                            nip_c.clone(),
+                            ip,
+                            rib_c.clone(),
+                            sess_c.clone(),
+                            st.clone(),
+                            pol_c.clone(),
+                            BgpPeerSessionOpts {
+                                bfd_enabled: bfd_en,
+                                extended_nexthop: ext_nh,
+                                oif_index,
+                                graceful_restart: bgp_gr,
+                                graceful_restart_time: bgp_gr_time,
+                                route_map_in: rm_in.clone(),
+                                route_map_out: rm_out.clone(),
+                            },
+                            log.clone(),
+                        )
+                        .await;
                     }
-                    let sid = sid_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    run_bgp_peer_session(
-                        stream,
-                        sid,
-                        false,
-                        my_as,
-                        router_id,
-                        ras,
-                        nets_c.clone(),
-                        nets_v6_c.clone(),
-                        nip_c.clone(),
-                        ip,
-                        rib_c.clone(),
-                        sess_c.clone(),
-                        st.clone(),
-                        pol_c.clone(),
-                        bfd_en,
-                        rm_in.clone(),
-                        rm_out.clone(),
-                        log.clone(),
-                    )
-                    .await;
                 }
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
@@ -1670,6 +2487,15 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                     && !nbr.disable
                     && let Some(ras) = nbr.remote_as
                 {
+                    #[cfg(target_os = "linux")]
+                    let oif_index = nbr
+                        .interface
+                        .as_deref()
+                        .and_then(|ifn| std::ffi::CString::new(ifn).ok())
+                        .map(|c| unsafe { libc::if_nametoindex(c.as_ptr()) })
+                        .filter(|&idx| idx > 0);
+                    #[cfg(not(target_os = "linux"))]
+                    let oif_index: Option<u32> = None;
                     let sid = sid6.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     tokio::spawn(run_bgp_peer_session(
                         stream,
@@ -1686,9 +2512,15 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                         sess6.clone(),
                         st6.clone(),
                         pol6.clone(),
-                        nbr.bfd,
-                        nbr.route_map_in.clone(),
-                        nbr.route_map_out.clone(),
+                        BgpPeerSessionOpts {
+                            bfd_enabled: nbr.bfd,
+                            extended_nexthop: nbr.extended_nexthop,
+                            oif_index,
+                            graceful_restart: bgp_gr,
+                            graceful_restart_time: bgp_gr_time,
+                            route_map_in: nbr.route_map_in.clone(),
+                            route_map_out: nbr.route_map_out.clone(),
+                        },
                         log6.clone(),
                     ));
                 }
@@ -1728,9 +2560,15 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                     sessions.clone(),
                     st,
                     policy.clone(),
-                    nbr.bfd,
-                    nbr.route_map_in.clone(),
-                    nbr.route_map_out.clone(),
+                    BgpPeerSessionOpts {
+                        bfd_enabled: nbr.bfd,
+                        extended_nexthop: nbr.extended_nexthop,
+                        oif_index: None,
+                        graceful_restart: bgp_gr,
+                        graceful_restart_time: bgp_gr_time,
+                        route_map_in: nbr.route_map_in.clone(),
+                        route_map_out: nbr.route_map_out.clone(),
+                    },
                     log,
                 ));
             }
@@ -2015,6 +2853,7 @@ pub async fn run_bfd_daemon(
 
 pub const OSPF_PROTO: i32 = 89;
 pub const OSPF_ALL_SPF: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 5);
+pub const OSPF_ALL_DR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 6);
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const OSPF_HELLO_INTERVAL: u64 = 10;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -2569,37 +3408,85 @@ pub fn encode_ospf_lsack(
     finalize_ospf_header(5, router_id, area_id, &body)
 }
 
-/// RFC 2328 §9.4 DR / BDR election on a broadcast segment.
-/// `candidates` holds `(iface_ip, router_id, priority, claimed_dr, claimed_bdr)` including self.
-/// Returns `(dr_ip, bdr_ip)`.
+/// RFC 2328 §9.4 DR / BDR election on a broadcast segment (full two-pass algorithm).
+/// `candidates` holds `(iface_ip, router_id, priority, claimed_dr, claimed_bdr)` with self at
+/// index 0. Returns `(dr_ip, bdr_ip)`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn elect_dr_bdr(candidates: &[(Ipv4Addr, Ipv4Addr, u8, Ipv4Addr, Ipv4Addr)]) -> (Ipv4Addr, Ipv4Addr) {
-    let eligible: Vec<_> = candidates.iter().filter(|c| c.2 > 0).collect();
-    if eligible.is_empty() {
+    let mut table: Vec<(Ipv4Addr, Ipv4Addr, u8, Ipv4Addr, Ipv4Addr)> = candidates
+        .iter()
+        .copied()
+        .filter(|c| c.2 > 0)
+        .collect();
+    if table.is_empty() {
         return (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED);
     }
 
-    // 1. Elect BDR: among eligible routers NOT claiming to be DR, prefer those claiming BDR;
-    // break ties by highest priority then highest Router ID.
-    let non_dr: Vec<_> = eligible.iter().copied().filter(|c| c.3 != c.0).collect();
-    let bdr = non_dr
-        .iter()
-        .copied()
-        .filter(|c| c.4 == c.0)
-        .max_by_key(|c| (c.2, c.1))
-        .or_else(|| non_dr.iter().copied().max_by_key(|c| (c.2, c.1)))
-        .map_or(Ipv4Addr::UNSPECIFIED, |c| c.0);
+    let self_id = candidates.first().map(|c| c.0).unwrap_or(Ipv4Addr::UNSPECIFIED);
+    let orig_self_dr = candidates.first().map(|c| c.3).unwrap_or(Ipv4Addr::UNSPECIFIED);
+    let orig_self_bdr = candidates.first().map(|c| c.4).unwrap_or(Ipv4Addr::UNSPECIFIED);
 
-    // 2. Elect DR: among eligible routers claiming DR, pick highest (priority, router_id);
-    // otherwise promote BDR.
-    let dr = eligible
-        .iter()
-        .copied()
-        .filter(|c| c.3 == c.0)
-        .max_by_key(|c| (c.2, c.1))
-        .map_or(bdr, |c| c.0);
+    let run_pass = |rows: &[(Ipv4Addr, Ipv4Addr, u8, Ipv4Addr, Ipv4Addr)]| -> (Ipv4Addr, Ipv4Addr) {
+        // Step 2: Elect BDR among eligible routers NOT declaring themselves DR.
+        // Prefer those declaring themselves BDR; break ties by highest (priority, router_id).
+        let non_dr: Vec<_> = rows.iter().copied().filter(|c| c.3 != c.0).collect();
+        let bdr = non_dr
+            .iter()
+            .copied()
+            .filter(|c| c.4 == c.0)
+            .max_by_key(|c| (c.2, c.1))
+            .or_else(|| non_dr.iter().copied().max_by_key(|c| (c.2, c.1)))
+            .map_or(Ipv4Addr::UNSPECIFIED, |c| c.0);
 
-    (dr, bdr)
+        // Step 3: Elect DR among eligible routers declaring themselves DR; otherwise promote BDR.
+        let dr = rows
+            .iter()
+            .copied()
+            .filter(|c| c.3 == c.0)
+            .max_by_key(|c| (c.2, c.1))
+            .map_or(bdr, |c| c.0);
+
+        (dr, bdr)
+    };
+
+    let (dr1, bdr1) = run_pass(&table);
+
+    // Step 4: If DR was promoted from BDR (so dr1 == bdr1) OR self newly became / ceased to be
+    // DR or BDR, update the table with the pass-1 outcome and repeat steps 2 & 3 so BDR is
+    // re-elected excluding the newly elected DR.
+    let promoted = !dr1.is_unspecified() && dr1 == bdr1;
+    let self_role_changed = (orig_self_dr == self_id) != (dr1 == self_id)
+        || (orig_self_bdr == self_id) != (bdr1 == self_id);
+
+    if promoted || self_role_changed {
+        for row in &mut table {
+            if row.0 == dr1 {
+                row.3 = dr1;
+                if row.4 == dr1 {
+                    row.4 = Ipv4Addr::UNSPECIFIED;
+                }
+            } else if row.0 == self_id {
+                row.3 = dr1;
+                row.4 = bdr1;
+            }
+        }
+        run_pass(&table)
+    } else {
+        (dr1, bdr1)
+    }
+}
+
+/// RFC 2328 §10.4 adjacency eligibility on a multi-access broadcast segment:
+/// an adjacency (`ExStart` -> `Full`) is formed iff either router is DR or BDR.
+/// Two `DROther` routers remain in `2-Way`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn should_form_ospf_adjacency(
+    self_id: Ipv4Addr,
+    nbr_id: Ipv4Addr,
+    dr: Ipv4Addr,
+    bdr: Ipv4Addr,
+) -> bool {
+    !dr.is_unspecified() && (self_id == dr || self_id == bdr || nbr_id == dr || nbr_id == bdr)
 }
 
 /// RFC 2328 §13.1 LSA recency comparison: returns `true` if `candidate` is strictly newer than
@@ -3435,11 +4322,44 @@ async fn run_ospf_interface_linux(
 
     let mut last_hello = Instant::now() - Duration::from_secs(OSPF_HELLO_INTERVAL);
     let mut last_lsa_refresh = Instant::now() - Duration::from_secs(OSPF_HELLO_INTERVAL * 3);
+    let wait_started = Instant::now();
+    let mut waiting = true;
+    let mut joined_all_dr = false;
     let mut lsa_seq = OSPF_INITIAL_SEQ;
     let mut dr_ip = Ipv4Addr::UNSPECIFIED;
     let mut bdr_ip = Ipv4Addr::UNSPECIFIED;
     let mut nbr_rfc: HashMap<Ipv4Addr, OspfNbrRfcState> = HashMap::new();
     let mut buf = [0u8; 2048];
+    let local_mcast_addr = libc::in_addr {
+        s_addr: u32::from_ne_bytes(iface.local_ip.octets()),
+    };
+
+    let sync_all_dr_group = |want: bool, joined: &mut bool| {
+        if want == *joined {
+            return;
+        }
+        let mreq_dr = libc::ip_mreq {
+            imr_multiaddr: libc::in_addr {
+                s_addr: u32::from_ne_bytes(OSPF_ALL_DR.octets()),
+            },
+            imr_interface: local_mcast_addr,
+        };
+        let opt = if want {
+            libc::IP_ADD_MEMBERSHIP
+        } else {
+            libc::IP_DROP_MEMBERSHIP
+        };
+        unsafe {
+            libc::setsockopt(
+                sock,
+                libc::IPPROTO_IP,
+                opt,
+                &mreq_dr as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::ip_mreq>() as libc::socklen_t,
+            );
+        }
+        *joined = want;
+    };
 
     let send_pkt = |pkt: &[u8], dest_ip: Ipv4Addr| {
         let to = libc::sockaddr_in {
@@ -3619,8 +4539,168 @@ async fn run_ospf_interface_linux(
             );
         }
         if !dead.is_empty() {
+            if !waiting {
+                let mut candidates = vec![(iface.local_ip, router_id, 1u8, dr_ip, bdr_ip)];
+                {
+                    let guard = neighbors.lock().expect("ospf neighbor lock");
+                    for ((ifn, nip), entry) in guard.iter() {
+                        if ifn != &iface.ifname {
+                            continue;
+                        }
+                        if matches!(
+                            entry.state,
+                            OspfNbrState::TwoWay
+                                | OspfNbrState::ExStart
+                                | OspfNbrState::Exchange
+                                | OspfNbrState::Loading
+                                | OspfNbrState::Full
+                        ) {
+                            let st = nbr_rfc.get(nip).cloned().unwrap_or_default();
+                            candidates.push((
+                                *nip,
+                                entry.router_id,
+                                st.priority,
+                                st.claimed_dr,
+                                st.claimed_bdr,
+                            ));
+                        }
+                    }
+                }
+                let (new_dr, new_bdr) = elect_dr_bdr(&candidates);
+                if (new_dr, new_bdr) != (dr_ip, bdr_ip) {
+                    dr_ip = new_dr;
+                    bdr_ip = new_bdr;
+                    sync_all_dr_group(
+                        dr_ip == iface.local_ip || bdr_ip == iface.local_ip,
+                        &mut joined_all_dr,
+                    );
+                    logger.log(
+                        SyslogLevel::Notice,
+                        "ospf",
+                        format!(
+                            "DR/BDR re-elected on `{}` after neighbor loss: DR={dr_ip}, BDR={bdr_ip}",
+                            iface.ifname
+                        ),
+                    );
+                    let mut to_exstart: Vec<(Ipv4Addr, u32)> = Vec::new();
+                    {
+                        let mut guard = neighbors.lock().expect("ospf neighbor lock");
+                        for ((ifn, nip), entry) in guard.iter_mut() {
+                            if ifn != &iface.ifname {
+                                continue;
+                            }
+                            let want_adj =
+                                should_form_ospf_adjacency(iface.local_ip, *nip, dr_ip, bdr_ip);
+                            if entry.state == OspfNbrState::TwoWay && want_adj {
+                                entry.state = OspfNbrState::ExStart;
+                                let st = nbr_rfc.entry(*nip).or_default();
+                                if st.dd_seq == 0 {
+                                    st.dd_seq = 1;
+                                }
+                                to_exstart.push((*nip, st.dd_seq));
+                            } else if !want_adj
+                                && matches!(
+                                    entry.state,
+                                    OspfNbrState::ExStart
+                                        | OspfNbrState::Exchange
+                                        | OspfNbrState::Loading
+                                        | OspfNbrState::Full
+                                )
+                            {
+                                entry.state = OspfNbrState::TwoWay;
+                            }
+                        }
+                    }
+                    if !passive {
+                        for (nip, seq) in to_exstart {
+                            let dd = encode_ospf_dd(router_id, iface.area_id, 1500, 0x07, seq, &[]);
+                            send_pkt(&dd, nip);
+                        }
+                        let lsas = originate_self_lsas(&mut lsa_seq, dr_ip);
+                        let lsu_dst = if dr_ip == iface.local_ip || bdr_ip == iface.local_ip {
+                            OSPF_ALL_SPF
+                        } else {
+                            OSPF_ALL_DR
+                        };
+                        let pkt = encode_ospf_lsu_lsas(router_id, iface.area_id, &lsas);
+                        send_pkt(&pkt, lsu_dst);
+                    }
+                }
+            }
             rebuild_ospf_status(&neighbors, &status);
             sync_spf_fib().await;
+        }
+
+        // RFC 2328 §9.3 WaitTimer expiry exits Waiting state and runs initial DR/BDR election.
+        if waiting && wait_started.elapsed() >= Duration::from_secs(OSPF_DEAD_INTERVAL) {
+            waiting = false;
+            let mut candidates = vec![(iface.local_ip, router_id, 1u8, dr_ip, bdr_ip)];
+            {
+                let guard = neighbors.lock().expect("ospf neighbor lock");
+                for ((ifn, nip), entry) in guard.iter() {
+                    if ifn != &iface.ifname {
+                        continue;
+                    }
+                    if matches!(
+                        entry.state,
+                        OspfNbrState::TwoWay
+                            | OspfNbrState::ExStart
+                            | OspfNbrState::Exchange
+                            | OspfNbrState::Loading
+                            | OspfNbrState::Full
+                    ) {
+                        let st = nbr_rfc.get(nip).cloned().unwrap_or_default();
+                        candidates.push((
+                            *nip,
+                            entry.router_id,
+                            st.priority,
+                            st.claimed_dr,
+                            st.claimed_bdr,
+                        ));
+                    }
+                }
+            }
+            let (new_dr, new_bdr) = elect_dr_bdr(&candidates);
+            dr_ip = new_dr;
+            bdr_ip = new_bdr;
+            sync_all_dr_group(
+                dr_ip == iface.local_ip || bdr_ip == iface.local_ip,
+                &mut joined_all_dr,
+            );
+            logger.log(
+                SyslogLevel::Notice,
+                "ospf",
+                format!(
+                    "WaitTimer expired on `{}`: elected DR={dr_ip}, BDR={bdr_ip}",
+                    iface.ifname
+                ),
+            );
+            let mut to_exstart: Vec<(Ipv4Addr, u32)> = Vec::new();
+            {
+                let mut guard = neighbors.lock().expect("ospf neighbor lock");
+                for ((ifn, nip), entry) in guard.iter_mut() {
+                    if ifn != &iface.ifname {
+                        continue;
+                    }
+                    if entry.state == OspfNbrState::TwoWay
+                        && should_form_ospf_adjacency(iface.local_ip, *nip, dr_ip, bdr_ip)
+                    {
+                        entry.state = OspfNbrState::ExStart;
+                        let st = nbr_rfc.entry(*nip).or_default();
+                        if st.dd_seq == 0 {
+                            st.dd_seq = 1;
+                        }
+                        to_exstart.push((*nip, st.dd_seq));
+                    }
+                }
+            }
+            if !passive {
+                for (nip, seq) in to_exstart {
+                    let dd = encode_ospf_dd(router_id, iface.area_id, 1500, 0x07, seq, &[]);
+                    send_pkt(&dd, nip);
+                }
+            }
+            rebuild_ospf_status(&neighbors, &status);
         }
 
         if !passive && last_hello.elapsed() >= Duration::from_secs(OSPF_HELLO_INTERVAL) {
@@ -3652,9 +4732,51 @@ async fn run_ospf_interface_linux(
                     })
                     .collect()
             };
-            let (new_dr, new_bdr) = elect_dr_bdr(&candidates);
-            dr_ip = new_dr;
-            bdr_ip = new_bdr;
+            if !waiting {
+                let (new_dr, new_bdr) = elect_dr_bdr(&candidates);
+                if (new_dr, new_bdr) != (dr_ip, bdr_ip) {
+                    dr_ip = new_dr;
+                    bdr_ip = new_bdr;
+                    sync_all_dr_group(
+                        dr_ip == iface.local_ip || bdr_ip == iface.local_ip,
+                        &mut joined_all_dr,
+                    );
+                    let mut to_exstart: Vec<(Ipv4Addr, u32)> = Vec::new();
+                    {
+                        let mut guard = neighbors.lock().expect("ospf neighbor lock");
+                        for ((ifn, nip), entry) in guard.iter_mut() {
+                            if ifn != &iface.ifname {
+                                continue;
+                            }
+                            let want_adj =
+                                should_form_ospf_adjacency(iface.local_ip, *nip, dr_ip, bdr_ip);
+                            if entry.state == OspfNbrState::TwoWay && want_adj {
+                                entry.state = OspfNbrState::ExStart;
+                                let st = nbr_rfc.entry(*nip).or_default();
+                                if st.dd_seq == 0 {
+                                    st.dd_seq = 1;
+                                }
+                                to_exstart.push((*nip, st.dd_seq));
+                            } else if !want_adj
+                                && matches!(
+                                    entry.state,
+                                    OspfNbrState::ExStart
+                                        | OspfNbrState::Exchange
+                                        | OspfNbrState::Loading
+                                        | OspfNbrState::Full
+                                )
+                            {
+                                entry.state = OspfNbrState::TwoWay;
+                            }
+                        }
+                    }
+                    for (nip, seq) in to_exstart {
+                        let dd = encode_ospf_dd(router_id, iface.area_id, 1500, 0x07, seq, &[]);
+                        send_pkt(&dd, nip);
+                    }
+                    rebuild_ospf_status(&neighbors, &status);
+                }
+            }
             let pkt = encode_ospf_hello_full(
                 router_id,
                 iface.area_id,
@@ -3679,8 +4801,13 @@ async fn run_ospf_interface_linux(
             };
             if has_full {
                 let lsas = originate_self_lsas(&mut lsa_seq, dr_ip);
+                let lsu_dst = if dr_ip == iface.local_ip || bdr_ip == iface.local_ip {
+                    OSPF_ALL_SPF
+                } else {
+                    OSPF_ALL_DR
+                };
                 let pkt = encode_ospf_lsu_lsas(router_id, iface.area_id, &lsas);
-                send_pkt(&pkt, OSPF_ALL_SPF);
+                send_pkt(&pkt, lsu_dst);
             }
             last_lsa_refresh = Instant::now();
         }
@@ -3715,23 +4842,51 @@ async fn run_ospf_interface_linux(
                                 && h.dead_interval == OSPF_DEAD_INTERVAL as u32
                             {
                                 let saw_us = h.neighbors.contains(&router_id);
-                                let rfc_st = nbr_rfc.entry(src_ip).or_default();
-                                rfc_st.priority = h.priority;
-                                rfc_st.claimed_dr = h.dr;
-                                rfc_st.claimed_bdr = h.bdr;
-                                if rfc_st.dd_seq == 0 {
-                                    rfc_st.dd_seq = 1;
-                                }
+                                let (prev_claimed_dr, prev_claimed_bdr, dd_seq_for_nbr) = {
+                                    let rfc_st = nbr_rfc.entry(src_ip).or_default();
+                                    let prev_dr = rfc_st.claimed_dr;
+                                    let prev_bdr = rfc_st.claimed_bdr;
+                                    rfc_st.priority = h.priority;
+                                    rfc_st.claimed_dr = h.dr;
+                                    rfc_st.claimed_bdr = h.bdr;
+                                    if rfc_st.dd_seq == 0 {
+                                        rfc_st.dd_seq = 1;
+                                    }
+                                    (prev_dr, prev_bdr, rfc_st.dd_seq)
+                                };
+
+                                // RFC 2328 §9.3 BackupSeen triggers immediate DR/BDR election
+                                // out of Waiting state when a neighbor already claims BDR, or
+                                // claims DR with no BDR.
+                                let backup_seen = waiting
+                                    && saw_us
+                                    && (h.bdr == src_ip
+                                        || (h.dr == src_ip && h.bdr.is_unspecified()));
+                                let nbr_dr_changed =
+                                    prev_claimed_dr != h.dr || prev_claimed_bdr != h.bdr;
 
                                 let mut start_exstart = false;
                                 let prev_state = {
                                     let mut guard = neighbors.lock().expect("ospf neighbor lock");
                                     let prev = guard.get(&key).map(|e| e.state);
+                                    let want_adj = !waiting
+                                        && should_form_ospf_adjacency(
+                                            iface.local_ip,
+                                            src_ip,
+                                            dr_ip,
+                                            bdr_ip,
+                                        );
                                     let new_state = match (saw_us, prev) {
                                         (false, _) => OspfNbrState::Init,
-                                        (true, None | Some(OspfNbrState::Init)) => {
+                                        (
+                                            true,
+                                            None | Some(OspfNbrState::Init) | Some(OspfNbrState::TwoWay),
+                                        ) if want_adj => {
                                             start_exstart = true;
                                             OspfNbrState::ExStart
+                                        }
+                                        (true, None | Some(OspfNbrState::Init)) => {
+                                            OspfNbrState::TwoWay
                                         }
                                         (true, Some(s)) => s,
                                     };
@@ -3758,13 +4913,111 @@ async fn run_ospf_interface_linux(
                                     );
                                     rebuild_ospf_status(&neighbors, &status);
                                 }
+                                if backup_seen || (!waiting && saw_us && nbr_dr_changed) {
+                                    if backup_seen {
+                                        waiting = false;
+                                    }
+                                    let mut candidates =
+                                        vec![(iface.local_ip, router_id, 1u8, dr_ip, bdr_ip)];
+                                    {
+                                        let guard = neighbors.lock().expect("ospf neighbor lock");
+                                        for ((ifn, nip), entry) in guard.iter() {
+                                            if ifn != &iface.ifname {
+                                                continue;
+                                            }
+                                            if matches!(
+                                                entry.state,
+                                                OspfNbrState::TwoWay
+                                                    | OspfNbrState::ExStart
+                                                    | OspfNbrState::Exchange
+                                                    | OspfNbrState::Loading
+                                                    | OspfNbrState::Full
+                                            ) {
+                                                let st =
+                                                    nbr_rfc.get(nip).cloned().unwrap_or_default();
+                                                candidates.push((
+                                                    *nip,
+                                                    entry.router_id,
+                                                    st.priority,
+                                                    st.claimed_dr,
+                                                    st.claimed_bdr,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    let (new_dr, new_bdr) = elect_dr_bdr(&candidates);
+                                    if (new_dr, new_bdr) != (dr_ip, bdr_ip) {
+                                        dr_ip = new_dr;
+                                        bdr_ip = new_bdr;
+                                        sync_all_dr_group(
+                                            dr_ip == iface.local_ip || bdr_ip == iface.local_ip,
+                                            &mut joined_all_dr,
+                                        );
+                                        logger.log(
+                                            SyslogLevel::Notice,
+                                            "ospf",
+                                            format!(
+                                                "DR/BDR elected on `{}`: DR={dr_ip}, BDR={bdr_ip}",
+                                                iface.ifname
+                                            ),
+                                        );
+                                        let mut to_exstart: Vec<(Ipv4Addr, u32)> = Vec::new();
+                                        {
+                                            let mut guard =
+                                                neighbors.lock().expect("ospf neighbor lock");
+                                            for ((ifn, nip), entry) in guard.iter_mut() {
+                                                if ifn != &iface.ifname {
+                                                    continue;
+                                                }
+                                                let want_adj = should_form_ospf_adjacency(
+                                                    iface.local_ip,
+                                                    *nip,
+                                                    dr_ip,
+                                                    bdr_ip,
+                                                );
+                                                if entry.state == OspfNbrState::TwoWay && want_adj {
+                                                    entry.state = OspfNbrState::ExStart;
+                                                    let st = nbr_rfc.entry(*nip).or_default();
+                                                    if st.dd_seq == 0 {
+                                                        st.dd_seq = 1;
+                                                    }
+                                                    to_exstart.push((*nip, st.dd_seq));
+                                                } else if !want_adj
+                                                    && matches!(
+                                                        entry.state,
+                                                        OspfNbrState::ExStart
+                                                            | OspfNbrState::Exchange
+                                                            | OspfNbrState::Loading
+                                                            | OspfNbrState::Full
+                                                    )
+                                                {
+                                                    entry.state = OspfNbrState::TwoWay;
+                                                }
+                                            }
+                                        }
+                                        if !passive {
+                                            for (nip, seq) in to_exstart {
+                                                let dd = encode_ospf_dd(
+                                                    router_id,
+                                                    iface.area_id,
+                                                    1500,
+                                                    0x07,
+                                                    seq,
+                                                    &[],
+                                                );
+                                                send_pkt(&dd, nip);
+                                            }
+                                        }
+                                        rebuild_ospf_status(&neighbors, &status);
+                                    }
+                                }
                                 if start_exstart && !passive {
                                     let dd = encode_ospf_dd(
                                         router_id,
                                         iface.area_id,
                                         1500,
                                         0x07,
-                                        rfc_st.dd_seq,
+                                        dd_seq_for_nbr,
                                         &[],
                                     );
                                     send_pkt(&dd, src_ip);
@@ -3825,8 +5078,15 @@ async fn run_ospf_interface_linux(
                                     rebuild_ospf_status(&neighbors, &status);
                                     let lsas = originate_self_lsas(&mut lsa_seq, dr_ip);
                                     if !passive {
+                                        let lsu_dst = if dr_ip == iface.local_ip
+                                            || bdr_ip == iface.local_ip
+                                        {
+                                            OSPF_ALL_SPF
+                                        } else {
+                                            OSPF_ALL_DR
+                                        };
                                         let pkt = encode_ospf_lsu_lsas(router_id, iface.area_id, &lsas);
-                                        send_pkt(&pkt, OSPF_ALL_SPF);
+                                        send_pkt(&pkt, lsu_dst);
                                     }
                                     sync_spf_fib().await;
                                 }
@@ -3859,18 +5119,29 @@ async fn run_ospf_interface_linux(
                                     }
                                 }
                                 if !ack_hdrs.is_empty() && !passive {
+                                    let ack_dst = if dr_ip == iface.local_ip
+                                        || bdr_ip == iface.local_ip
+                                    {
+                                        OSPF_ALL_SPF
+                                    } else {
+                                        OSPF_ALL_DR
+                                    };
                                     let ack = encode_ospf_lsack(router_id, iface.area_id, &ack_hdrs);
-                                    send_pkt(&ack, OSPF_ALL_SPF);
+                                    send_pkt(&ack, ack_dst);
                                 }
                                 let mut reached_full = false;
                                 {
                                     let mut guard = neighbors.lock().expect("ospf neighbor lock");
                                     if let Some(e) = guard.get_mut(&key) {
                                         e.last_seen = Instant::now();
-                                        if matches!(
+                                        if should_form_ospf_adjacency(
+                                            iface.local_ip,
+                                            src_ip,
+                                            dr_ip,
+                                            bdr_ip,
+                                        ) && matches!(
                                             e.state,
-                                            OspfNbrState::TwoWay
-                                                | OspfNbrState::ExStart
+                                            OspfNbrState::ExStart
                                                 | OspfNbrState::Exchange
                                                 | OspfNbrState::Loading
                                         ) {
@@ -5572,6 +6843,7 @@ mod tests {
             mp_ipv6_unicast: false,
             route_refresh: true,
             four_byte_as: Some(4200000001),
+            ..Default::default()
         };
         let open_bytes = BgpMessage::encode_open_with_caps(
             4,
@@ -6003,6 +7275,62 @@ mod tests {
         assert_eq!(dr, Ipv4Addr::new(172, 30, 19, 2));
         assert_eq!(bdr, Ipv4Addr::new(172, 30, 19, 1));
 
+        // 3-router cold-start broadcast segment (none claiming DR/BDR yet):
+        // RFC 2328 §9.4 step 4 second pass MUST produce distinct DR and BDR!
+        let r1 = Ipv4Addr::new(10, 0, 0, 1);
+        let r2 = Ipv4Addr::new(10, 0, 0, 2);
+        let r3 = Ipv4Addr::new(10, 0, 0, 3);
+        let (dr3, bdr3) = elect_dr_bdr(&[
+            (r1, r1, 1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+            (r2, r2, 1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+            (r3, r3, 1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+        ]);
+        assert_eq!(dr3, r3);
+        assert_eq!(bdr3, r2);
+        // Two DROther routers (e.g. r1 and a 4th router r0) must stay 2-Way; DR/BDR form Full.
+        let r0 = Ipv4Addr::new(10, 0, 0, 0);
+        assert!(!should_form_ospf_adjacency(r1, r0, dr3, bdr3));
+        assert!(should_form_ospf_adjacency(r1, dr3, dr3, bdr3));
+        assert!(should_form_ospf_adjacency(r1, bdr3, dr3, bdr3));
+        assert!(should_form_ospf_adjacency(dr3, bdr3, dr3, bdr3));
+        assert!(!should_form_ospf_adjacency(
+            r1,
+            r2,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::UNSPECIFIED
+        ));
+
+        // Lone router on a broadcast segment becomes DR with BDR = 0.0.0.0 (not self).
+        let (dr_lone, bdr_lone) =
+            elect_dr_bdr(&[(r1, r1, 1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED)]);
+        assert_eq!(dr_lone, r1);
+        assert_eq!(bdr_lone, Ipv4Addr::UNSPECIFIED);
+
+        // Priority-0 router is ineligible (always DROther).
+        let (dr_p0, bdr_p0) = elect_dr_bdr(&[
+            (r1, r1, 0, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+            (r2, r2, 1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+        ]);
+        assert_eq!(dr_p0, r2);
+        assert_eq!(bdr_p0, Ipv4Addr::UNSPECIFIED);
+
+        // Non-preemption: higher-priority r3 joining an existing segment with r1=DR, r2=BDR.
+        let (dr_np, bdr_np) = elect_dr_bdr(&[
+            (r3, r3, 100, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+            (r1, r1, 1, r1, r2),
+            (r2, r2, 1, r1, r2),
+        ]);
+        assert_eq!(dr_np, r1);
+        assert_eq!(bdr_np, r2);
+
+        // DR failover: r1 (DR) disappears; r2 (claiming BDR) promotes to DR and r3 becomes BDR.
+        let (dr_fail, bdr_fail) = elect_dr_bdr(&[
+            (r2, r2, 1, r1, r2),
+            (r3, r3, 100, r1, r2),
+        ]);
+        assert_eq!(dr_fail, r2);
+        assert_eq!(bdr_fail, r3);
+
         // DD and LSR roundtrips
         let hdr = OspfLsaHeader {
             ls_age: 1,
@@ -6415,6 +7743,7 @@ mod tests {
             mp_ipv6_unicast: true,
             route_refresh: true,
             four_byte_as: Some(65001),
+            ..Default::default()
         };
         let encoded = caps.encode_open_params();
         let decoded = BgpCapabilities::decode_open_params(&encoded);
@@ -6445,5 +7774,105 @@ mod tests {
         let (dec_r, dec_u) = decode_bgp_mp_v6_attrs(&frame[19..]);
         assert_eq!(dec_r, Some((nh, pfxs)));
         assert!(dec_u.is_empty());
+    }
+
+    #[test]
+    fn bgp_rfc8950_ext_nh_rfc4724_graceful_restart_and_tcp_auth() {
+        // RFC 8950 (Cap 5) + RFC 4724 (Cap 64) capability roundtrip.
+        let caps = BgpCapabilities {
+            mp_ipv4_unicast: true,
+            mp_ipv6_unicast: true,
+            route_refresh: true,
+            extended_nexthop_v4_via_v6: true,
+            graceful_restart: Some(BgpGracefulRestartCap {
+                restart_flags: 0x08,
+                restart_time: 180,
+                afis: vec![(1, 1, 0x80), (2, 1, 0x80)],
+            }),
+            four_byte_as: Some(65001),
+        };
+        let open = BgpMessage::encode_open_with_caps(
+            4,
+            65001,
+            90,
+            Ipv4Addr::new(10, 0, 0, 1),
+            &caps,
+        );
+        let decoded = BgpMessage::decode_open_caps(&open).unwrap();
+        assert!(decoded.extended_nexthop_v4_via_v6);
+        assert_eq!(decoded.graceful_restart, caps.graceful_restart);
+
+        // RFC 8950 IPv4 unicast via IPv6 next-hop UPDATE roundtrip.
+        let nh6 = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 2);
+        let v4_pfxs = vec![
+            (Ipv4Addr::new(10, 100, 0, 0), 24),
+            (Ipv4Addr::new(192, 168, 42, 0), 24),
+        ];
+        let ext_upd = encode_bgp_mp_ipv4_via_ipv6_update(0, &[65002], nh6, &v4_pfxs, true);
+        let (msg, used) = BgpMessage::decode(&ext_upd).unwrap();
+        assert_eq!(used, ext_upd.len());
+        assert!(matches!(msg, BgpMessage::Update { .. }));
+        let (dec_r, dec_u) = decode_bgp_mp_v4_ext_nh_attrs(&ext_upd[19..]);
+        assert_eq!(dec_r, Some((nh6, v4_pfxs.clone())));
+        assert!(dec_u.is_empty());
+
+        // RFC 4724 End-of-RIB markers.
+        let eor4 = encode_bgp_eor_ipv4();
+        assert!(is_bgp_eor_ipv4(&eor4[19..]));
+        assert!(!is_bgp_eor_ipv6(&eor4[19..]));
+        let eor6 = encode_bgp_eor_ipv6();
+        assert!(is_bgp_eor_ipv6(&eor6[19..]));
+        assert!(!is_bgp_eor_ipv4(&eor6[19..]));
+
+        // RFC 4724 stale-route retention and EoR sweep in BgpRib.
+        let mut rib = BgpRib::default();
+        let peer = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+        let peer_id = Ipv4Addr::new(2, 2, 2, 2);
+        let upd = BgpUpdateFull {
+            withdrawn: Vec::new(),
+            origin: 0,
+            as_path: vec![65002],
+            next_hop: Some(Ipv4Addr::new(10, 0, 0, 2)),
+            med: None,
+            local_pref: Some(100),
+            communities: Vec::new(),
+            nlri: v4_pfxs.clone(),
+        };
+        let (inst, wdr) = rib.apply_update(65001, peer, peer_id, true, &upd);
+        assert_eq!(inst.len(), 2);
+        assert!(wdr.is_empty());
+        assert_eq!(rib.mark_peer_stale(peer), 2);
+        // Peer reconnects and refreshes only the first prefix before sending EoR.
+        let refresh = BgpUpdateFull {
+            nlri: vec![v4_pfxs[0]],
+            ..upd.clone()
+        };
+        rib.apply_update(65001, peer, peer_id, true, &refresh);
+        let (inst2, wdr2) = rib.sweep_peer_stale(peer);
+        assert!(inst2.is_empty());
+        assert_eq!(wdr2, vec![(v4_pfxs[1], peer)]);
+
+        // RFC 2385 / RFC 5925 auth extraction from neighbor config.
+        let mut nbr = bramble_config::schema::BgpNeighborConfig::default();
+        assert_eq!(BgpTcpAuth::from_neighbor(&nbr), BgpTcpAuth::None);
+        nbr.password = Some("s3cr3t-md5".into());
+        assert_eq!(
+            BgpTcpAuth::from_neighbor(&nbr),
+            BgpTcpAuth::Md5("s3cr3t-md5".into())
+        );
+        nbr.password = None;
+        nbr.tcp_ao_key = Some("master-ao-key".into());
+        nbr.tcp_ao_send_id = 7;
+        nbr.tcp_ao_recv_id = 9;
+        nbr.tcp_ao_alg = bramble_config::schema::TcpAoAlgorithm::Aes128Cmac;
+        assert_eq!(
+            BgpTcpAuth::from_neighbor(&nbr),
+            BgpTcpAuth::TcpAo {
+                key: "master-ao-key".into(),
+                send_id: 7,
+                recv_id: 9,
+                alg: bramble_config::schema::TcpAoAlgorithm::Aes128Cmac,
+            }
+        );
     }
 }

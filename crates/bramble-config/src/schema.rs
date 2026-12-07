@@ -116,6 +116,13 @@ impl Config {
             blank(&mut peer.authentication.pre_shared_secret);
         }
 
+        for bgp in c.routing.bgp.values_mut() {
+            for nbr in bgp.neighbor.values_mut() {
+                blank(&mut nbr.password);
+                blank(&mut nbr.tcp_ao_key);
+            }
+        }
+
         c
     }
 
@@ -310,6 +317,17 @@ impl Config {
         if self.firewall.zones.contains_key("local") {
             return Err(ConfigError::Validation(
                 "`local` is a built-in zone and cannot be explicitly defined".into(),
+            ));
+        }
+
+        if self.firewall.syn_flood_rate == 0 {
+            return Err(ConfigError::Validation(
+                "firewall syn-flood-protection rate must be at least 1 packet/sec".into(),
+            ));
+        }
+        if self.firewall.syn_flood_burst == 0 {
+            return Err(ConfigError::Validation(
+                "firewall syn-flood-protection burst must be at least 1 packet".into(),
             ));
         }
 
@@ -618,6 +636,15 @@ impl Config {
                     "routing policy rule {rnum} requires a target `table`"
                 )));
             }
+            if let (Some(src), Some(dst)) = (&rule.source, &rule.destination) {
+                let src_v6 = src.contains(':');
+                let dst_v6 = dst.contains(':');
+                if src_v6 != dst_v6 {
+                    return Err(ConfigError::Validation(format!(
+                        "routing policy rule {rnum} mixes IPv4 and IPv6 prefixes (`{src}` vs `{dst}`)"
+                    )));
+                }
+            }
         }
 
         let mut vrrp_pairs: HashMap<(&str, u8), &str> = HashMap::new();
@@ -736,6 +763,11 @@ impl Config {
             if asn == 0 {
                 return Err(ConfigError::Validation("routing bgp ASN cannot be 0".into()));
             }
+            if bgp.graceful_restart_time == 0 || bgp.graceful_restart_time > 4095 {
+                return Err(ConfigError::Validation(format!(
+                    "routing bgp {asn} graceful-restart-time must be 1..=4095 seconds (RFC 4724)"
+                )));
+            }
             for net in &bgp.ipv6_network {
                 let valid = net
                     .split_once('/')
@@ -769,6 +801,25 @@ impl Config {
                 {
                     return Err(ConfigError::Validation(format!(
                         "routing bgp {asn} neighbor `{nbr_ip}` route-map-out references unknown route-map `{rm}`"
+                    )));
+                }
+                if nbr.password.is_some() && nbr.tcp_ao_key.is_some() {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bgp {asn} neighbor `{nbr_ip}` cannot configure both TCP MD5 `password` (RFC 2385) and `tcp-ao-key` (RFC 5925)"
+                    )));
+                }
+                if let Some(pw) = &nbr.password
+                    && (pw.is_empty() || pw.len() > 80)
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bgp {asn} neighbor `{nbr_ip}` TCP MD5 password must be 1..=80 bytes (RFC 2385)"
+                    )));
+                }
+                if let Some(key) = &nbr.tcp_ao_key
+                    && (key.is_empty() || key.len() > 80)
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "routing bgp {asn} neighbor `{nbr_ip}` TCP-AO key must be 1..=80 bytes (RFC 5925)"
                     )));
                 }
             }
@@ -1545,7 +1596,37 @@ impl FlowtableOffloadMode {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SynFloodScope {
+    /// Apply the SYN rate-limit rule globally on `input` and `forward` chains.
+    #[default]
+    Global,
+    /// Apply the SYN rate-limit rule only on interfaces belonging to the `wan` zone.
+    WanOnly,
+}
+
+impl SynFloodScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::WanOnly => "wan-only",
+        }
+    }
+}
+
+pub const DEFAULT_SYN_FLOOD_RATE: u64 = 25;
+pub const DEFAULT_SYN_FLOOD_BURST: u32 = 50;
+
+fn default_syn_flood_rate() -> u64 {
+    DEFAULT_SYN_FLOOD_RATE
+}
+
+fn default_syn_flood_burst() -> u32 {
+    DEFAULT_SYN_FLOOD_BURST
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FirewallConfig {
     pub group: FirewallGroups,
@@ -1562,10 +1643,38 @@ pub struct FirewallConfig {
     pub schedule: BTreeMap<String, FirewallScheduleConfig>,
     /// Drop excessive new TCP SYN packets on input/forward chains.
     pub syn_flood_protection: bool,
+    /// Maximum sustained TCP SYN rate in packets/sec before dropping excess SYNs (default 25).
+    #[serde(default = "default_syn_flood_rate")]
+    pub syn_flood_rate: u64,
+    /// Maximum burst of TCP SYN packets allowed above the sustained rate (default 50).
+    #[serde(default = "default_syn_flood_burst")]
+    pub syn_flood_burst: u32,
+    /// Scope of SYN flood protection (`global` or `wan-only`).
+    pub syn_flood_scope: SynFloodScope,
     /// Drop bogon/martian source IPs arriving on WAN zone interfaces.
     pub wan_bogon_protection: bool,
     /// `nf_tables` flowtable fastpath offloading mode (`off`, `software`, `hardware`).
     pub flowtable_offload: FlowtableOffloadMode,
+}
+
+impl Default for FirewallConfig {
+    fn default() -> Self {
+        Self {
+            group: FirewallGroups::default(),
+            zones: BTreeMap::new(),
+            policies: BTreeMap::new(),
+            edl: BTreeMap::new(),
+            geoip: BTreeMap::new(),
+            fqdn: BTreeMap::new(),
+            schedule: BTreeMap::new(),
+            syn_flood_protection: false,
+            syn_flood_rate: DEFAULT_SYN_FLOOD_RATE,
+            syn_flood_burst: DEFAULT_SYN_FLOOD_BURST,
+            syn_flood_scope: SynFloodScope::Global,
+            wan_bogon_protection: false,
+            flowtable_offload: FlowtableOffloadMode::Off,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2468,14 +2577,68 @@ pub struct SsdpRelayConfig {
 }
 
 /// BGP-4 autonomous system configuration (`routing bgp <asn>`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub const DEFAULT_BGP_GRACEFUL_RESTART_TIME: u16 = 120;
+
+fn default_bgp_gr_time() -> u16 {
+    DEFAULT_BGP_GRACEFUL_RESTART_TIME
+}
+
+/// TCP-AO (RFC 5925) MAC algorithm for BGP session authentication.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TcpAoAlgorithm {
+    #[default]
+    HmacSha1,
+    Aes128Cmac,
+    HmacSha256,
+}
+
+impl TcpAoAlgorithm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HmacSha1 => "hmac-sha1",
+            Self::Aes128Cmac => "aes-128-cmac",
+            Self::HmacSha256 => "hmac-sha256",
+        }
+    }
+
+    /// Linux kernel `tcp_ao_add.alg_name` identifier.
+    pub fn kernel_alg_name(self) -> &'static str {
+        match self {
+            Self::HmacSha1 => "hmac(sha1)",
+            Self::Aes128Cmac => "cmac(aes128)",
+            Self::HmacSha256 => "hmac(sha256)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BgpAsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub router_id: Option<String>,
     pub network: Vec<String>,
     pub ipv6_network: Vec<String>,
+    /// Enable RFC 4724 BGP Graceful Restart capability and stale-route retention.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub graceful_restart: bool,
+    /// RFC 4724 Restart Time in seconds (1..=4095, default 120).
+    #[serde(default = "default_bgp_gr_time")]
+    pub graceful_restart_time: u16,
     pub neighbor: BTreeMap<String, BgpNeighborConfig>,
+}
+
+impl Default for BgpAsConfig {
+    fn default() -> Self {
+        Self {
+            router_id: None,
+            network: Vec::new(),
+            ipv6_network: Vec::new(),
+            graceful_restart: false,
+            graceful_restart_time: DEFAULT_BGP_GRACEFUL_RESTART_TIME,
+            neighbor: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2491,6 +2654,27 @@ pub struct BgpNeighborConfig {
     pub bfd: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ipv6_unicast: bool,
+    /// Enable RFC 8950 Extended Next Hop Encoding (IPv4 unicast over IPv6 next-hop / BGP Unnumbered).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extended_nexthop: bool,
+    /// Optional egress interface (required for link-local IPv6 / BGP Unnumbered peers).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    /// Optional RFC 2385 TCP MD5 authentication password (1..=80 bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// Optional RFC 5925 TCP-AO master key (1..=80 bytes; mutually exclusive with `password`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp_ao_key: Option<String>,
+    /// RFC 5925 TCP-AO SendID (`0..=255`, default `0`).
+    #[serde(default)]
+    pub tcp_ao_send_id: u8,
+    /// RFC 5925 TCP-AO RecvID (`0..=255`, default `0`).
+    #[serde(default)]
+    pub tcp_ao_recv_id: u8,
+    /// RFC 5925 TCP-AO MAC algorithm (`hmac-sha1`, `aes-128-cmac`, `hmac-sha256`).
+    #[serde(default)]
+    pub tcp_ao_alg: TcpAoAlgorithm,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route_map_in: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

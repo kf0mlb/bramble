@@ -14,6 +14,7 @@ use crate::syslog::LogRingBuffer;
 pub const OSPFV3_VERSION: u8 = 3;
 pub const IPPROTO_OSPF: i32 = 89;
 pub const ALL_SPF_ROUTERS_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 5);
+pub const ALL_DR_ROUTERS_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 6);
 
 pub const LSA_ROUTER: u16 = 0x2001;
 pub const LSA_NETWORK: u16 = 0x2002;
@@ -108,6 +109,88 @@ pub struct Ospfv3LinkLsa {
     pub options: [u8; 3],
     pub link_local: Ipv6Addr,
     pub prefixes: Vec<Ospfv3Prefix>,
+}
+
+/// RFC 5340 §A.4.4 Network-LSA (`0x2002`), originated by the DR on a broadcast/NBMA link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ospfv3NetworkLsa {
+    pub header: Ospfv3LsaHeader,
+    pub options: [u8; 3],
+    pub attached_routers: Vec<Ipv4Addr>,
+}
+
+/// RFC 2328 §9.4 / RFC 5340 two-pass DR / BDR election for OSPFv3 (identified by Router ID).
+/// `candidates` holds `(router_id, priority, claimed_dr, claimed_bdr)` with self at index 0.
+/// Returns `(dr_router_id, bdr_router_id)`.
+pub fn elect_dr_bdr_v3(
+    candidates: &[(Ipv4Addr, u8, Ipv4Addr, Ipv4Addr)],
+) -> (Ipv4Addr, Ipv4Addr) {
+    let mut table: Vec<(Ipv4Addr, u8, Ipv4Addr, Ipv4Addr)> = candidates
+        .iter()
+        .copied()
+        .filter(|c| c.1 > 0)
+        .collect();
+    if table.is_empty() {
+        return (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED);
+    }
+
+    let self_rid = candidates.first().map(|c| c.0).unwrap_or(Ipv4Addr::UNSPECIFIED);
+    let orig_self_dr = candidates.first().map(|c| c.2).unwrap_or(Ipv4Addr::UNSPECIFIED);
+    let orig_self_bdr = candidates.first().map(|c| c.3).unwrap_or(Ipv4Addr::UNSPECIFIED);
+
+    let run_pass = |rows: &[(Ipv4Addr, u8, Ipv4Addr, Ipv4Addr)]| -> (Ipv4Addr, Ipv4Addr) {
+        let non_dr: Vec<_> = rows.iter().copied().filter(|c| c.2 != c.0).collect();
+        let bdr = non_dr
+            .iter()
+            .copied()
+            .filter(|c| c.3 == c.0)
+            .max_by_key(|c| (c.1, c.0))
+            .or_else(|| non_dr.iter().copied().max_by_key(|c| (c.1, c.0)))
+            .map_or(Ipv4Addr::UNSPECIFIED, |c| c.0);
+
+        let dr = rows
+            .iter()
+            .copied()
+            .filter(|c| c.2 == c.0)
+            .max_by_key(|c| (c.1, c.0))
+            .map_or(bdr, |c| c.0);
+
+        (dr, bdr)
+    };
+
+    let (dr1, bdr1) = run_pass(&table);
+    let promoted = !dr1.is_unspecified() && dr1 == bdr1;
+    let self_role_changed = (orig_self_dr == self_rid) != (dr1 == self_rid)
+        || (orig_self_bdr == self_rid) != (bdr1 == self_rid);
+
+    if promoted || self_role_changed {
+        for row in &mut table {
+            if row.0 == dr1 {
+                row.2 = dr1;
+                if row.3 == dr1 {
+                    row.3 = Ipv4Addr::UNSPECIFIED;
+                }
+            } else if row.0 == self_rid {
+                row.2 = dr1;
+                row.3 = bdr1;
+            }
+        }
+        run_pass(&table)
+    } else {
+        (dr1, bdr1)
+    }
+}
+
+/// RFC 2328 §10.4 / RFC 5340 adjacency eligibility on a broadcast link:
+/// form an adjacency iff either router is DR or BDR; two `DROther` routers stay in `2-Way`.
+pub fn should_form_adjacency_v3(
+    self_rid: Ipv4Addr,
+    nbr_rid: Ipv4Addr,
+    dr: Ipv4Addr,
+    bdr: Ipv4Addr,
+) -> bool {
+    !dr.is_unspecified()
+        && (self_rid == dr || self_rid == bdr || nbr_rid == dr || nbr_rid == bdr)
 }
 
 /// IPv6 pseudo-header internet checksum (RFC 5340 §A.3.1 / RFC 8200 §8.1).
@@ -621,10 +704,46 @@ pub fn decode_ospfv3_lsack(body: &[u8]) -> Vec<Ospfv3LsaHeader> {
         .collect()
 }
 
+/// Encode an OSPFv3 Network-LSA (RFC 5340 §A.4.4, `ls_type = 0x2002`).
+pub fn encode_network_lsa(lsa: &Ospfv3NetworkLsa) -> Vec<u8> {
+    let mut out = Vec::with_capacity(24 + lsa.attached_routers.len() * 4);
+    out.extend_from_slice(&encode_lsa_header(&lsa.header));
+    out.push(0); // reserved
+    out.extend_from_slice(&lsa.options);
+    for r in &lsa.attached_routers {
+        out.extend_from_slice(&r.octets());
+    }
+    stamp_lsa_len_and_checksum(&mut out);
+    out
+}
+
+/// Decode an OSPFv3 Network-LSA (RFC 5340 §A.4.4).
+pub fn decode_network_lsa(raw: &[u8]) -> Option<Ospfv3NetworkLsa> {
+    if raw.len() < 24 {
+        return None;
+    }
+    let header = decode_lsa_header(raw)?;
+    if header.ls_type != LSA_NETWORK {
+        return None;
+    }
+    let options = [raw[21], raw[22], raw[23]];
+    let mut attached_routers = Vec::new();
+    for c in raw[24..].chunks_exact(4) {
+        attached_routers.push(Ipv4Addr::new(c[0], c[1], c[2], c[3]));
+    }
+    Some(Ospfv3NetworkLsa {
+        header,
+        options,
+        attached_routers,
+    })
+}
+
 /// Pure-Rust OSPFv3 LSDB & Dijkstra SPF calculator for IPv6 unicast routes.
 #[derive(Debug, Default)]
 pub struct Ospfv3Lsdb {
     pub router_lsas: BTreeMap<(u32, Ipv4Addr), Ospfv3RouterLsa>,
+    /// Keyed by `(area_id, dr_router_id, dr_interface_id)`.
+    pub network_lsas: BTreeMap<(u32, Ipv4Addr, u32), Ospfv3NetworkLsa>,
     pub intra_prefixes: BTreeMap<(u32, Ipv4Addr), Vec<Ospfv3Prefix>>,
     pub link_locals: BTreeMap<(u32, Ipv4Addr), Ipv6Addr>,
     pub externals: BTreeMap<(Ipv6Addr, u8), (Ipv4Addr, u16)>,
@@ -646,17 +765,43 @@ impl Ospfv3Lsdb {
             }
             if let Some(rlsa) = self.router_lsas.get(&(area_id, u)) {
                 for link in &rlsa.links {
-                    let v = link.neighbor_router_id;
                     let nd = d.saturating_add(u32::from(link.metric));
-                    if nd < *dist.get(&v).unwrap_or(&u32::MAX) {
-                        dist.insert(v, nd);
-                        let nh = if u == root_rid {
-                            v
-                        } else {
-                            *first_hop.get(&u).unwrap_or(&v)
-                        };
-                        first_hop.insert(v, nh);
-                        pq.push(Reverse((nd, v)));
+                    if link.link_type == 2 {
+                        // RFC 5340 §3.8.1 Transit link: traverse the DR's Network-LSA (0x2002)
+                        // with zero cost from the pseudonode to every attached router.
+                        if let Some(nlsa) = self.network_lsas.get(&(
+                            area_id,
+                            link.neighbor_router_id,
+                            link.neighbor_interface_id,
+                        )) {
+                            for &v in &nlsa.attached_routers {
+                                if v == u {
+                                    continue;
+                                }
+                                if nd < *dist.get(&v).unwrap_or(&u32::MAX) {
+                                    dist.insert(v, nd);
+                                    let nh = if u == root_rid {
+                                        v
+                                    } else {
+                                        *first_hop.get(&u).unwrap_or(&v)
+                                    };
+                                    first_hop.insert(v, nh);
+                                    pq.push(Reverse((nd, v)));
+                                }
+                            }
+                        }
+                    } else {
+                        let v = link.neighbor_router_id;
+                        if nd < *dist.get(&v).unwrap_or(&u32::MAX) {
+                            dist.insert(v, nd);
+                            let nh = if u == root_rid {
+                                v
+                            } else {
+                                *first_hop.get(&u).unwrap_or(&v)
+                            };
+                            first_hop.insert(v, nh);
+                            pq.push(Reverse((nd, v)));
+                        }
                     }
                 }
             }
@@ -832,10 +977,26 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
         let mut buf = [0u8; 4096];
         let mut lsdb = Ospfv3Lsdb::default();
         let mut installed_v6: BTreeMap<(Ipv6Addr, u8), Ipv6Addr> = BTreeMap::new();
-        let mut nbr_ifaces: BTreeMap<Ipv4Addr, u32> = BTreeMap::new();
-        // The Interface ID each neighbour advertises in its hellos. RFC 5340 sec A.4.3 wants
-        // this echoed in our Router-LSA, not a constant.
-        let mut nbr_iface_ids: BTreeMap<Ipv4Addr, u32> = BTreeMap::new();
+        // Per-interface DR/BDR & neighbor state keyed by kernel ifindex.
+        struct Ospfv3NbrInfo {
+            area_id: u32,
+            interface_id: u32,
+            priority: u8,
+            claimed_dr: Ipv4Addr,
+            claimed_bdr: Ipv4Addr,
+            link_local: Ipv6Addr,
+            state: &'static str,
+            last_seen: Instant,
+        }
+        struct Ospfv3IfaceState {
+            dr: Ipv4Addr,
+            bdr: Ipv4Addr,
+            waiting: bool,
+            wait_started: Instant,
+            joined_all_dr: bool,
+            neighbors: BTreeMap<Ipv4Addr, Ospfv3NbrInfo>,
+        }
+        let mut ifaces: BTreeMap<u32, Ospfv3IfaceState> = BTreeMap::new();
         // Routers advertising a default route in an AS-External-LSA, with the metric. Keyed by
         // (area, advertising router) so a withdrawal by one of them does not drop the others.
         let mut ext_defaults: BTreeMap<(u32, Ipv4Addr), u32> = BTreeMap::new();
@@ -858,9 +1019,115 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
             }
         };
 
+        let sync_status_neighbors = |ifaces: &BTreeMap<u32, Ospfv3IfaceState>, status: &Ospfv3Status| {
+            let mut list = Vec::new();
+            for (&ifidx, ist) in ifaces {
+                for (&n_rid, info) in &ist.neighbors {
+                    let role = if n_rid == ist.dr {
+                        "DR"
+                    } else if n_rid == ist.bdr {
+                        "BDR"
+                    } else {
+                        "DROther"
+                    };
+                    list.push(Ospfv3NeighborSummary {
+                        router_id: n_rid.to_string(),
+                        area: Ipv4Addr::from(info.area_id).to_string(),
+                        iface: ifidx.to_string(),
+                        link_local: info.link_local.to_string(),
+                        state: format!("{}/{role}", info.state),
+                    });
+                }
+            }
+            status.inner.write().expect("ospfv3 status lock").neighbors = list;
+        };
+
         loop {
+            // 1. Dead-timer expiry (40s) + WaitTimer expiry per interface.
+            let mut any_state_change = false;
+            for (&ifidx, ist) in &mut ifaces {
+                let before = ist.neighbors.len();
+                ist.neighbors
+                    .retain(|_, info| info.last_seen.elapsed() < Duration::from_secs(40));
+                let lost_nbr = ist.neighbors.len() != before;
+                let wait_expired =
+                    ist.waiting && ist.wait_started.elapsed() >= Duration::from_secs(40);
+                if wait_expired {
+                    ist.waiting = false;
+                }
+                if lost_nbr || wait_expired {
+                    any_state_change = true;
+                    if !ist.waiting {
+                        let mut cands = vec![(rid, 1u8, ist.dr, ist.bdr)];
+                        for (&n_rid, info) in &ist.neighbors {
+                            if info.state != "Init" {
+                                cands.push((
+                                    n_rid,
+                                    info.priority,
+                                    info.claimed_dr,
+                                    info.claimed_bdr,
+                                ));
+                            }
+                        }
+                        let (new_dr, new_bdr) = elect_dr_bdr_v3(&cands);
+                        if (new_dr, new_bdr) != (ist.dr, ist.bdr) || wait_expired {
+                            ist.dr = new_dr;
+                            ist.bdr = new_bdr;
+                            let want_dr = ist.dr == rid || ist.bdr == rid;
+                            if want_dr && !ist.joined_all_dr {
+                                if sock.join_multicast_v6(&ALL_DR_ROUTERS_V6, ifidx).is_ok() {
+                                    ist.joined_all_dr = true;
+                                }
+                            } else if !want_dr && ist.joined_all_dr {
+                                let _ = sock.leave_multicast_v6(&ALL_DR_ROUTERS_V6, ifidx);
+                                ist.joined_all_dr = false;
+                            }
+                            logger.info(
+                                "ospfv3",
+                                format!(
+                                    "DR/BDR on ifindex {ifidx}: DR={}, BDR={}",
+                                    ist.dr, ist.bdr
+                                ),
+                            );
+                            for (&n_rid, info) in &mut ist.neighbors {
+                                let want_adj =
+                                    should_form_adjacency_v3(rid, n_rid, ist.dr, ist.bdr);
+                                if info.state == "2-Way" && want_adj {
+                                    info.state = "ExStart";
+                                    dd_seq_counter = dd_seq_counter.wrapping_add(1);
+                                    let dd = Ospfv3Dd {
+                                        options: [0x00, 0x00, 0x13],
+                                        iface_mtu: 1500,
+                                        flags: 0x07,
+                                        dd_seq: dd_seq_counter,
+                                        headers: Vec::new(),
+                                    };
+                                    let dd_hdr = Ospfv3Header {
+                                        pkt_type: Ospfv3PktType::Dd as u8,
+                                        router_id: rid,
+                                        area_id: info.area_id,
+                                        instance_id: 0,
+                                    };
+                                    let dd_pkt = encode_ospfv3_packet(
+                                        &dd_hdr,
+                                        &encode_ospfv3_dd(&dd),
+                                        Ipv6Addr::UNSPECIFIED,
+                                        info.link_local,
+                                    );
+                                    send_v6(&dd_pkt, info.link_local, ifidx);
+                                } else if !want_adj && info.state != "Init" {
+                                    info.state = "2-Way";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if any_state_change {
+                sync_status_neighbors(&ifaces, &status);
+            }
+
             if last_hello.elapsed() >= Duration::from_secs(10) {
-                let nbr_ids: Vec<Ipv4Addr> = nbr_ifaces.keys().copied().collect();
                 for (aid_str, area_cfg) in &o3.area {
                     let aid = parse_area_id(aid_str);
                     for ifname in &area_cfg.interface {
@@ -886,9 +1153,45 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 }
                             }
                         }
+                        let ist = ifaces.entry(idx).or_insert_with(|| Ospfv3IfaceState {
+                            dr: Ipv4Addr::UNSPECIFIED,
+                            bdr: Ipv4Addr::UNSPECIFIED,
+                            waiting: true,
+                            wait_started: Instant::now(),
+                            joined_all_dr: false,
+                            neighbors: BTreeMap::new(),
+                        });
                         if o3.passive_interface.contains(ifname) {
                             continue;
                         }
+                        if !ist.waiting {
+                            let mut cands = vec![(rid, 1u8, ist.dr, ist.bdr)];
+                            for (&n_rid, info) in &ist.neighbors {
+                                if info.state != "Init" {
+                                    cands.push((
+                                        n_rid,
+                                        info.priority,
+                                        info.claimed_dr,
+                                        info.claimed_bdr,
+                                    ));
+                                }
+                            }
+                            let (new_dr, new_bdr) = elect_dr_bdr_v3(&cands);
+                            if (new_dr, new_bdr) != (ist.dr, ist.bdr) {
+                                ist.dr = new_dr;
+                                ist.bdr = new_bdr;
+                                let want_dr = ist.dr == rid || ist.bdr == rid;
+                                if want_dr && !ist.joined_all_dr {
+                                    if sock.join_multicast_v6(&ALL_DR_ROUTERS_V6, idx).is_ok() {
+                                        ist.joined_all_dr = true;
+                                    }
+                                } else if !want_dr && ist.joined_all_dr {
+                                    let _ = sock.leave_multicast_v6(&ALL_DR_ROUTERS_V6, idx);
+                                    ist.joined_all_dr = false;
+                                }
+                            }
+                        }
+                        let nbr_ids: Vec<Ipv4Addr> = ist.neighbors.keys().copied().collect();
                         let hello = Ospfv3Hello {
                             // RFC 5340 sec A.3.2: the Interface ID must be unique among this
                             // router's interfaces. The kernel ifindex already is, and it is
@@ -898,9 +1201,9 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                             options: [0x00, 0x00, 0x13], // V6 | E | R
                             hello_interval: 10,
                             dead_interval: 40,
-                            dr: Ipv4Addr::UNSPECIFIED,
-                            bdr: Ipv4Addr::UNSPECIFIED,
-                            neighbors: nbr_ids.clone(),
+                            dr: ist.dr,
+                            bdr: ist.bdr,
+                            neighbors: nbr_ids,
                         };
                         let hdr = Ospfv3Header {
                             pkt_type: Ospfv3PktType::Hello as u8,
@@ -938,33 +1241,138 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
             {
                 let src_v6 = Ipv6Addr::from(src_addr.sin6_addr.s6_addr);
                 let scope_id = src_addr.sin6_scope_id;
-                nbr_ifaces.insert(hdr.router_id, scope_id);
                 lsdb.link_locals.insert((hdr.area_id, hdr.router_id), src_v6);
+                let ist = ifaces.entry(scope_id).or_insert_with(|| Ospfv3IfaceState {
+                    dr: Ipv4Addr::UNSPECIFIED,
+                    bdr: Ipv4Addr::UNSPECIFIED,
+                    waiting: true,
+                    wait_started: Instant::now(),
+                    joined_all_dr: false,
+                    neighbors: BTreeMap::new(),
+                });
 
                 match hdr.pkt_type {
                     1 => {
                         if let Some(hello) = decode_ospfv3_hello(body) {
-                            nbr_iface_ids.insert(hdr.router_id, hello.interface_id);
                             let seen_us = hello.neighbors.contains(&rid);
-                            let new_state = if seen_us { "ExStart" } else { "Init" };
-                            {
-                                let mut g = status.inner.write().expect("ospfv3 status lock");
-                                if let Some(existing) = g.neighbors.iter_mut().find(|x| x.router_id == hdr.router_id.to_string()) {
-                                    if existing.state != "Full" {
-                                        existing.state = new_state.into();
-                                    }
-                                    existing.link_local = src_v6.to_string();
-                                } else {
-                                    g.neighbors.push(Ospfv3NeighborSummary {
-                                        router_id: hdr.router_id.to_string(),
-                                        area: Ipv4Addr::from(hdr.area_id).to_string(),
-                                        iface: scope_id.to_string(),
-                                        link_local: src_v6.to_string(),
-                                        state: new_state.into(),
-                                    });
+                            let prev_dr_claim = ist
+                                .neighbors
+                                .get(&hdr.router_id)
+                                .map(|n| (n.claimed_dr, n.claimed_bdr));
+                            let backup_seen = ist.waiting
+                                && seen_us
+                                && (hello.bdr == hdr.router_id
+                                    || (hello.dr == hdr.router_id && hello.bdr.is_unspecified()));
+                            let dr_claim_changed = prev_dr_claim
+                                .map(|(d, b)| d != hello.dr || b != hello.bdr)
+                                .unwrap_or(true);
+
+                            let cur_state = ist
+                                .neighbors
+                                .get(&hdr.router_id)
+                                .map(|n| n.state)
+                                .unwrap_or("Init");
+                            let want_adj_now = !ist.waiting
+                                && should_form_adjacency_v3(rid, hdr.router_id, ist.dr, ist.bdr);
+                            let mut send_dd_now = false;
+                            let next_state = if !seen_us {
+                                "Init"
+                            } else if cur_state == "Full" && want_adj_now {
+                                "Full"
+                            } else if want_adj_now {
+                                if cur_state == "Init" || cur_state == "2-Way" {
+                                    send_dd_now = true;
                                 }
-                            }
-                            if seen_us {
+                                "ExStart"
+                            } else {
+                                "2-Way"
+                            };
+
+                            ist.neighbors.insert(
+                                hdr.router_id,
+                                Ospfv3NbrInfo {
+                                    area_id: hdr.area_id,
+                                    interface_id: hello.interface_id,
+                                    priority: hello.rtr_priority,
+                                    claimed_dr: hello.dr,
+                                    claimed_bdr: hello.bdr,
+                                    link_local: src_v6,
+                                    state: next_state,
+                                    last_seen: Instant::now(),
+                                },
+                            );
+
+                            if backup_seen || (!ist.waiting && seen_us && dr_claim_changed) {
+                                if backup_seen {
+                                    ist.waiting = false;
+                                }
+                                let mut cands = vec![(rid, 1u8, ist.dr, ist.bdr)];
+                                for (&n_rid, info) in &ist.neighbors {
+                                    if info.state != "Init" {
+                                        cands.push((
+                                            n_rid,
+                                            info.priority,
+                                            info.claimed_dr,
+                                            info.claimed_bdr,
+                                        ));
+                                    }
+                                }
+                                let (new_dr, new_bdr) = elect_dr_bdr_v3(&cands);
+                                if (new_dr, new_bdr) != (ist.dr, ist.bdr) || backup_seen {
+                                    ist.dr = new_dr;
+                                    ist.bdr = new_bdr;
+                                    let want_dr = ist.dr == rid || ist.bdr == rid;
+                                    if want_dr && !ist.joined_all_dr {
+                                        if sock
+                                            .join_multicast_v6(&ALL_DR_ROUTERS_V6, scope_id)
+                                            .is_ok()
+                                        {
+                                            ist.joined_all_dr = true;
+                                        }
+                                    } else if !want_dr && ist.joined_all_dr {
+                                        let _ = sock.leave_multicast_v6(&ALL_DR_ROUTERS_V6, scope_id);
+                                        ist.joined_all_dr = false;
+                                    }
+                                    logger.info(
+                                        "ospfv3",
+                                        format!(
+                                            "DR/BDR elected on ifindex {scope_id}: DR={}, BDR={}",
+                                            ist.dr, ist.bdr
+                                        ),
+                                    );
+                                    for (&n_rid, info) in &mut ist.neighbors {
+                                        let want_adj = should_form_adjacency_v3(
+                                            rid, n_rid, ist.dr, ist.bdr,
+                                        );
+                                        if info.state == "2-Way" && want_adj {
+                                            info.state = "ExStart";
+                                            dd_seq_counter = dd_seq_counter.wrapping_add(1);
+                                            let dd = Ospfv3Dd {
+                                                options: [0x00, 0x00, 0x13],
+                                                iface_mtu: 1500,
+                                                flags: 0x07,
+                                                dd_seq: dd_seq_counter,
+                                                headers: Vec::new(),
+                                            };
+                                            let dd_hdr = Ospfv3Header {
+                                                pkt_type: Ospfv3PktType::Dd as u8,
+                                                router_id: rid,
+                                                area_id: hdr.area_id,
+                                                instance_id: 0,
+                                            };
+                                            let dd_pkt = encode_ospfv3_packet(
+                                                &dd_hdr,
+                                                &encode_ospfv3_dd(&dd),
+                                                Ipv6Addr::UNSPECIFIED,
+                                                info.link_local,
+                                            );
+                                            send_v6(&dd_pkt, info.link_local, scope_id);
+                                        } else if !want_adj && info.state != "Init" {
+                                            info.state = "2-Way";
+                                        }
+                                    }
+                                }
+                            } else if send_dd_now {
                                 dd_seq_counter = dd_seq_counter.wrapping_add(1);
                                 let dd = Ospfv3Dd {
                                     options: [0x00, 0x00, 0x13],
@@ -987,6 +1395,7 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 );
                                 send_v6(&dd_pkt, src_v6, scope_id);
                             }
+                            sync_status_neighbors(&ifaces, &status);
                         }
                     }
                     2 => {
@@ -1016,10 +1425,12 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 send_v6(&lsr_pkt, src_v6, scope_id);
                             }
                             if (dd.flags & 0x02) == 0 {
-                                let mut g = status.inner.write().expect("ospfv3 status lock");
-                                if let Some(n) = g.neighbors.iter_mut().find(|x| x.router_id == hdr.router_id.to_string()) {
-                                    n.state = "Full".into();
+                                if let Some(info) = ist.neighbors.get_mut(&hdr.router_id)
+                                    && should_form_adjacency_v3(rid, hdr.router_id, ist.dr, ist.bdr)
+                                {
+                                    info.state = "Full";
                                 }
+                                sync_status_neighbors(&ifaces, &status);
                             } else {
                                 let reply_dd = Ospfv3Dd {
                                     options: [0x00, 0x00, 0x13],
@@ -1045,21 +1456,64 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                         }
                     }
                     3 => {
-                        // LSR: reply with our Router-LSA
+                        // LSR: reply with our Router-LSA (using Transit link_type=2 when DR is
+                        // elected on a broadcast interface) plus Network-LSA (0x2002) if we are DR.
                         let _reqs = decode_ospfv3_lsr(body);
-                        let links: Vec<Ospfv3RouterLink> = nbr_ifaces
-                            .iter()
-                            .map(|(&n_rid, &ifidx)| Ospfv3RouterLink {
-                                link_type: 1,
-                                metric: 10,
-                                interface_id: ifidx,
-                                neighbor_interface_id: nbr_iface_ids
-                                    .get(&n_rid)
-                                    .copied()
-                                    .unwrap_or(ifidx),
-                                neighbor_router_id: n_rid,
-                            })
-                            .collect();
+                        let mut links: Vec<Ospfv3RouterLink> = Vec::new();
+                        let mut lsas: Vec<Vec<u8>> = Vec::new();
+                        for (&ifidx, ifst) in &ifaces {
+                            let has_full = ifst.neighbors.values().any(|n| n.state == "Full");
+                            if !ifst.dr.is_unspecified() && has_full {
+                                let dr_if_id = if ifst.dr == rid {
+                                    ifidx
+                                } else {
+                                    ifst.neighbors
+                                        .get(&ifst.dr)
+                                        .map(|n| n.interface_id)
+                                        .unwrap_or(ifidx)
+                                };
+                                links.push(Ospfv3RouterLink {
+                                    link_type: 2, // Transit network via DR
+                                    metric: 10,
+                                    interface_id: ifidx,
+                                    neighbor_interface_id: dr_if_id,
+                                    neighbor_router_id: ifst.dr,
+                                });
+                                if ifst.dr == rid {
+                                    let mut attached = vec![rid];
+                                    for (&n_rid, n_info) in &ifst.neighbors {
+                                        if n_info.state == "Full" && !attached.contains(&n_rid) {
+                                            attached.push(n_rid);
+                                        }
+                                    }
+                                    let nlsa = Ospfv3NetworkLsa {
+                                        header: Ospfv3LsaHeader {
+                                            ls_age: 1,
+                                            ls_type: LSA_NETWORK,
+                                            link_state_id: ifidx,
+                                            adv_router: rid,
+                                            ls_seq: 0x8000_0001,
+                                            checksum: 0,
+                                            length: 0,
+                                        },
+                                        options: [0x00, 0x00, 0x13],
+                                        attached_routers: attached,
+                                    };
+                                    lsdb.network_lsas.insert((hdr.area_id, rid, ifidx), nlsa.clone());
+                                    lsas.push(encode_network_lsa(&nlsa));
+                                }
+                            } else {
+                                for (&n_rid, n_info) in &ifst.neighbors {
+                                    links.push(Ospfv3RouterLink {
+                                        link_type: 1,
+                                        metric: 10,
+                                        interface_id: ifidx,
+                                        neighbor_interface_id: n_info.interface_id,
+                                        neighbor_router_id: n_rid,
+                                    });
+                                }
+                            }
+                        }
                         let rlsa = encode_router_lsa(&Ospfv3RouterLsa {
                             header: Ospfv3LsaHeader {
                                 ls_age: 1,
@@ -1074,22 +1528,22 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                             options: [0x00, 0x00, 0x13],
                             links,
                         });
-                        let lsu_hdr = Ospfv3Header {
-                            pkt_type: Ospfv3PktType::Lsu as u8,
-                            router_id: rid,
-                            area_id: hdr.area_id,
-                            instance_id: 0,
-                        };
+                        lsas.insert(0, rlsa);
                         // `routing ospfv3 default-information originate` was accepted,
                         // rendered and tab-completed while nothing ever read it. Flood the
                         // default alongside the Router-LSA that the request asked for.
-                        let mut lsas = vec![rlsa];
                         if o3.default_information_originate {
                             lsas.push(encode_as_external_lsa(&default_origination_lsa(
                                 rid,
                                 DEFAULT_ORIGINATE_METRIC,
                             )));
                         }
+                        let lsu_hdr = Ospfv3Header {
+                            pkt_type: Ospfv3PktType::Lsu as u8,
+                            router_id: rid,
+                            area_id: hdr.area_id,
+                            instance_id: 0,
+                        };
                         let lsu_pkt = encode_ospfv3_packet(
                             &lsu_hdr,
                             &encode_ospfv3_lsu(&lsas),
@@ -1108,6 +1562,14 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                     LSA_ROUTER => {
                                         if let Some(r) = decode_router_lsa(&raw) {
                                             lsdb.router_lsas.insert((hdr.area_id, lh.adv_router), r);
+                                        }
+                                    }
+                                    LSA_NETWORK => {
+                                        if let Some(nlsa) = decode_network_lsa(&raw) {
+                                            lsdb.network_lsas.insert(
+                                                (hdr.area_id, lh.adv_router, lh.link_state_id),
+                                                nlsa,
+                                            );
                                         }
                                     }
                                     LSA_LINK => {
@@ -1139,6 +1601,11 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                             }
                         }
                         if !ack_hdrs.is_empty() {
+                            let ack_dst = if ist.dr == rid || ist.bdr == rid {
+                                ALL_SPF_ROUTERS_V6
+                            } else {
+                                ALL_DR_ROUTERS_V6
+                            };
                             let ack_hdr = Ospfv3Header {
                                 pkt_type: Ospfv3PktType::LsAck as u8,
                                 router_id: rid,
@@ -1149,16 +1616,17 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 &ack_hdr,
                                 &encode_ospfv3_lsack(&ack_hdrs),
                                 Ipv6Addr::UNSPECIFIED,
-                                ALL_SPF_ROUTERS_V6,
+                                ack_dst,
                             );
-                            send_v6(&ack_pkt, ALL_SPF_ROUTERS_V6, scope_id);
+                            send_v6(&ack_pkt, ack_dst, scope_id);
                         }
+                        if let Some(info) = ist.neighbors.get_mut(&hdr.router_id)
+                            && should_form_adjacency_v3(rid, hdr.router_id, ist.dr, ist.bdr)
+                            && info.state != "Init"
                         {
-                            let mut g = status.inner.write().expect("ospfv3 status lock");
-                            if let Some(n) = g.neighbors.iter_mut().find(|x| x.router_id == hdr.router_id.to_string()) {
-                                n.state = "Full".into();
-                            }
+                            info.state = "Full";
                         }
+                        sync_status_neighbors(&ifaces, &status);
                         let mut desired = lsdb.compute_spf(hdr.area_id, rid);
                         // Install ::/0 toward whichever default originator in this area has
                         // the lowest metric and a link-local address we have actually learned.
@@ -1380,5 +1848,98 @@ mod tests {
             decode_ospfv3_lsack(&encode_ospfv3_lsack(&[dec_r.header])),
             vec![decode_lsa_header(&rlsa).unwrap()]
         );
+    }
+
+    #[test]
+    fn ospfv3_rfc5340_dr_bdr_election_and_transit_network_lsa_spf() {
+        let r1 = Ipv4Addr::new(1, 1, 1, 1);
+        let r2 = Ipv4Addr::new(2, 2, 2, 2);
+        let r3 = Ipv4Addr::new(3, 3, 3, 3);
+
+        // Cold-start 3-router broadcast segment -> r3 DR, r2 BDR, r1 DROther.
+        let (dr, bdr) = elect_dr_bdr_v3(&[
+            (r1, 1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+            (r2, 1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+            (r3, 1, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+        ]);
+        assert_eq!(dr, r3);
+        assert_eq!(bdr, r2);
+        assert!(should_form_adjacency_v3(r1, r3, dr, bdr));
+        assert!(should_form_adjacency_v3(r1, r2, dr, bdr));
+        assert!(!should_form_adjacency_v3(r1, Ipv4Addr::new(0, 0, 0, 9), dr, bdr));
+
+        // Non-preemption & DR failover.
+        let (dr_np, bdr_np) = elect_dr_bdr_v3(&[
+            (r3, 200, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+            (r1, 1, r1, r2),
+            (r2, 1, r1, r2),
+        ]);
+        assert_eq!(dr_np, r1);
+        assert_eq!(bdr_np, r2);
+
+        let (dr_fail, bdr_fail) = elect_dr_bdr_v3(&[
+            (r2, 1, r1, r2),
+            (r3, 200, r1, r2),
+        ]);
+        assert_eq!(dr_fail, r2);
+        assert_eq!(bdr_fail, r3);
+
+        // Network-LSA (0x2002) codec + Transit link SPF across 3 routers on a shared broadcast link.
+        let nlsa = Ospfv3NetworkLsa {
+            header: Ospfv3LsaHeader {
+                ls_age: 1,
+                ls_type: LSA_NETWORK,
+                link_state_id: 7,
+                adv_router: r3,
+                ls_seq: 0x8000_0001,
+                checksum: 0,
+                length: 0,
+            },
+            options: [0, 0, 0x13],
+            attached_routers: vec![r1, r2, r3],
+        };
+        let raw_nlsa = encode_network_lsa(&nlsa);
+        let dec_nlsa = decode_network_lsa(&raw_nlsa).unwrap();
+        assert_eq!(dec_nlsa.attached_routers, vec![r1, r2, r3]);
+
+        let mut lsdb = Ospfv3Lsdb::default();
+        for &r in &[r1, r2, r3] {
+            lsdb.router_lsas.insert(
+                (0, r),
+                Ospfv3RouterLsa {
+                    header: Ospfv3LsaHeader {
+                        ls_age: 1,
+                        ls_type: LSA_ROUTER,
+                        link_state_id: 0,
+                        adv_router: r,
+                        ls_seq: 0x8000_0001,
+                        checksum: 0,
+                        length: 20,
+                    },
+                    flags: 0,
+                    options: [0, 0, 0x13],
+                    links: vec![Ospfv3RouterLink {
+                        link_type: 2, // Transit link to DR r3 (ifindex 7)
+                        metric: 10,
+                        interface_id: 2,
+                        neighbor_interface_id: 7,
+                        neighbor_router_id: r3,
+                    }],
+                },
+            );
+        }
+        lsdb.network_lsas.insert((0, r3, 7), dec_nlsa);
+        let r2_ll = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 2);
+        lsdb.link_locals.insert((0, r2), r2_ll);
+        let r2_pfx = Ospfv3Prefix {
+            prefix_len: 64,
+            options: 0,
+            metric: 10,
+            addr: Ipv6Addr::new(0x2001, 0xdb8, 0x42, 0, 0, 0, 0, 0),
+        };
+        lsdb.intra_prefixes.insert((0, r2), vec![r2_pfx.clone()]);
+
+        let routes = lsdb.compute_spf(0, r1);
+        assert_eq!(routes.get(&(r2_pfx.addr, 64)), Some(&r2_ll));
     }
 }

@@ -1245,19 +1245,63 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                 }
             }
         }
-        "syn-flood-protection" => {
-            config.firewall.syn_flood_protection = match need(path, 1, "enable|disable")? {
-                "enable" => true,
-                "disable" => false,
-                other => {
+        "syn-flood-protection" => match need(path, 1, "enable|disable|rate|burst|scope")? {
+            "enable" => config.firewall.syn_flood_protection = true,
+            "disable" => config.firewall.syn_flood_protection = false,
+            "rate" => {
+                let raw = need(path, 2, "packets/sec")?;
+                let v: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                    field: "firewall syn-flood-protection rate".into(),
+                    value: raw.into(),
+                    reason: "expected integer packets/sec (>= 1)".into(),
+                })?;
+                if v == 0 {
                     return Err(ConfigError::InvalidValue {
-                        field: "firewall syn-flood-protection".into(),
-                        value: other.into(),
-                        reason: "expected enable or disable".into(),
+                        field: "firewall syn-flood-protection rate".into(),
+                        value: raw.into(),
+                        reason: "rate must be at least 1 packet/sec".into(),
                     });
                 }
-            };
-        }
+                config.firewall.syn_flood_rate = v;
+            }
+            "burst" => {
+                let raw = need(path, 2, "packets")?;
+                let v: u32 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                    field: "firewall syn-flood-protection burst".into(),
+                    value: raw.into(),
+                    reason: "expected integer packet burst (>= 1)".into(),
+                })?;
+                if v == 0 {
+                    return Err(ConfigError::InvalidValue {
+                        field: "firewall syn-flood-protection burst".into(),
+                        value: raw.into(),
+                        reason: "burst must be at least 1 packet".into(),
+                    });
+                }
+                config.firewall.syn_flood_burst = v;
+            }
+            "scope" => {
+                let raw = need(path, 2, "global|wan-only")?;
+                config.firewall.syn_flood_scope = match raw {
+                    "global" => crate::schema::SynFloodScope::Global,
+                    "wan-only" => crate::schema::SynFloodScope::WanOnly,
+                    other => {
+                        return Err(ConfigError::InvalidValue {
+                            field: "firewall syn-flood-protection scope".into(),
+                            value: other.into(),
+                            reason: "expected global or wan-only".into(),
+                        });
+                    }
+                };
+            }
+            other => {
+                return Err(ConfigError::InvalidValue {
+                    field: "firewall syn-flood-protection".into(),
+                    value: other.into(),
+                    reason: "expected enable, disable, rate, burst, or scope".into(),
+                });
+            }
+        },
         "wan-bogon-protection" => {
             config.firewall.wan_bogon_protection = match need(path, 1, "enable|disable")? {
                 "enable" => true,
@@ -1427,7 +1471,28 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                 config.firewall.schedule.clear();
             }
         }
-        "syn-flood-protection" => config.firewall.syn_flood_protection = false,
+        "syn-flood-protection" => match path.get(1).map(String::as_str) {
+            None => {
+                config.firewall.syn_flood_protection = false;
+                config.firewall.syn_flood_rate = crate::schema::DEFAULT_SYN_FLOOD_RATE;
+                config.firewall.syn_flood_burst = crate::schema::DEFAULT_SYN_FLOOD_BURST;
+                config.firewall.syn_flood_scope = crate::schema::SynFloodScope::Global;
+            }
+            Some("rate") => {
+                config.firewall.syn_flood_rate = crate::schema::DEFAULT_SYN_FLOOD_RATE;
+            }
+            Some("burst") => {
+                config.firewall.syn_flood_burst = crate::schema::DEFAULT_SYN_FLOOD_BURST;
+            }
+            Some("scope") => {
+                config.firewall.syn_flood_scope = crate::schema::SynFloodScope::Global;
+            }
+            Some(other) => {
+                return Err(ConfigError::InvalidPath(format!(
+                    "syn-flood-protection {other}"
+                )));
+            }
+        },
         "wan-bogon-protection" => config.firewall.wan_bogon_protection = false,
         "flowtable-offload" => {
             config.firewall.flowtable_offload = crate::schema::FlowtableOffloadMode::Off
@@ -1830,6 +1895,25 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                     validate_cidr("bgp ipv6-network", cidr)?;
                     push_unique(&mut bgp.ipv6_network, cidr);
                 }
+                "graceful-restart" => {
+                    bgp.graceful_restart = parse_bool_flag(path, 3, "bgp graceful-restart")?;
+                }
+                "graceful-restart-time" => {
+                    let s = need(path, 3, "graceful-restart-time")?;
+                    let v: u16 = s.parse().map_err(|_| ConfigError::InvalidValue {
+                        field: "graceful-restart-time".into(),
+                        value: s.into(),
+                        reason: "expected seconds 1-4095 (RFC 4724)".into(),
+                    })?;
+                    if v == 0 || v > 4095 {
+                        return Err(ConfigError::InvalidValue {
+                            field: "graceful-restart-time".into(),
+                            value: s.into(),
+                            reason: "expected seconds 1-4095 (RFC 4724)".into(),
+                        });
+                    }
+                    bgp.graceful_restart_time = v;
+                }
                 "neighbor" => {
                     let nip = need(path, 3, "neighbor IP")?;
                     nip.parse::<std::net::IpAddr>().map_err(|_| ConfigError::InvalidValue {
@@ -1859,6 +1943,66 @@ fn set_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                         "bfd" => nbr.bfd = parse_bool_flag(path, 5, "bgp neighbor bfd")?,
                         "ipv6-unicast" => {
                             nbr.ipv6_unicast = parse_bool_flag(path, 5, "bgp neighbor ipv6-unicast")?;
+                        }
+                        "extended-nexthop" => {
+                            nbr.extended_nexthop =
+                                parse_bool_flag(path, 5, "bgp neighbor extended-nexthop")?;
+                        }
+                        "interface" => {
+                            nbr.interface = Some(need(path, 5, "interface name")?.to_owned());
+                        }
+                        "password" => {
+                            let pw = need(path, 5, "TCP MD5 password")?;
+                            if pw.is_empty() || pw.len() > 80 {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "password".into(),
+                                    value: "<redacted>".into(),
+                                    reason: "TCP MD5 password must be 1..=80 bytes (RFC 2385)".into(),
+                                });
+                            }
+                            nbr.password = Some(pw.to_owned());
+                        }
+                        "tcp-ao-key" => {
+                            let key = need(path, 5, "TCP-AO master key")?;
+                            if key.is_empty() || key.len() > 80 {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "tcp-ao-key".into(),
+                                    value: "<redacted>".into(),
+                                    reason: "TCP-AO key must be 1..=80 bytes (RFC 5925)".into(),
+                                });
+                            }
+                            nbr.tcp_ao_key = Some(key.to_owned());
+                        }
+                        "tcp-ao-send-id" => {
+                            let s = need(path, 5, "tcp-ao-send-id")?;
+                            nbr.tcp_ao_send_id = s.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                field: "tcp-ao-send-id".into(),
+                                value: s.into(),
+                                reason: "expected 0-255".into(),
+                            })?;
+                        }
+                        "tcp-ao-recv-id" => {
+                            let s = need(path, 5, "tcp-ao-recv-id")?;
+                            nbr.tcp_ao_recv_id = s.parse::<u8>().map_err(|_| ConfigError::InvalidValue {
+                                field: "tcp-ao-recv-id".into(),
+                                value: s.into(),
+                                reason: "expected 0-255".into(),
+                            })?;
+                        }
+                        "tcp-ao-alg" => {
+                            let s = need(path, 5, "hmac-sha1|aes-128-cmac|hmac-sha256")?;
+                            nbr.tcp_ao_alg = match s {
+                                "hmac-sha1" => crate::schema::TcpAoAlgorithm::HmacSha1,
+                                "aes-128-cmac" => crate::schema::TcpAoAlgorithm::Aes128Cmac,
+                                "hmac-sha256" => crate::schema::TcpAoAlgorithm::HmacSha256,
+                                other => {
+                                    return Err(ConfigError::InvalidValue {
+                                        field: "tcp-ao-alg".into(),
+                                        value: other.into(),
+                                        reason: "expected hmac-sha1, aes-128-cmac, or hmac-sha256".into(),
+                                    });
+                                }
+                            };
                         }
                         "route-map-in" => {
                             nbr.route_map_in = Some(need(path, 5, "route-map name")?.to_owned());
@@ -2413,6 +2557,10 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                                 bgp.ipv6_network.clear();
                             }
                         }
+                        "graceful-restart" => bgp.graceful_restart = false,
+                        "graceful-restart-time" => {
+                            bgp.graceful_restart_time = crate::schema::DEFAULT_BGP_GRACEFUL_RESTART_TIME;
+                        }
                         "neighbor" => {
                             if let Some(nip) = path.get(3) {
                                 if path.len() == 4 {
@@ -2424,6 +2572,15 @@ fn delete_routing(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                                         "ebgp-multihop" => nbr.ebgp_multihop = None,
                                         "bfd" => nbr.bfd = false,
                                         "ipv6-unicast" => nbr.ipv6_unicast = false,
+                                        "extended-nexthop" => nbr.extended_nexthop = false,
+                                        "interface" => nbr.interface = None,
+                                        "password" => nbr.password = None,
+                                        "tcp-ao-key" => nbr.tcp_ao_key = None,
+                                        "tcp-ao-send-id" => nbr.tcp_ao_send_id = 0,
+                                        "tcp-ao-recv-id" => nbr.tcp_ao_recv_id = 0,
+                                        "tcp-ao-alg" => {
+                                            nbr.tcp_ao_alg = crate::schema::TcpAoAlgorithm::HmacSha1;
+                                        }
                                         "route-map-in" => nbr.route_map_in = None,
                                         "route-map-out" => nbr.route_map_out = None,
                                         "disable" => nbr.disable = false,
@@ -4711,7 +4868,18 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("software", "Software fastpath flowtable offloading"),
             PathOption::new("hardware", "Hardware NIC flowtable offloading (if supported)"),
         ],
-        ["firewall", "syn-flood-protection" | "wan-bogon-protection"] => vec![
+        ["firewall", "syn-flood-protection"] => vec![
+            PathOption::new("enable", "Enable SYN flood rate-limiting"),
+            PathOption::new("disable", "Disable SYN flood rate-limiting"),
+            PathOption::new("rate", "Sustained TCP SYN rate in packets/sec (default 25)"),
+            PathOption::new("burst", "Allowed TCP SYN burst in packets (default 50)"),
+            PathOption::new("scope", "Chain scope: global (default) or wan-only"),
+        ],
+        ["firewall", "syn-flood-protection", "scope"] => vec![
+            PathOption::new("global", "Apply SYN limit on all input/forward traffic (default)"),
+            PathOption::new("wan-only", "Apply SYN limit only on WAN-zone interfaces"),
+        ],
+        ["firewall", "wan-bogon-protection"] => vec![
             PathOption::new("enable", "Enable protection preset"),
             PathOption::new("disable", "Disable protection preset"),
         ],
@@ -4978,7 +5146,13 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("router-id", "BGP IPv4 router-id"),
             PathOption::new("network", "Originate IPv4 CIDR prefix"),
             PathOption::new("ipv6-network", "Originate IPv6 unicast CIDR prefix (MP-BGP)"),
+            PathOption::new("graceful-restart", "Enable RFC 4724 BGP Graceful Restart"),
+            PathOption::new("graceful-restart-time", "RFC 4724 restart time in seconds (1-4095, default 120)"),
             PathOption::new("neighbor", "BGP peer IPv4/IPv6 address"),
+        ],
+        ["routing", "bgp", _, "graceful-restart"] => vec![
+            PathOption::new("true", "Enable RFC 4724 Graceful Restart"),
+            PathOption::new("false", "Disable RFC 4724 Graceful Restart"),
         ],
         ["routing", "bgp", _, "neighbor", _] => vec![
             PathOption::new("remote-as", "Peer autonomous system number"),
@@ -4986,13 +5160,25 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("ebgp-multihop", "eBGP multihop TTL"),
             PathOption::new("bfd", "Enable BFD fast failover for this neighbor"),
             PathOption::new("ipv6-unicast", "Enable MP-BGP IPv6 unicast address family"),
+            PathOption::new("extended-nexthop", "Enable RFC 8950 IPv4-over-IPv6 next-hop (BGP Unnumbered)"),
+            PathOption::new("interface", "Bind interface for link-local IPv6 / unnumbered BGP peering"),
+            PathOption::new("password", "RFC 2385 TCP MD5 shared password (1-80 bytes)"),
+            PathOption::new("tcp-ao-key", "RFC 5925 TCP-AO master key (1-80 bytes)"),
+            PathOption::new("tcp-ao-send-id", "RFC 5925 TCP-AO SendID (0-255, default 0)"),
+            PathOption::new("tcp-ao-recv-id", "RFC 5925 TCP-AO RecvID (0-255, default 0)"),
+            PathOption::new("tcp-ao-alg", "RFC 5925 TCP-AO MAC algorithm (hmac-sha1, aes-128-cmac, hmac-sha256)"),
             PathOption::new("route-map-in", "Inbound BGP route-map"),
             PathOption::new("route-map-out", "Outbound BGP route-map"),
             PathOption::new("disable", "Administratively shut down neighbor"),
         ],
-        ["routing", "bgp", _, "neighbor", _, "bfd" | "ipv6-unicast" | "disable"] => vec![
+        ["routing", "bgp", _, "neighbor", _, "bfd" | "ipv6-unicast" | "extended-nexthop" | "disable"] => vec![
             PathOption::new("true", "Enable"),
             PathOption::new("false", "Disable"),
+        ],
+        ["routing", "bgp", _, "neighbor", _, "tcp-ao-alg"] => vec![
+            PathOption::new("hmac-sha1", "HMAC-SHA-1-96 (RFC 5926 default)"),
+            PathOption::new("aes-128-cmac", "AES-128-CMAC-96 (RFC 5926)"),
+            PathOption::new("hmac-sha256", "HMAC-SHA-256"),
         ],
         ["routing", "bfd"] => vec![PathOption::new("peer", "BFD peer IP address")],
         ["routing", "bfd", "peer"] => config

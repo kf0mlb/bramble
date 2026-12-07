@@ -32,11 +32,11 @@ What actually works, what works partially, and what is configurable but inert. T
 | WireGuard | Complete | |
 | IPsec site-to-site | Complete (IKEv2) | IKEv2 (RFC 7296) with `CREATE_CHILD_SA` rekeying, PFS, multi-proposal, multiple tunnels per peer; DH groups 19, 20, 31 only; see [§12.5](#125-ipsec) |
 | Static routes | Complete | `distance` is programmed; routes are withdrawn on delete |
-| Policy-Based Routing | Partial | IPv4 only; see [§12.4](#124-routing) |
+| Policy-Based Routing | Complete | Dual-stack IPv4 (`ip rule`) and IPv6 (`ip -6 rule`) since 0.13.0 |
 | ECMP weighted multipath | Complete | Withdrawn on delete |
 | Dual-WAN failover | Complete | |
-| BGP-4 / MP-BGP | Complete | Prefix-lists, route-maps, communities, BFD, IPv4 + IPv6 unicast |
-| OSPFv2 | Partial | RFC 2328 LSDB, DD exchange and SPF; no DR/BDR election |
+| BGP-4 / MP-BGP | Complete | Prefix-lists, route-maps, communities, BFD, IPv4 + IPv6 unicast, RFC 8950 Extended Next Hop, RFC 4724 Graceful Restart, RFC 2385 TCP MD5 & RFC 5925 TCP-AO |
+| OSPFv2 | Complete | RFC 2328 LSDB, two-pass DR/BDR election (§9.4), WaitTimer/BackupSeen, DD exchange, and SPF |
 | RIPv2 | Partial | Learns and installs routes; split horizon is simplified |
 | VRRP | Complete | |
 | IPv6 Router Advertisement | Complete | RFC 4861 + RFC 8106 RDNSS |
@@ -46,7 +46,7 @@ What actually works, what works partially, and what is configurable but inert. T
 | SNMPv2c / v3 | Partial | Read-only agent (SetRequest answered `notWritable`); v1/v2c community strings are not redacted anywhere |
 | Prometheus `/metrics` | Complete | |
 | REST + WebSocket API | Partial | Plain HTTP unless ACME is configured; see [§12.6](#126-security) |
-| OSPFv3 | Partial | No DR/BDR election. Default-route origination, per-interface IDs and interface re-scan landed in 0.12.0 |
+| OSPFv3 | Complete | RFC 5340 LSDB, two-pass DR/BDR election, Network-LSA (`0x2002`) + Transit SPF, default-route origination, per-interface IDs, and interface re-scan |
 | BFD | Complete | Tears down BGP only when the neighbour also sets `bfd` |
 | Multicast (IGMP proxy, PIM-SM) | Partial | Static RP only — no BSR or Auto-RP |
 | Overlay tunnels (GRE / VTI / VXLAN) | Complete | Plaintext on the wire unless bound to IPsec |
@@ -143,7 +143,7 @@ Route reconciliation now diffs: a static route or ECMP group removed from the co
 
 ### Policy-Based Routing
 
-IPv4 only — an IPv6 PBR rule is accepted and never programmed. PBR also manages `ip rule` priorities in the 1000–32000 band and removes rules it finds there that it did not create, so another daemon's policy rules in that range will be deleted.
+Dual-stack IPv4 (`ip -4 rule`) and IPv6 (`ip -6 rule`) since 0.13.0; mixed-family rules are rejected at commit. PBR manages `ip rule` priorities in the 1000–32000 band in both families and removes rules it finds there that it did not create, so another daemon's policy rules in that range will be deleted.
 
 ---
 

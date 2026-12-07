@@ -5,20 +5,73 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Bramble</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 1.4 L17.7 5.2 L22.2 7.1 L26.2 4.8 L25.0 9.4 L24.8 13.8 L29.6 15.4 L24.7 17.0 L22.8 20.8 L25.2 24.4 L20.8 23.2 L17.6 26.2 L16 30.6 L14.4 26.2 L11.2 23.2 L6.8 24.4 L9.2 20.8 L7.3 17.0 L2.4 15.4 L7.2 13.8 L7.0 9.4 L5.8 4.8 L9.8 7.1 L14.3 5.2 Z' fill='%2322c55e' stroke='%230f141b' stroke-width='1.2' stroke-linejoin='miter'/%3E%3Cpath d='M16 7.0 L23.1 10.0 L22.6 16.4 L20.2 21.4 L16 25.0 L11.8 21.4 L9.4 16.4 L8.9 10.0 Z' fill='%230f141b'/%3E%3Cpath d='M16 8.8 L21.4 11.1 L21.0 16.2 L18.9 20.4 L16 23.1 Z' fill='%23166534'/%3E%3Cpath d='M16 8.8 L10.6 11.1 L11.0 16.2 L13.1 20.4 L16 23.1 Z' fill='%234ade80'/%3E%3C/svg%3E" />
+<script>
+(function() {
+  var saved = null;
+  try { saved = localStorage.getItem('bramble_theme'); } catch (_) {}
+  var theme = (saved === 'light' || saved === 'dark')
+    ? saved
+    : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  document.documentElement.dataset.theme = theme;
+})();
+</script>
 <style>
   :root {
-    --bg: #0f141b;
-    --panel: #161d26;
-    --panel-2: #1c2531;
-    --border: #2a3647;
-    --text: #e2e8f0;
-    --muted: #8b9bb4;
-    --accent: #38bdf8;
-    --accent-2: #0284c7;
-    --ok: #22c55e;
-    --warn: #f59e0b;
-    --err: #ef4444;
+    color-scheme: dark;
+    --bg: #132226;
+    --panel: #192d31;
+    --panel-2: #213a3f;
+    --tabbar: #15272b;
+    --input-bg: #101d21;
+    --border: #2e4e52;
+    --text: #e6f0ec;
+    --muted: #92b3ac;
+    --accent: #ce81f8;
+    --accent-2: #7e3af2;
+    --accent-bg: rgba(206, 129, 248, 0.16);
+    --nav-hover-bg: rgba(255, 255, 255, 0.04);
+    --overlay-bg: rgba(12, 22, 25, 0.82);
+    --ok: #55e28c;
+    --ok-bg: rgba(85, 226, 140, 0.16);
+    --ok-border: rgba(85, 226, 140, 0.48);
+    --warn: #f0af3e;
+    --warn-bg: rgba(240, 175, 62, 0.17);
+    --warn-border: rgba(240, 175, 62, 0.50);
+    --err: #f25c6e;
+    --err-bg: rgba(242, 92, 110, 0.17);
+    --err-border: rgba(242, 92, 110, 0.52);
+    --self: #ce81f8;
+    --self-bg: rgba(206, 129, 248, 0.18);
+    --self-border: rgba(206, 129, 248, 0.50);
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f1f6f4;
+    --panel: #ffffff;
+    --panel-2: #e5efeb;
+    --tabbar: #e9f2ee;
+    --input-bg: #f8fbfa;
+    --border: #c3d8d1;
+    --text: #162d2b;
+    --muted: #4b6c66;
+    --accent: #8338cf;
+    --accent-2: #762ec0;
+    --accent-bg: rgba(131, 56, 207, 0.11);
+    --nav-hover-bg: rgba(22, 45, 43, 0.05);
+    --overlay-bg: rgba(22, 45, 43, 0.48);
+    --ok: #138a42;
+    --ok-bg: rgba(85, 226, 140, 0.22);
+    --ok-border: rgba(21, 153, 71, 0.45);
+    --warn: #a66208;
+    --warn-bg: rgba(240, 175, 62, 0.25);
+    --warn-border: rgba(181, 103, 44, 0.48);
+    --err: #c42840;
+    --err-bg: rgba(242, 92, 110, 0.15);
+    --err-border: rgba(196, 40, 64, 0.42);
+    --self: #7c32c8;
+    --self-bg: rgba(131, 56, 207, 0.12);
+    --self-border: rgba(124, 50, 200, 0.42);
   }
   * { box-sizing: border-box; }
   body {
@@ -51,8 +104,8 @@
     border: 1px solid var(--border);
     color: var(--muted);
   }
-  .pill.ok { color: var(--ok); border-color: rgba(34,197,94,0.4); }
-  .pill.warn { color: var(--warn); border-color: rgba(245,158,11,0.5); }
+  .pill.ok { color: var(--ok); border-color: var(--ok-border); background: var(--ok-bg); }
+  .pill.warn { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); }
   .spacer { flex: 1; }
   button {
     background: var(--panel-2);
@@ -65,16 +118,18 @@
   }
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent-2); border-color: var(--accent); color: #fff; font-weight: 600; }
-  button.danger { border-color: rgba(239,68,68,0.6); color: #fca5a5; }
+  button.danger { background: var(--err-bg); border-color: var(--err-border); color: var(--err); }
   button.sm { padding: 2px 7px; font-size: 11px; }
+  .theme-btn { display: inline-flex; align-items: center; gap: 5px; }
   input, select, textarea {
-    background: #0b0f14;
+    background: var(--input-bg);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 4px;
     padding: 5px 8px;
     font-size: 12px;
   }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
   textarea { font-family: var(--font-mono); resize: vertical; }
   .main { display: flex; flex: 1; min-height: 0; }
   nav {
@@ -102,7 +157,7 @@
     user-select: none;
     border-radius: 4px;
   }
-  .nav-sec:hover { color: var(--text); background: rgba(255,255,255,0.03); }
+  .nav-sec:hover { color: var(--text); background: var(--nav-hover-bg); }
   .nav-sec::after { content: '▾'; font-size: 10px; }
   .nav-group.collapsed .nav-sec::after { content: '▸'; }
   .nav-group.collapsed .nav-items { display: none; }
@@ -124,7 +179,7 @@
     color: var(--text);
   }
   .nav-item:hover { background: var(--panel-2); }
-  .nav-item.active { background: rgba(56,189,248,0.14); color: var(--accent); font-weight: 600; }
+  .nav-item.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
   .workspace {
     flex: 1;
     display: flex;
@@ -135,7 +190,7 @@
   }
   .tabbar {
     height: 32px;
-    background: #121820;
+    background: var(--tabbar);
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
@@ -185,7 +240,7 @@
   th { color: var(--muted); font-family: inherit; font-weight: 600; background: var(--panel-2); }
   pre {
     margin: 0;
-    background: #0b0f14;
+    background: var(--input-bg);
     border: 1px solid var(--border);
     border-radius: 4px;
     padding: 10px;
@@ -226,7 +281,7 @@
   .overlay {
     position: fixed;
     inset: 0;
-    background: rgba(8, 11, 16, 0.86);
+    background: var(--overlay-bg);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -242,6 +297,7 @@
     flex-direction: column;
     gap: 10px;
   }
+  .login-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .modal-box {
     width: 480px;
     max-width: 94vw;
@@ -265,10 +321,10 @@
   .toast { font-size: 12px; color: var(--accent); }
   .zm-table th, .zm-table td { text-align: center; padding: 6px; }
   .zm-cell { cursor: pointer; border-radius: 4px; font-weight: 600; font-size: 11px; transition: outline 0.1s; }
-  .zm-accept { background: rgba(34,197,94,0.18); color: #86efac; border: 1px solid rgba(34,197,94,0.45); }
-  .zm-drop { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.45); }
-  .zm-reject { background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.45); }
-  .zm-self { background: rgba(168,85,247,0.20); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.50); }
+  .zm-accept { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-border); }
+  .zm-drop { background: var(--err-bg); color: var(--err); border: 1px solid var(--err-border); }
+  .zm-reject { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); }
+  .zm-self { background: var(--self-bg); color: var(--self); border: 1px solid var(--self-border); }
   .zm-sel { outline: 2px solid var(--accent); outline-offset: -1px; }
 </style>
 </head>
@@ -292,6 +348,7 @@
   <button class="primary" id="hdr-commit" onclick="commitConfig()">Commit</button>
   <button class="danger" id="hdr-discard" onclick="discardConfig()">Discard</button>
   <span id="hdr-level" title="Privilege level of this session" style="font-family:var(--font-mono);font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px"></span>
+  <button class="theme-btn" id="theme-toggle" onclick="toggleTheme()" title="Switch color theme" aria-label="Switch color theme"></button>
   <button onclick="logout()">Logout</button>
 </header>
 
@@ -390,14 +447,17 @@
 
 <div class="overlay" id="login-overlay">
   <div class="login-box">
-    <div class="brand" style="font-size:18px">
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="26" height="26" fill="none" aria-hidden="true">
-        <path d="M16 1.4 L17.7 5.2 L22.2 7.1 L26.2 4.8 L25.0 9.4 L24.8 13.8 L29.6 15.4 L24.7 17.0 L22.8 20.8 L25.2 24.4 L20.8 23.2 L17.6 26.2 L16 30.6 L14.4 26.2 L11.2 23.2 L6.8 24.4 L9.2 20.8 L7.3 17.0 L2.4 15.4 L7.2 13.8 L7.0 9.4 L5.8 4.8 L9.8 7.1 L14.3 5.2 Z" fill="#22c55e" stroke="#0f141b" stroke-width="1.2" stroke-linejoin="miter"/>
-        <path d="M16 7.0 L23.1 10.0 L22.6 16.4 L20.2 21.4 L16 25.0 L11.8 21.4 L9.4 16.4 L8.9 10.0 Z" fill="#0f141b"/>
-        <path d="M16 8.8 L21.4 11.1 L21.0 16.2 L18.9 20.4 L16 23.1 Z" fill="#166534"/>
-        <path d="M16 8.8 L10.6 11.1 L11.0 16.2 L13.1 20.4 L16 23.1 Z" fill="#4ade80"/>
-      </svg>
-      <span>Bramble RouterOS</span>
+    <div class="login-hdr">
+      <div class="brand" style="font-size:18px">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="26" height="26" fill="none" aria-hidden="true">
+          <path d="M16 1.4 L17.7 5.2 L22.2 7.1 L26.2 4.8 L25.0 9.4 L24.8 13.8 L29.6 15.4 L24.7 17.0 L22.8 20.8 L25.2 24.4 L20.8 23.2 L17.6 26.2 L16 30.6 L14.4 26.2 L11.2 23.2 L6.8 24.4 L9.2 20.8 L7.3 17.0 L2.4 15.4 L7.2 13.8 L7.0 9.4 L5.8 4.8 L9.8 7.1 L14.3 5.2 Z" fill="#22c55e" stroke="#0f141b" stroke-width="1.2" stroke-linejoin="miter"/>
+          <path d="M16 7.0 L23.1 10.0 L22.6 16.4 L20.2 21.4 L16 25.0 L11.8 21.4 L9.4 16.4 L8.9 10.0 Z" fill="#0f141b"/>
+          <path d="M16 8.8 L21.4 11.1 L21.0 16.2 L18.9 20.4 L16 23.1 Z" fill="#166534"/>
+          <path d="M16 8.8 L10.6 11.1 L11.0 16.2 L13.1 20.4 L16 23.1 Z" fill="#4ade80"/>
+        </svg>
+        <span>Bramble RouterOS</span>
+      </div>
+      <button class="theme-btn sm" id="login-theme-toggle" onclick="toggleTheme()" title="Switch color theme" aria-label="Switch color theme"></button>
     </div>
     <div style="color:var(--muted);font-size:12px">Sign in with your system login credentials.</div>
     <input id="login-user" placeholder="Username" value="admin" />
@@ -408,6 +468,47 @@
 </div>
 
 <script>
+function currentTheme() {
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+}
+function updateThemeButtons() {
+  const isLight = currentTheme() === 'light';
+  const label = isLight ? '\u263E Dark' : '\u2600 Light';
+  const title = isLight ? 'Switch to dark theme' : 'Switch to light theme';
+  for (const id of ['theme-toggle', 'login-theme-toggle']) {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.textContent = label;
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
+    }
+  }
+}
+function applyTheme(theme, persist = false) {
+  const next = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  if (persist) {
+    try { localStorage.setItem('bramble_theme', next); } catch (_) {}
+  }
+  updateThemeButtons();
+}
+function toggleTheme() {
+  applyTheme(currentTheme() === 'light' ? 'dark' : 'light', true);
+}
+if (window.matchMedia) {
+  const mq = window.matchMedia('(prefers-color-scheme: light)');
+  const onPrefChange = e => {
+    let saved = null;
+    try { saved = localStorage.getItem('bramble_theme'); } catch (_) {}
+    if (saved !== 'light' && saved !== 'dark') {
+      applyTheme(e.matches ? 'light' : 'dark', false);
+    }
+  };
+  if (mq.addEventListener) mq.addEventListener('change', onPrefChange);
+  else if (mq.addListener) mq.addListener(onPrefChange);
+}
+updateThemeButtons();
+
 let token = sessionStorage.getItem('bramble_token') || '';
 // Advisory only: the server re-checks the level on every request. This just hides controls the
 // account cannot use, so a read-only session is not presented with buttons that will 403.
@@ -493,6 +594,19 @@ async function stageDel(cmd, quiet = false) {
 async function stageDelPath(path, quiet = false) {
   await api('/api/v1/config/delete', { method: 'POST', body: JSON.stringify({ path }) });
   if (!quiet) { toast('Deleted: delete ' + path.join(' ')); await renderTab(); }
+}
+
+async function saveSynFloodTuning() {
+  const rate = document.getElementById('fw-syn-rate').value.trim();
+  const burst = document.getElementById('fw-syn-burst').value.trim();
+  const scope = document.getElementById('fw-syn-scope').value;
+  try {
+    await stageSetPath(['firewall', 'syn-flood-protection', 'rate', rate], true);
+    await stageSetPath(['firewall', 'syn-flood-protection', 'burst', burst], true);
+    await stageSetPath(['firewall', 'syn-flood-protection', 'scope', scope], true);
+    toast(`Staged SYN flood thresholds (${rate}/s, burst ${burst}, ${scope})`);
+    await renderTab();
+  } catch (e) { toast('Error: ' + e.message); }
 }
 
 async function doLogin() {
@@ -845,7 +959,13 @@ async function renderTab() {
                   <span><b>SYN Flood Protection:</b> <span class="pill ${fw.syn_flood_protection?'ok':'warn'}">${fw.syn_flood_protection?'ENABLED':'DISABLED'}</span></span>
                   <button onclick="stageSetPath(['firewall','syn-flood-protection','${fw.syn_flood_protection?'disable':'enable'}'])">${fw.syn_flood_protection?'Disable':'Enable'} SYN Flood</button>
                 </div>
-                <div style="color:var(--muted);font-size:12px">Enables TCP SYN-flood mitigation (SYN cookies / rate-limited SYN queue) in the input and forward chains to protect the router and downstream hosts against half-open connection exhaustion.</div>
+                <div class="form-row" style="margin-bottom:6px">
+                  <label>Rate (pkt/s): <input id="fw-syn-rate" type="number" min="1" value="${esc(fw.syn_flood_rate ?? 25)}" style="width:90px" /></label>
+                  <label>Burst: <input id="fw-syn-burst" type="number" min="1" value="${esc(fw.syn_flood_burst ?? 50)}" style="width:90px" /></label>
+                  <label>Scope: <select id="fw-syn-scope"><option value="global" ${(fw.syn_flood_scope||'global')==='global'?'selected':''}>global</option><option value="wan-only" ${fw.syn_flood_scope==='wan-only'?'selected':''}>wan-only</option></select></label>
+                  <button onclick="saveSynFloodTuning()">Apply Thresholds</button>
+                </div>
+                <div style="color:var(--muted);font-size:12px">Enables TCP SYN-flood rate limiting in the input and forward chains (global or restricted to WAN-zone interfaces) to protect the router and downstream hosts against half-open connection exhaustion.</div>
               </div>
               <div style="padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2)">
                 <div class="form-row" style="justify-content:space-between;margin-bottom:6px">
@@ -1063,11 +1183,21 @@ async function renderTab() {
       c.innerHTML = pageDesc('Configure BGP-4 and MP-BGP IPv6 autonomous systems, eBGP/iBGP neighbors, prefix-lists, and route-maps.')
         + `<div class="card">
           ${cardHdr('BGP-4 / MP-BGP Instances', `<button class="sm primary" onclick="openBgpNeighborModal()">+ Neighbor</button><button class="icon-btn primary" title="Add / Edit BGP AS" onclick="openBgpModal()">+</button>`)}
-          <table><thead><tr><th>Local AS</th><th>Router ID</th><th>IPv4 Networks</th><th>IPv6 Networks</th><th class="act-col"></th></tr></thead>
-          <tbody>${bgps.map(([asn, b]) => `<tr><td>${esc(asn)}</td><td>${esc(b.router_id||'-')}</td><td>${esc((b.network||[]).join(', ')||'-')}</td><td>${esc((b.ipv6_network||[]).join(', ')||'-')}</td>${rowActs(`openBgpModal('${esc(asn)}')`, `confirmDelPath('Delete BGP AS${esc(asn)}?', ['routing','bgp','${esc(asn)}'])`)}</tr>`).join('') || '<tr><td colspan="5">No BGP instances configured</td></tr>'}</tbody></table>
+          <table><thead><tr><th>Local AS</th><th>Router ID</th><th>IPv4 Networks</th><th>IPv6 Networks</th><th>Graceful Restart</th><th class="act-col"></th></tr></thead>
+          <tbody>${bgps.map(([asn, b]) => `<tr><td>${esc(asn)}</td><td>${esc(b.router_id||'-')}</td><td>${esc((b.network||[]).join(', ')||'-')}</td><td>${esc((b.ipv6_network||[]).join(', ')||'-')}</td><td>${b.graceful_restart?`On (${b.graceful_restart_time??120}s)`:'Off'}</td>${rowActs(`openBgpModal('${esc(asn)}')`, `confirmDelPath('Delete BGP AS${esc(asn)}?', ['routing','bgp','${esc(asn)}'])`)}</tr>`).join('') || '<tr><td colspan="6">No BGP instances configured</td></tr>'}</tbody></table>
           <div style="margin-top:10px;font-weight:600;font-size:12px;color:var(--muted)">BGP Neighbors</div>
-          <table><thead><tr><th>Local AS</th><th>Neighbor IP</th><th>Remote AS</th><th>Multihop TTL</th><th>Description</th><th>Status</th><th class="act-col"></th></tr></thead>
-          <tbody>${bgpNeighbors.map(x => `<tr><td>${esc(x.asn)}</td><td>${esc(x.nip)}</td><td>${x.n.remote_as??'-'}</td><td>${x.n.ebgp_multihop??'-'}</td><td>${esc(x.n.description||'-')}</td><td>${x.n.disable?'disabled':'enabled'}</td>${rowActs(`openBgpNeighborModal('${esc(x.asn)}','${esc(x.nip)}')`, `confirmDelPath('Delete BGP neighbor ${esc(x.nip)}?', ['routing','bgp','${esc(x.asn)}','neighbor','${esc(x.nip)}'])`)}</tr>`).join('') || '<tr><td colspan="7">No BGP neighbors configured</td></tr>'}</tbody></table>
+          <table><thead><tr><th>Local AS</th><th>Neighbor IP</th><th>Remote AS</th><th>Features / Auth</th><th>Description</th><th>Status</th><th class="act-col"></th></tr></thead>
+          <tbody>${bgpNeighbors.map(x => {
+            const tags = [];
+            if (x.n.ebgp_multihop != null) tags.push('ttl:' + x.n.ebgp_multihop);
+            if (x.n.bfd) tags.push('BFD');
+            if (x.n.ipv6_unicast) tags.push('v6');
+            if (x.n.extended_nexthop) tags.push('ext-nh');
+            if (x.n.interface) tags.push('if:' + x.n.interface);
+            if (x.n.password) tags.push('MD5');
+            if (x.n.tcp_ao_key) tags.push('TCP-AO:' + (x.n.tcp_ao_alg || 'hmac-sha1'));
+            return `<tr><td>${esc(x.asn)}</td><td>${esc(x.nip)}</td><td>${x.n.remote_as??'-'}</td><td>${esc(tags.join(', ')||'-')}</td><td>${esc(x.n.description||'-')}</td><td>${x.n.disable?'disabled':'enabled'}</td>${rowActs(`openBgpNeighborModal('${esc(x.asn)}','${esc(x.nip)}')`, `confirmDelPath('Delete BGP neighbor ${esc(x.nip)}?', ['routing','bgp','${esc(x.asn)}','neighbor','${esc(x.nip)}'])`)}</tr>`;
+          }).join('') || '<tr><td colspan="7">No BGP neighbors configured</td></tr>'}</tbody></table>
           <pre style="margin-top:8px">${esc(dyn.bgp)}</pre>
         </div>
         <div class="card">
@@ -2032,10 +2162,14 @@ function openEcmpModal() {
 function openBgpModal(asn = '') {
   const b = asn ? (window._bgps || {})[asn] : null;
   const body = fld('Local AS', 'm-bgp-as', asn, '65001') + fld('Router ID', 'm-bgp-rid', b?.router_id || '', '10.0.0.1')
-    + fld('Announced Networks (comma-sep)', 'm-bgp-net', (b?.network || []).join(', '), '10.10.0.0/24', 'full')
+    + fld('Announced IPv4 Networks (comma-sep)', 'm-bgp-net', (b?.network || []).join(', '), '10.10.0.0/24', 'full')
+    + fld('Announced IPv6 Networks (comma-sep)', 'm-bgp-net6', (b?.ipv6_network || []).join(', '), '2001:db8:1::/48', 'full')
+    + selFld('Graceful Restart (RFC 4724)', 'm-bgp-gr', b?.graceful_restart ? 'true' : 'false', [['false', 'Off'], ['true', 'Enabled']])
+    + fld('Restart Time (1-4095s)', 'm-bgp-grt', b?.graceful_restart_time ?? 120, '120')
     + (b ? '' : fld('Neighbor IP (opt)', 'm-bgp-n', '', '10.0.0.2') + fld('Remote AS (opt)', 'm-bgp-ras', '', '65002'));
   openFormModal(b ? `Edit BGP AS${asn}` : 'Add BGP AS', body, async () => {
-    const as = val('m-bgp-as'), rid = val('m-bgp-rid'), netStr = val('m-bgp-net');
+    const as = val('m-bgp-as'), rid = val('m-bgp-rid'), netStr = val('m-bgp-net'), net6Str = val('m-bgp-net6');
+    const gr = val('m-bgp-gr'), grt = val('m-bgp-grt');
     if (!as) throw new Error('Local AS required');
     const base = ['routing', 'bgp', as];
     if (rid) await stageSetPath([...base, 'router-id', rid], true);
@@ -2048,6 +2182,17 @@ function openBgpModal(asn = '') {
     for (const nn of newNets) {
       await stageSetPath([...base, 'network', nn], true);
     }
+    const oldNets6 = b?.ipv6_network || [];
+    const newNets6 = net6Str.split(',').map(s => s.trim()).filter(Boolean);
+    for (const on of oldNets6) {
+      if (!newNets6.includes(on)) await stageDelPath([...base, 'ipv6-network', on], true);
+    }
+    for (const nn of newNets6) {
+      await stageSetPath([...base, 'ipv6-network', nn], true);
+    }
+    if (gr === 'true') await stageSetPath([...base, 'graceful-restart', 'true'], true);
+    else if (b?.graceful_restart) await stageDelPath([...base, 'graceful-restart'], true);
+    if (grt) await stageSetPath([...base, 'graceful-restart-time', grt], true);
     if (!b) {
       const n = val('m-bgp-n'), ras = val('m-bgp-ras');
       if (n && ras) await stageSetPath([...base, 'neighbor', n, 'remote-as', ras], true);
@@ -2112,21 +2257,45 @@ function openBgpNeighborModal(asn = '', nip = '') {
   const x = (asn && nip) ? (window._bgpNeighbors || {})[`${asn}|${nip}`] : null;
   const n = x?.n || {};
   const firstAs = asn || Object.keys(window._bgps || {})[0] || '';
-  const body = fld('Local AS', 'm-bn-as', firstAs, '65001') + fld('Neighbor IP', 'm-bn-ip', nip, '10.0.0.2')
+  const body = fld('Local AS', 'm-bn-as', firstAs, '65001') + fld('Neighbor IP', 'm-bn-ip', nip, '10.0.0.2 or fe80::2')
     + fld('Remote AS', 'm-bn-ras', n.remote_as ?? '', '65002') + fld('eBGP Multihop TTL (opt)', 'm-bn-ttl', n.ebgp_multihop ?? '', '2')
     + selFld('BFD Fast Failover', 'm-bn-bfd', n.bfd ? 'true' : 'false', [['false', 'Off'], ['true', 'Enabled']])
+    + selFld('IPv6 Unicast (RFC 4760)', 'm-bn-v6', n.ipv6_unicast ? 'true' : 'false', [['false', 'Off'], ['true', 'Enabled']])
+    + selFld('Extended Next Hop (RFC 8950)', 'm-bn-enh', n.extended_nexthop ? 'true' : 'false', [['false', 'Off'], ['true', 'Enabled']])
+    + fld('Interface (link-local/unnumbered)', 'm-bn-if', n.interface || '', 'eth1')
+    + fld('TCP MD5 Password (RFC 2385)', 'm-bn-pw', '', n.password ? 'Leave blank to keep existing' : 'Optional 1-80 bytes')
+    + fld('TCP-AO Key (RFC 5925)', 'm-bn-aok', '', n.tcp_ao_key ? 'Leave blank to keep existing' : 'Optional 1-80 bytes')
+    + fld('TCP-AO Send ID (0-255)', 'm-bn-aos', n.tcp_ao_send_id ?? 0, '0')
+    + fld('TCP-AO Recv ID (0-255)', 'm-bn-aor', n.tcp_ao_recv_id ?? 0, '0')
+    + selFld('TCP-AO Algorithm', 'm-bn-aoa', n.tcp_ao_alg || 'hmac-sha1', [['hmac-sha1', 'HMAC-SHA-1'], ['aes-128-cmac', 'AES-128-CMAC'], ['hmac-sha256', 'HMAC-SHA-256']])
     + selFld('Route-Map In (opt)', 'm-bn-rmi', n.route_map_in || '', Object.keys(window._routeMaps || {}), '', 'none')
     + selFld('Route-Map Out (opt)', 'm-bn-rmo', n.route_map_out || '', Object.keys(window._routeMaps || {}), '', 'none')
     + fld('Description', 'm-bn-desc', n.description || '', 'Peer router')
     + selFld('Status', 'm-bn-dis', n.disable ? 'true' : 'false', [['false', 'Enabled'], ['true', 'Disabled']]);
   openFormModal(nip ? `Edit BGP Neighbor ${nip}` : 'Add BGP Neighbor', body, async () => {
     const as = val('m-bn-as'), ip = val('m-bn-ip'), ras = val('m-bn-ras'), ttl = val('m-bn-ttl'), desc = val('m-bn-desc'), dis = val('m-bn-dis');
-    const bfd = val('m-bn-bfd'), rmi = val('m-bn-rmi'), rmo = val('m-bn-rmo');
+    const bfd = val('m-bn-bfd'), v6 = val('m-bn-v6'), enh = val('m-bn-enh'), ifn = val('m-bn-if');
+    const pw = val('m-bn-pw'), aok = val('m-bn-aok'), aos = val('m-bn-aos'), aor = val('m-bn-aor'), aoa = val('m-bn-aoa');
+    const rmi = val('m-bn-rmi'), rmo = val('m-bn-rmo');
     if (!as || !ip || !ras) throw new Error('Local AS, Neighbor IP, and Remote AS required');
     const base = ['routing', 'bgp', as, 'neighbor', ip];
     await stageSetPath([...base, 'remote-as', ras], true);
     if (bfd === 'true') await stageSetPath([...base, 'bfd', 'enable'], true);
     else if (n.bfd) await stageDelPath([...base, 'bfd'], true);
+    if (v6 === 'true') await stageSetPath([...base, 'ipv6-unicast', 'true'], true);
+    else if (n.ipv6_unicast) await stageDelPath([...base, 'ipv6-unicast'], true);
+    if (enh === 'true') await stageSetPath([...base, 'extended-nexthop', 'true'], true);
+    else if (n.extended_nexthop) await stageDelPath([...base, 'extended-nexthop'], true);
+    if (ifn) await stageSetPath([...base, 'interface', ifn], true);
+    else if (n.interface) await stageDelPath([...base, 'interface'], true);
+    if (pw) await stageSetPath([...base, 'password', pw], true);
+    if (aok) await stageSetPath([...base, 'tcp-ao-key', aok], true);
+    if (aos && aos !== '0') await stageSetPath([...base, 'tcp-ao-send-id', aos], true);
+    else if (n.tcp_ao_send_id) await stageDelPath([...base, 'tcp-ao-send-id'], true);
+    if (aor && aor !== '0') await stageSetPath([...base, 'tcp-ao-recv-id', aor], true);
+    else if (n.tcp_ao_recv_id) await stageDelPath([...base, 'tcp-ao-recv-id'], true);
+    if (aoa && aoa !== 'hmac-sha1') await stageSetPath([...base, 'tcp-ao-alg', aoa], true);
+    else if (n.tcp_ao_alg && n.tcp_ao_alg !== 'hmac-sha1') await stageDelPath([...base, 'tcp-ao-alg'], true);
     if (rmi) await stageSetPath([...base, 'route-map-in', rmi], true);
     else if (n.route_map_in) await stageDelPath([...base, 'route-map-in'], true);
     if (rmo) await stageSetPath([...base, 'route-map-out', rmo], true);
@@ -2663,13 +2832,13 @@ function renderSysChart() {
   const peakCpu = Math.max(...pts.map(p => p.cpu_pct || 0));
   const usedMb = Math.round((last.mem_used_kb || 0) / 1024);
   const totalMb = Math.round((last.mem_total_kb || 0) / 1024);
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:120px;background:rgba(15,20,27,.45);border-radius:6px;border:1px solid var(--border)">
-    <polyline fill="none" stroke="#f59e0b" stroke-width="2" points="${poly('cpu_pct')}" />
-    <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${poly('mem_used_pct')}" />
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:120px;background:var(--input-bg);border-radius:6px;border:1px solid var(--border)">
+    <polyline fill="none" stroke="var(--warn)" stroke-width="2" points="${poly('cpu_pct')}" />
+    <polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${poly('mem_used_pct')}" />
   </svg>
   <div style="display:flex;gap:18px;margin-top:6px;font-size:12px;color:var(--muted)">
-    <span><b style="color:#f59e0b">CPU:</b> ${last.cpu_pct.toFixed(1)}% (peak ${peakCpu.toFixed(1)}%)</span>
-    <span><b style="color:#38bdf8">Memory:</b> ${last.mem_used_pct.toFixed(1)}% (${usedMb} / ${totalMb} MB)</span>
+    <span><b style="color:var(--warn)">CPU:</b> ${last.cpu_pct.toFixed(1)}% (peak ${peakCpu.toFixed(1)}%)</span>
+    <span><b style="color:var(--accent)">Memory:</b> ${last.mem_used_pct.toFixed(1)}% (${usedMb} / ${totalMb} MB)</span>
     <span><b>Samples:</b> ${pts.length} (1s interval)</span>
   </div>`;
 }
@@ -2694,13 +2863,13 @@ function renderTrafficChart() {
   const last = pts[pts.length - 1];
   const peakRx = Math.max(...pts.map(p => p.rx_bps));
   const peakTx = Math.max(...pts.map(p => p.tx_bps));
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:140px;background:rgba(15,20,27,.45);border-radius:6px;border:1px solid var(--border)">
-    <polyline fill="none" stroke="#22c55e" stroke-width="2" points="${poly('rx_bps')}" />
-    <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${poly('tx_bps')}" />
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:140px;background:var(--input-bg);border-radius:6px;border:1px solid var(--border)">
+    <polyline fill="none" stroke="var(--ok)" stroke-width="2" points="${poly('rx_bps')}" />
+    <polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${poly('tx_bps')}" />
   </svg>
   <div style="display:flex;gap:18px;margin-top:6px;font-size:12px;color:var(--muted)">
-    <span><b style="color:#22c55e">RX:</b> ${fmtBps(last.rx_bps)} (peak ${fmtBps(peakRx)})</span>
-    <span><b style="color:#38bdf8">TX:</b> ${fmtBps(last.tx_bps)} (peak ${fmtBps(peakTx)})</span>
+    <span><b style="color:var(--ok)">RX:</b> ${fmtBps(last.rx_bps)} (peak ${fmtBps(peakRx)})</span>
+    <span><b style="color:var(--accent)">TX:</b> ${fmtBps(last.tx_bps)} (peak ${fmtBps(peakTx)})</span>
     <span><b>Samples:</b> ${pts.length} (1s interval)</span>
   </div>`;
 }

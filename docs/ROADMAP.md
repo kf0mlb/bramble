@@ -1,16 +1,25 @@
 # Bramble Roadmap
 
-> **Milestones are scope, not release numbers.** Milestones 5–9 happen to name the versions they
-> shipped as; the remaining ones do not. A release number says whether an upgrade is safe — a minor
-> bump for a breaking change, a patch for a safe one — and breaking changes do not wait for a
-> milestone boundary. `1.0.0` is a quality bar rather than a sequence position; see
-> [Security & Hardening §13.6](wiki/13-security-and-hardening.md).
+> Milestones map to their target releases (`0.13.0`, `0.14.0`, `1.0.0`, `1.1.0`). Patch releases (`0.x.y`) carry bugfixes and incremental additions, while `1.0.0` remains gated on the quality bar in [Security & Hardening §13.6](wiki/13-security-and-hardening.md).
 
 ---
 
 ## Remaining Work (Priority Order)
 
-### Milestone 12 (1.0.0) — Production Readiness (Remaining)
+### Milestone 14 (0.14.0) — Extended Open-Standard (RFC) Routing Suite
+> **Scope boundary:** Published, open IETF/ISO routing standards only. IoT/wireless mesh protocols (`RPL` RFC 6550, `OLSRv2` RFC 7181) are outside Bramble's wired edge/appliance scope, and vendor-origin protocols (`EIGRP` RFC 7868, `HSRP` RFC 2281) are excluded to avoid vendor lock-in.
+- [ ] **Babel** (`RFC 8966`, HMAC authentication `RFC 8967`, IPv4-over-IPv6 next-hops `RFC 9229`)
+- [ ] **IS-IS** (`ISO/IEC 10589`, `RFC 1195`, IPv6 `RFC 5308`, Multi-Topology `RFC 5120`)
+- [ ] **RPKI-to-Router (RTR)** (`RFC 8210`) for BGP route-origin validation (`ROA`) in route-maps
+- [ ] **BGP EVPN** (`RFC 7432`, `RFC 8365`) control plane for VXLAN overlays
+- [ ] **RIPng** (`RFC 2080`) for IPv6 RIP parity
+- [ ] **MLDv2 Proxy** (`RFC 3810`, `RFC 4605`) & **PIM-SM BSR** (`RFC 5059`) dynamic RP discovery
+- [ ] **MPLS / LDP** (`RFC 5036`) label distribution
+- [ ] **RSVP-TE** (`RFC 3209`) traffic engineering
+- [ ] **Segment Routing — SR-MPLS & SRv6** (`RFC 8402`, `RFC 8986`)
+- [ ] **NHRP** (`RFC 2332`) for dynamic multipoint GRE/IPsec overlays
+
+### Milestone 15 (1.0.0) — Production Readiness
 See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the full bar and rationale.
 - [ ] TLS on the REST API by default (self-signed fallback + configurable static cert/key alongside ACMEv2)
 - [ ] Signed upgrade bundles verified against a release key embedded in the image
@@ -18,19 +27,24 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [ ] Authentication rate limiting and lockout on SSH, console, and the API
 - [ ] Configuration audit log recording account, source, and timestamp per commit
 
-### Milestone 13 — New Hardware Platforms
+### Milestone 16 (1.1.0) — New Hardware Platforms
 - [x] Add `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` cross-compilation CI/checks
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
 - [ ] RISC-V (`riscv64gc-unknown-linux-gnu` / `musl`) experimental/testing target (e.g., Orange Pi R2S with SpacemiT K1 + dual RTL8125BG 2.5GbE)
-
-### Future Enhancements
-- [ ] Configurable SYN flood protection thresholds (adjustable `rate`/`burst` and optional WAN-only vs. global chain scope instead of fixed `25/s` `burst 50`)
 
 ---
 
 ## Completed Milestones & Passes
 
-### Milestone 12 (1.0.0) — Completed Hardening & Correctness Items
+### Milestone 13 (0.13.0) — Protocol Hardening, RFC Upgrades & Firewall Tuning
+- [x] Configurable SYN flood protection thresholds (adjustable `rate`/`burst` and optional `wan-only` vs. `global` chain scope instead of fixed `25/s` `burst 50`)
+- [x] OSPFv2 & OSPFv3 DR/BDR election on multi-router broadcast segments (`RFC 2328 §9.4`, `RFC 5340`) — full two-pass election, WaitTimer/BackupSeen, `AllDRouters` (`224.0.0.6` / `ff02::6`), `DROther` `2-Way` adjacency enforcement, and OSPFv3 Network-LSA (`0x2002`) + Transit SPF
+- [x] BGP Unnumbered / Extended Next Hop Encoding (`RFC 8950`) — Capability 5, IPv4-via-IPv6 `MP_REACH_NLRI`/`MP_UNREACH_NLRI`, link-local interface binding, and Linux `RTA_VIA` route installation/withdrawal
+- [x] BGP Graceful Restart (`RFC 4724`) — Capability 64, IPv4/IPv6 End-of-RIB markers, and stale-route retention with Restart Timer & EoR sweep
+- [x] BGP TCP session authentication — TCP MD5 (`RFC 2385`, `TCP_MD5SIG`) and TCP-AO (`RFC 5925`, `TCP_AO_ADD_KEY`) with secret redaction and mutual-exclusion validation
+- [x] IPv6 Policy-Based Routing (`ip -6 rule` and IPv6 custom routing tables via `rtnetlink`)
+
+### Milestone 12 (0.12.0) — Hardening, Correctness & Runtime/Kernel Wiring
 - [x] Kernel-path test coverage in CI (isolated `ip netns` harness on every push)
 - [x] Static route and ECMP withdrawal on delete; honour `static route distance`
 - [x] Real `action reject` (`nf_tables` reject verdict instead of a silent `drop`)

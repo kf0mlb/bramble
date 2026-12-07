@@ -4,7 +4,7 @@ use std::ffi::CString;
 use std::net::IpAddr;
 
 use bramble_config::FirewallAction;
-use bramble_config::schema::FirewallRule;
+use bramble_config::schema::{FirewallRule, SynFloodScope};
 use ipnetwork::IpNetwork;
 use nftnl::expr::{
     Bitwise, Cmp, CmpOp, ConntrackStatus, Counter, Expression, IcmpCode, Immediate, Lookup,
@@ -238,7 +238,7 @@ fn build_ruleset_batch<'a>(
         batch.add(&r, MsgType::Add);
     }
     if plan.syn_flood_protection {
-        add_syn_flood_protection(&mut batch, &input_chain);
+        add_syn_flood_protection(&mut batch, &input_chain, plan)?;
     }
     if plan.wan_bogon_protection {
         add_wan_bogon_protection(&mut batch, &input_chain, plan)?;
@@ -263,7 +263,7 @@ fn build_ruleset_batch<'a>(
     }
     add_conntrack_rules(&mut batch, &forward_chain)?;
     if plan.syn_flood_protection {
-        add_syn_flood_protection(&mut batch, &forward_chain);
+        add_syn_flood_protection(&mut batch, &forward_chain, plan)?;
     }
     if plan.wan_bogon_protection {
         add_wan_bogon_protection(&mut batch, &forward_chain, plan)?;
@@ -836,25 +836,56 @@ const IPV4_BOGONS: &[&str] = &[
     "240.0.0.0/4",
 ];
 
-fn add_syn_flood_protection<'a>(batch: &mut Batch, chain: &'a Chain<'a>) {
-    let mut r = Rule::new(chain);
-    r.add_expr(&nft_expr!(meta l4proto));
-    r.add_expr(&Cmp::new(CmpOp::Eq, &[libc::IPPROTO_TCP as u8][..]));
-    r.add_expr(&Payload::Transport(TransportHeaderField::Raw {
-        offset_bits: 13,
-        length_bits: 1,
-    }));
-    r.add_expr(&Bitwise::new(&[0x02u8][..], &[0x00u8][..]));
-    r.add_expr(&Cmp::new(CmpOp::Neq, &[0x00u8][..]));
-    r.add_expr(&NftLimit {
-        rate: 25,
-        unit: 1,
-        burst: 50,
-        invert: true,
-    });
-    r.add_expr(&Counter);
-    r.add_expr(&Verdict::Drop);
-    batch.add(&r, MsgType::Add);
+fn add_syn_flood_protection<'a>(
+    batch: &mut Batch,
+    chain: &'a Chain<'a>,
+    plan: &FirewallPlan,
+) -> Result<(), DataplaneError> {
+    let rate = plan.syn_flood_rate.max(1);
+    let burst = plan.syn_flood_burst.max(1);
+    let push_rule = |batch: &mut Batch, iif: Option<[u8; IFNAMSIZ]>| {
+        let mut r = Rule::new(chain);
+        if let Some(padded) = iif {
+            r.add_expr(&nft_expr!(meta iifname));
+            r.add_expr(&Cmp::new(CmpOp::Eq, padded.as_slice()));
+        }
+        r.add_expr(&nft_expr!(meta l4proto));
+        r.add_expr(&Cmp::new(CmpOp::Eq, &[libc::IPPROTO_TCP as u8][..]));
+        r.add_expr(&Payload::Transport(TransportHeaderField::Raw {
+            offset_bits: 13,
+            length_bits: 1,
+        }));
+        r.add_expr(&Bitwise::new(&[0x02u8][..], &[0x00u8][..]));
+        r.add_expr(&Cmp::new(CmpOp::Neq, &[0x00u8][..]));
+        r.add_expr(&NftLimit {
+            rate,
+            unit: 1,
+            burst,
+            invert: true,
+        });
+        r.add_expr(&Counter);
+        r.add_expr(&Verdict::Drop);
+        batch.add(&r, MsgType::Add);
+    };
+
+    match plan.syn_flood_scope {
+        SynFloodScope::Global => {
+            push_rule(batch, None);
+        }
+        SynFloodScope::WanOnly => {
+            let wan_ifaces: Vec<&str> = plan
+                .iface_to_zone
+                .iter()
+                .filter(|(_, z)| z.eq_ignore_ascii_case("wan"))
+                .map(|(iface, _)| iface.as_str())
+                .collect();
+            for ifname in wan_ifaces {
+                let padded = pad_ifname(ifname)?;
+                push_rule(batch, Some(padded));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn add_wan_bogon_protection<'a>(

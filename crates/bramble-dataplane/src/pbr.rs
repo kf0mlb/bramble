@@ -5,18 +5,69 @@ use bramble_config::schema::PolicyRouteRule;
 
 use crate::DataplaneError;
 
-/// Build `ip rule add ...` arguments for a single Policy-Based Routing rule.
+/// Address family targeted by a Policy-Based Routing rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PbrAddressFamily {
+    V4,
+    V6,
+    /// Interface-only rule (`inbound-interface` with no `source`/`destination` prefix) that applies
+    /// to both IPv4 and IPv6 rule databases.
+    Dual,
+}
+
+/// Classify whether a PBR rule targets IPv4 (`ip -4 rule`), IPv6 (`ip -6 rule`), or both.
+///
+/// If neither `source` nor `destination` is specified, inspects the target custom routing table's
+/// routes: pure-IPv6 tables yield [`PbrAddressFamily::V6`], pure-IPv4 tables yield
+/// [`PbrAddressFamily::V4`], and mixed or empty tables yield [`PbrAddressFamily::Dual`].
+pub fn classify_pbr_rule_family(
+    rule: &PolicyRouteRule,
+    config: &Config,
+) -> Result<PbrAddressFamily, DataplaneError> {
+    let src_v6 = rule.source.as_deref().map(|s| s.contains(':'));
+    let dst_v6 = rule.destination.as_deref().map(|d| d.contains(':'));
+    match (src_v6, dst_v6) {
+        (Some(true), Some(false)) | (Some(false), Some(true)) => Err(DataplaneError::Netlink(
+            "PBR rule mixes IPv4 and IPv6 prefixes".into(),
+        )),
+        (Some(true), _) | (_, Some(true)) => Ok(PbrAddressFamily::V6),
+        (Some(false), _) | (_, Some(false)) => Ok(PbrAddressFamily::V4),
+        (None, None) => {
+            if let Some(tid) = rule.table
+                && let Some(tbl) = config.routing.table.get(&tid)
+                && !tbl.route.is_empty()
+            {
+                let has_v4 = tbl.route.keys().any(|p| !p.contains(':'));
+                let has_v6 = tbl.route.keys().any(|p| p.contains(':'));
+                return Ok(match (has_v4, has_v6) {
+                    (true, false) => PbrAddressFamily::V4,
+                    (false, true) => PbrAddressFamily::V6,
+                    _ => PbrAddressFamily::Dual,
+                });
+            }
+            Ok(PbrAddressFamily::Dual)
+        }
+    }
+}
+
+/// Build `ip [-6] rule add ...` arguments for a single Policy-Based Routing rule.
 pub fn build_pbr_rule_args(rule_num: u32, rule: &PolicyRouteRule) -> Option<Vec<String>> {
     if rule.disable {
         return None;
     }
     let table = rule.table?;
-    let mut args = vec![
+    let is_v6 = rule.source.as_deref().is_some_and(|s| s.contains(':'))
+        || rule.destination.as_deref().is_some_and(|d| d.contains(':'));
+    let mut args = Vec::new();
+    if is_v6 {
+        args.push("-6".into());
+    }
+    args.extend([
         "rule".into(),
         "add".into(),
         "priority".into(),
         (1000 + rule_num).to_string(),
-    ];
+    ]);
     if let Some(src) = &rule.source {
         args.push("from".into());
         args.push(src.clone());
@@ -89,7 +140,7 @@ pub fn reconcile_pbr_rules(config: &Config) -> Result<(), DataplaneError> {
 #[cfg(target_os = "linux")]
 async fn reconcile_pbr_linux(config: &Config) -> Result<(), DataplaneError> {
     use futures::stream::TryStreamExt;
-    use ipnetwork::Ipv4Network;
+    use ipnetwork::{Ipv4Network, Ipv6Network};
     use netlink_packet_route::rule::{RuleAction, RuleAttribute};
     use rtnetlink::{IpVersion, new_connection};
 
@@ -97,22 +148,24 @@ async fn reconcile_pbr_linux(config: &Config) -> Result<(), DataplaneError> {
         new_connection().map_err(|e| DataplaneError::Netlink(e.to_string()))?;
     tokio::spawn(connection);
 
-    // Clear previously installed Bramble PBR rules (priorities 1000..=32000).
-    let mut rules = handle.rule().get(IpVersion::V4).execute();
-    let mut to_del = Vec::new();
-    while let Ok(Some(rule_msg)) = rules.try_next().await {
-        let prio = rule_msg.attributes.iter().find_map(|a| match a {
-            RuleAttribute::Priority(p) => Some(*p),
-            _ => None,
-        });
-        if let Some(p) = prio
-            && (1000..=32000).contains(&p)
-        {
-            to_del.push(rule_msg);
+    // Clear previously installed Bramble PBR rules (priorities 1000..=32000) in both IPv4 & IPv6.
+    for version in [IpVersion::V4, IpVersion::V6] {
+        let mut rules = handle.rule().get(version).execute();
+        let mut to_del = Vec::new();
+        while let Ok(Some(rule_msg)) = rules.try_next().await {
+            let prio = rule_msg.attributes.iter().find_map(|a| match a {
+                RuleAttribute::Priority(p) => Some(*p),
+                _ => None,
+            });
+            if let Some(p) = prio
+                && (1000..=32000).contains(&p)
+            {
+                to_del.push(rule_msg);
+            }
         }
-    }
-    for r in to_del {
-        let _ = handle.rule().del(r).execute().await;
+        for r in to_del {
+            let _ = handle.rule().del(r).execute().await;
+        }
     }
 
     for (&rnum, rule) in &config.routing.policy {
@@ -122,31 +175,61 @@ async fn reconcile_pbr_linux(config: &Config) -> Result<(), DataplaneError> {
         let Some(table) = rule.table else {
             continue;
         };
-        let mut req = handle
-            .rule()
-            .add()
-            .v4()
-            .action(RuleAction::ToTable)
-            .priority(1000 + rnum)
-            .table_id(table);
-        if let Some(src) = &rule.source {
-            let net: Ipv4Network = src
-                .parse()
-                .map_err(|e| DataplaneError::Netlink(format!("invalid PBR source `{src}`: {e}")))?;
-            req = req.source_prefix(net.ip(), net.prefix());
+        let family = classify_pbr_rule_family(rule, config)?;
+        if matches!(family, PbrAddressFamily::V4 | PbrAddressFamily::Dual) {
+            let mut req = handle
+                .rule()
+                .add()
+                .v4()
+                .action(RuleAction::ToTable)
+                .priority(1000 + rnum)
+                .table_id(table);
+            if let Some(src) = &rule.source {
+                let net: Ipv4Network = src
+                    .parse()
+                    .map_err(|e| DataplaneError::Netlink(format!("invalid PBR source `{src}`: {e}")))?;
+                req = req.source_prefix(net.ip(), net.prefix());
+            }
+            if let Some(dst) = &rule.destination {
+                let net: Ipv4Network = dst
+                    .parse()
+                    .map_err(|e| DataplaneError::Netlink(format!("invalid PBR dest `{dst}`: {e}")))?;
+                req = req.destination_prefix(net.ip(), net.prefix());
+            }
+            if let Some(iif) = &rule.inbound_interface {
+                req = req.input_interface(iif.clone());
+            }
+            req.execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("add IPv4 PBR rule {rnum}: {e}")))?;
         }
-        if let Some(dst) = &rule.destination {
-            let net: Ipv4Network = dst
-                .parse()
-                .map_err(|e| DataplaneError::Netlink(format!("invalid PBR dest `{dst}`: {e}")))?;
-            req = req.destination_prefix(net.ip(), net.prefix());
+        if matches!(family, PbrAddressFamily::V6 | PbrAddressFamily::Dual) {
+            let mut req = handle
+                .rule()
+                .add()
+                .v6()
+                .action(RuleAction::ToTable)
+                .priority(1000 + rnum)
+                .table_id(table);
+            if let Some(src) = &rule.source {
+                let net: Ipv6Network = src
+                    .parse()
+                    .map_err(|e| DataplaneError::Netlink(format!("invalid IPv6 PBR source `{src}`: {e}")))?;
+                req = req.source_prefix(net.ip(), net.prefix());
+            }
+            if let Some(dst) = &rule.destination {
+                let net: Ipv6Network = dst
+                    .parse()
+                    .map_err(|e| DataplaneError::Netlink(format!("invalid IPv6 PBR dest `{dst}`: {e}")))?;
+                req = req.destination_prefix(net.ip(), net.prefix());
+            }
+            if let Some(iif) = &rule.inbound_interface {
+                req = req.input_interface(iif.clone());
+            }
+            req.execute()
+                .await
+                .map_err(|e| DataplaneError::Netlink(format!("add IPv6 PBR rule {rnum}: {e}")))?;
         }
-        if let Some(iif) = &rule.inbound_interface {
-            req = req.input_interface(iif.clone());
-        }
-        req.execute()
-            .await
-            .map_err(|e| DataplaneError::Netlink(format!("add PBR rule {rnum}: {e}")))?;
     }
     Ok(())
 }
@@ -289,5 +372,78 @@ mod tests {
             ("eth2".to_owned(), 2, false),
         ];
         assert_eq!(select_active_wan(&all_down).as_deref(), Some("eth0"));
+    }
+
+    #[test]
+    fn ipv6_pbr_classification_and_rule_args() {
+        let mut cfg = Config::default();
+        let mut tbl6 = bramble_config::schema::RoutingTableConfig::default();
+        tbl6.route.insert(
+            "::/0".into(),
+            bramble_config::schema::StaticRouteConfig {
+                next_hop: Some("2001:db8:2::1".into()),
+                ..Default::default()
+            },
+        );
+        cfg.routing.table.insert(60, tbl6);
+
+        let v6_rule = PolicyRouteRule {
+            source: Some("2001:db8:10::/48".into()),
+            inbound_interface: Some("eth1".into()),
+            table: Some(60),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_pbr_rule_family(&v6_rule, &cfg).unwrap(),
+            PbrAddressFamily::V6
+        );
+        let args = build_pbr_rule_args(20, &v6_rule).unwrap();
+        assert_eq!(
+            args,
+            vec![
+                "-6",
+                "rule",
+                "add",
+                "priority",
+                "1020",
+                "from",
+                "2001:db8:10::/48",
+                "iif",
+                "eth1",
+                "table",
+                "60"
+            ]
+        );
+
+        // Interface-only rule targeting a pure-IPv6 table infers V6.
+        let iif_v6_rule = PolicyRouteRule {
+            inbound_interface: Some("eth1".into()),
+            table: Some(60),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_pbr_rule_family(&iif_v6_rule, &cfg).unwrap(),
+            PbrAddressFamily::V6
+        );
+
+        // Interface-only rule targeting an empty/unpopulated table targets both V4 and V6.
+        let iif_dual_rule = PolicyRouteRule {
+            inbound_interface: Some("eth1".into()),
+            table: Some(99),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_pbr_rule_family(&iif_dual_rule, &cfg).unwrap(),
+            PbrAddressFamily::Dual
+        );
+
+        // Mixed IPv4 source + IPv6 destination must be rejected.
+        let mixed = PolicyRouteRule {
+            source: Some("10.0.0.0/24".into()),
+            destination: Some("2001:db8::/32".into()),
+            table: Some(60),
+            ..Default::default()
+        };
+        assert!(classify_pbr_rule_family(&mixed, &cfg).is_err());
     }
 }

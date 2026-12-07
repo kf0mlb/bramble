@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use bramble_config::schema::{
     Config, DestNatRule, FirewallAction, FirewallGroups, FirewallRule, FlowtableOffloadMode,
-    PolicyConfig, SourceNatRule,
+    PolicyConfig, SourceNatRule, SynFloodScope,
 };
 
 /// Resolve a `@group` reference to its members, or return the literal value unchanged.
@@ -92,6 +92,12 @@ pub struct FirewallPlan {
     pub hairpin_lan_interfaces: Vec<String>,
     /// Drop excessive new TCP SYN packets on input/forward chains.
     pub syn_flood_protection: bool,
+    /// Sustained TCP SYN rate in packets/sec before excess SYNs are dropped.
+    pub syn_flood_rate: u64,
+    /// Allowed TCP SYN burst in packets.
+    pub syn_flood_burst: u32,
+    /// Scope of SYN flood protection (`global` or `wan-only`).
+    pub syn_flood_scope: SynFloodScope,
     /// Drop bogon/martian source IPs arriving on WAN zone interfaces.
     pub wan_bogon_protection: bool,
     /// `nf_tables` flowtable fastpath offloading mode.
@@ -229,6 +235,9 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         dnat_rules,
         hairpin_lan_interfaces,
         syn_flood_protection: config.firewall.syn_flood_protection,
+        syn_flood_rate: config.firewall.syn_flood_rate,
+        syn_flood_burst: config.firewall.syn_flood_burst,
+        syn_flood_scope: config.firewall.syn_flood_scope,
         wan_bogon_protection: config.firewall.wan_bogon_protection,
         flowtable_offload: config.firewall.flowtable_offload,
         object_names,
@@ -397,5 +406,19 @@ mod tests {
         assert!(is_schedule_active_at(&overnight, "wed", 23 * 60));
         assert!(is_schedule_active_at(&overnight, "wed", 5 * 60));
         assert!(!is_schedule_active_at(&overnight, "wed", 12 * 60));
+    }
+
+    #[test]
+    fn syn_flood_plan_carries_custom_thresholds_and_scope() {
+        let mut cfg = Config::default();
+        cfg.firewall.syn_flood_protection = true;
+        cfg.firewall.syn_flood_rate = 150;
+        cfg.firewall.syn_flood_burst = 300;
+        cfg.firewall.syn_flood_scope = SynFloodScope::WanOnly;
+        let plan = compile_firewall_plan(&cfg);
+        assert!(plan.syn_flood_protection);
+        assert_eq!(plan.syn_flood_rate, 150);
+        assert_eq!(plan.syn_flood_burst, 300);
+        assert_eq!(plan.syn_flood_scope, SynFloodScope::WanOnly);
     }
 }

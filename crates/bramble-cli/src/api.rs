@@ -1223,6 +1223,9 @@ mod tests {
     fn webui_html_is_embedded() {
         assert!(WEBUI_HTML.contains("<title>Bramble</title>"));
         assert!(WEBUI_HTML.contains("/api/v1/ws"));
+        assert!(WEBUI_HTML.contains(r#":root[data-theme="light"]"#));
+        assert!(WEBUI_HTML.contains("toggleTheme()"));
+        assert!(WEBUI_HTML.contains("--accent: #ce81f8;"));
     }
 
     #[test]

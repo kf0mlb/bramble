@@ -15,7 +15,7 @@ use netlink_packet_route::link::{
     LinkMessage,
 };
 use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteProtocol};
-use netlink_packet_utils::nla::DefaultNla;
+use netlink_packet_utils::nla::{DefaultNla, Nla};
 use rtnetlink::{Handle, new_connection};
 
 use crate::{DataplaneError, InterfaceStatus, RouteStatus};
@@ -1266,6 +1266,29 @@ pub async fn install_dynamic_route_on_iface_async(
                 DataplaneError::Netlink(format!("dynamic route {prefix_str} via {gw}: {e}"))
             })?;
         }
+        (IpNetwork::V4(net), IpAddr::V6(gw)) => {
+            // RFC 8950 / BGP Unnumbered: IPv4 prefix routed via an IPv6 next-hop using Linux
+            // `RTA_VIA` (NLA type 18: 2-byte AF_INET6 followed by 16-byte IPv6 address).
+            let mut req = handle
+                .route()
+                .add()
+                .v4()
+                .destination_prefix(net.ip(), net.prefix())
+                .replace();
+            if let Some(idx) = oif_index {
+                req = req.output_interface(idx);
+            }
+            let mut via = Vec::with_capacity(18);
+            via.extend_from_slice(&(libc::AF_INET6 as u16).to_ne_bytes());
+            via.extend_from_slice(&gw.octets());
+            req.message_mut()
+                .attributes
+                .push(RouteAttribute::Other(DefaultNla::new(18, via)));
+            req.message_mut().header.protocol = RouteProtocol::from(rt_proto);
+            req.execute().await.map_err(|e| {
+                DataplaneError::Netlink(format!("dynamic route {prefix_str} via inet6 {gw}: {e}"))
+            })?;
+        }
         _ => {
             return Err(DataplaneError::Netlink(format!(
                 "address family mismatch between `{prefix_str}` and gateway `{gateway}`"
@@ -1314,6 +1337,16 @@ pub async fn withdraw_dynamic_route_async(
                 }
                 RouteAttribute::Gateway(RouteAddress::Inet(ip)) => gw = Some(IpAddr::V4(*ip)),
                 RouteAttribute::Gateway(RouteAddress::Inet6(ip)) => gw = Some(IpAddr::V6(*ip)),
+                other if other.kind() == 18 && other.value_len() == 18 => {
+                    let mut raw = [0u8; 18];
+                    other.emit_value(&mut raw);
+                    let fam = u16::from_ne_bytes([raw[0], raw[1]]);
+                    if fam == libc::AF_INET6 as u16 {
+                        let mut octs = [0u8; 16];
+                        octs.copy_from_slice(&raw[2..18]);
+                        gw = Some(IpAddr::V6(Ipv6Addr::from(octs)));
+                    }
+                }
                 _ => {}
             }
         }

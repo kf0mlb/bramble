@@ -20,6 +20,7 @@ const SECRET_LEAF_TOKENS: &[&str] = &[
     "pre-shared-secret",
     "auth-password",
     "priv-password",
+    "tcp-ao-key",
     "token",
     "secret",
 ];
@@ -407,12 +408,39 @@ pub fn render_curly(config: &Config) -> String {
         || !config.firewall.fqdn.is_empty()
         || !config.firewall.schedule.is_empty()
         || config.firewall.syn_flood_protection
+        || config.firewall.syn_flood_rate != crate::schema::DEFAULT_SYN_FLOOD_RATE
+        || config.firewall.syn_flood_burst != crate::schema::DEFAULT_SYN_FLOOD_BURST
+        || config.firewall.syn_flood_scope != crate::schema::SynFloodScope::Global
         || config.firewall.wan_bogon_protection
         || config.firewall.flowtable_offload != crate::schema::FlowtableOffloadMode::Off
     {
         writeln!(out, "firewall {{").ok();
         if config.firewall.syn_flood_protection {
             writeln!(out, "    syn-flood-protection enable").ok();
+        }
+        if config.firewall.syn_flood_rate != crate::schema::DEFAULT_SYN_FLOOD_RATE {
+            writeln!(
+                out,
+                "    syn-flood-protection rate {}",
+                config.firewall.syn_flood_rate
+            )
+            .ok();
+        }
+        if config.firewall.syn_flood_burst != crate::schema::DEFAULT_SYN_FLOOD_BURST {
+            writeln!(
+                out,
+                "    syn-flood-protection burst {}",
+                config.firewall.syn_flood_burst
+            )
+            .ok();
+        }
+        if config.firewall.syn_flood_scope != crate::schema::SynFloodScope::Global {
+            writeln!(
+                out,
+                "    syn-flood-protection scope {}",
+                config.firewall.syn_flood_scope.as_str()
+            )
+            .ok();
         }
         if config.firewall.wan_bogon_protection {
             writeln!(out, "    wan-bogon-protection enable").ok();
@@ -773,6 +801,12 @@ pub fn render_curly(config: &Config) -> String {
             for net in &bgp.ipv6_network {
                 writeln!(out, "        ipv6-network {}", quote(net)).ok();
             }
+            if bgp.graceful_restart {
+                writeln!(out, "        graceful-restart").ok();
+            }
+            if bgp.graceful_restart_time != crate::schema::DEFAULT_BGP_GRACEFUL_RESTART_TIME {
+                writeln!(out, "        graceful-restart-time {}", bgp.graceful_restart_time).ok();
+            }
             for (nip, nbr) in &bgp.neighbor {
                 writeln!(out, "        neighbor {nip} {{").ok();
                 if let Some(ras) = nbr.remote_as {
@@ -789,6 +823,27 @@ pub fn render_curly(config: &Config) -> String {
                 }
                 if nbr.ipv6_unicast {
                     writeln!(out, "            ipv6-unicast").ok();
+                }
+                if nbr.extended_nexthop {
+                    writeln!(out, "            extended-nexthop").ok();
+                }
+                if let Some(ifn) = &nbr.interface {
+                    writeln!(out, "            interface {}", quote(ifn)).ok();
+                }
+                if nbr.password.is_some() {
+                    writeln!(out, "            password \"********\"").ok();
+                }
+                if nbr.tcp_ao_key.is_some() {
+                    writeln!(out, "            tcp-ao-key \"********\"").ok();
+                }
+                if nbr.tcp_ao_send_id != 0 {
+                    writeln!(out, "            tcp-ao-send-id {}", nbr.tcp_ao_send_id).ok();
+                }
+                if nbr.tcp_ao_recv_id != 0 {
+                    writeln!(out, "            tcp-ao-recv-id {}", nbr.tcp_ao_recv_id).ok();
+                }
+                if nbr.tcp_ao_alg != crate::schema::TcpAoAlgorithm::HmacSha1 {
+                    writeln!(out, "            tcp-ao-alg {}", nbr.tcp_ao_alg.as_str()).ok();
                 }
                 if let Some(rm) = &nbr.route_map_in {
                     writeln!(out, "            route-map-in {}", quote(rm)).ok();
@@ -1935,6 +1990,30 @@ pub fn render_commands(config: &Config) -> String {
     if config.firewall.syn_flood_protection {
         writeln!(out, "set firewall syn-flood-protection enable").ok();
     }
+    if config.firewall.syn_flood_rate != crate::schema::DEFAULT_SYN_FLOOD_RATE {
+        writeln!(
+            out,
+            "set firewall syn-flood-protection rate {}",
+            config.firewall.syn_flood_rate
+        )
+        .ok();
+    }
+    if config.firewall.syn_flood_burst != crate::schema::DEFAULT_SYN_FLOOD_BURST {
+        writeln!(
+            out,
+            "set firewall syn-flood-protection burst {}",
+            config.firewall.syn_flood_burst
+        )
+        .ok();
+    }
+    if config.firewall.syn_flood_scope != crate::schema::SynFloodScope::Global {
+        writeln!(
+            out,
+            "set firewall syn-flood-protection scope {}",
+            config.firewall.syn_flood_scope.as_str()
+        )
+        .ok();
+    }
     if config.firewall.wan_bogon_protection {
         writeln!(out, "set firewall wan-bogon-protection enable").ok();
     }
@@ -2109,6 +2188,17 @@ pub fn render_commands(config: &Config) -> String {
         for net in &bgp.ipv6_network {
             writeln!(out, "set routing bgp {asn} ipv6-network {}", quote(net)).ok();
         }
+        if bgp.graceful_restart {
+            writeln!(out, "set routing bgp {asn} graceful-restart").ok();
+        }
+        if bgp.graceful_restart_time != crate::schema::DEFAULT_BGP_GRACEFUL_RESTART_TIME {
+            writeln!(
+                out,
+                "set routing bgp {asn} graceful-restart-time {}",
+                bgp.graceful_restart_time
+            )
+            .ok();
+        }
         for (nip, nbr) in &bgp.neighbor {
             if let Some(ras) = nbr.remote_as {
                 writeln!(out, "set routing bgp {asn} neighbor {nip} remote-as {ras}").ok();
@@ -2124,6 +2214,42 @@ pub fn render_commands(config: &Config) -> String {
             }
             if nbr.ipv6_unicast {
                 writeln!(out, "set routing bgp {asn} neighbor {nip} ipv6-unicast").ok();
+            }
+            if nbr.extended_nexthop {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} extended-nexthop").ok();
+            }
+            if let Some(ifn) = &nbr.interface {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} interface {}", quote(ifn)).ok();
+            }
+            if let Some(pw) = &nbr.password {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} password {}", quote(pw)).ok();
+            }
+            if let Some(key) = &nbr.tcp_ao_key {
+                writeln!(out, "set routing bgp {asn} neighbor {nip} tcp-ao-key {}", quote(key)).ok();
+            }
+            if nbr.tcp_ao_send_id != 0 {
+                writeln!(
+                    out,
+                    "set routing bgp {asn} neighbor {nip} tcp-ao-send-id {}",
+                    nbr.tcp_ao_send_id
+                )
+                .ok();
+            }
+            if nbr.tcp_ao_recv_id != 0 {
+                writeln!(
+                    out,
+                    "set routing bgp {asn} neighbor {nip} tcp-ao-recv-id {}",
+                    nbr.tcp_ao_recv_id
+                )
+                .ok();
+            }
+            if nbr.tcp_ao_alg != crate::schema::TcpAoAlgorithm::HmacSha1 {
+                writeln!(
+                    out,
+                    "set routing bgp {asn} neighbor {nip} tcp-ao-alg {}",
+                    nbr.tcp_ao_alg.as_str()
+                )
+                .ok();
             }
             if let Some(rm) = &nbr.route_map_in {
                 writeln!(out, "set routing bgp {asn} neighbor {nip} route-map-in {}", quote(rm)).ok();
