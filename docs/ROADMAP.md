@@ -6,19 +6,6 @@
 
 ## Remaining Work (Priority Order)
 
-### Milestone 14 (0.14.0) — Extended Open-Standard (RFC) Routing Suite
-> **Scope boundary:** Published, open IETF/ISO routing standards only. IoT/wireless mesh protocols (`RPL` RFC 6550, `OLSRv2` RFC 7181) are outside Bramble's wired edge/appliance scope, and vendor-origin protocols (`EIGRP` RFC 7868, `HSRP` RFC 2281) are excluded to avoid vendor lock-in.
-- [x] **Babel** (`RFC 8966`, HMAC authentication `RFC 8967`, IPv4-over-IPv6 next-hops `RFC 9229`)
-- [x] **IS-IS** (`ISO/IEC 10589`, `RFC 1195`, IPv6 `RFC 5308`, Multi-Topology `RFC 5120`)
-- [x] **RPKI-to-Router (RTR)** (`RFC 8210`) for BGP route-origin validation (`ROA`) in route-maps
-- [x] **BGP EVPN** (`RFC 7432`, `RFC 8365`) control plane for VXLAN overlays
-- [x] **RIPng** (`RFC 2080`) for IPv6 RIP parity
-- [x] **MLDv2 Proxy** (`RFC 3810`, `RFC 4605`) & **PIM-SM BSR** (`RFC 5059`) dynamic RP discovery
-- [x] **MPLS / LDP** (`RFC 5036`) label distribution
-- [x] **RSVP-TE** (`RFC 3209`) traffic engineering
-- [x] **Segment Routing — SR-MPLS & SRv6** (`RFC 8402`, `RFC 8986`)
-- [x] **NHRP** (`RFC 2332`) for dynamic multipoint GRE/IPsec overlays
-
 ### Milestone 15 (1.0.0) — Production Readiness
 See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the full bar and rationale.
 - [ ] TLS on the REST API by default (self-signed fallback + configurable static cert/key alongside ACMEv2)
@@ -35,6 +22,19 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 ---
 
 ## Completed Milestones & Passes
+
+### Milestone 14 (0.14.0) — Extended Open-Standard (RFC) Routing Suite
+> **Scope boundary:** Published, open IETF/ISO routing standards only. IoT/wireless mesh protocols (`RPL` RFC 6550, `OLSRv2` RFC 7181) are outside Bramble's wired edge/appliance scope, and vendor-origin protocols (`EIGRP` RFC 7868, `HSRP` RFC 2281) are excluded to avoid vendor lock-in.
+- [x] **Babel** (`RFC 8966`, HMAC authentication `RFC 8967`, IPv4-over-IPv6 next-hops `RFC 9229`)
+- [x] **IS-IS** (`ISO/IEC 10589`, `RFC 1195`, IPv6 `RFC 5308`, Multi-Topology `RFC 5120`)
+- [x] **RPKI-to-Router (RTR)** (`RFC 8210`) for BGP route-origin validation (`ROA`) in route-maps
+- [x] **BGP EVPN** (`RFC 7432`, `RFC 8365`) control plane for VXLAN overlays
+- [x] **RIPng** (`RFC 2080`) for IPv6 RIP parity
+- [x] **MLDv2 Proxy** (`RFC 3810`, `RFC 4605`) & **PIM-SM BSR** (`RFC 5059`) dynamic RP discovery
+- [x] **MPLS / LDP** (`RFC 5036`) label distribution (with `mpls_router`/`mpls_iptunnel`/`mpls_gso` bundled in the default image)
+- [x] **RSVP-TE** (`RFC 3209`) traffic engineering
+- [x] **Segment Routing — SR-MPLS & SRv6** (`RFC 8402`, `RFC 8986`, `RFC 8754`)
+- [x] **NHRP** (`RFC 2332`) for dynamic multipoint GRE/IPsec overlays
 
 ### Milestone 13 (0.13.0) — Protocol Hardening, RFC Upgrades & Firewall Tuning
 - [x] Configurable SYN flood protection thresholds (adjustable `rate`/`burst` and optional `wan-only` vs. `global` chain scope instead of fixed `25/s` `burst 50`)
@@ -173,3 +173,4 @@ Every protocol and service implemented in Bramble must conform to its governing 
 | **0.11.6** | Virtual and zero-MAC links ignored during interface discovery; `IFLA_GRE_*` netlink attribute IDs corrected. |
 | **0.12.0** | Fixes for the seven defects found reviewing 0.10.1 → 0.11.6: `render_curly` duplication, per-tunnel `esp-group` plus multi-tunnel IPsec traffic selectors, OSPFv3 default origination / interface re-scan / Interface IDs, persistent and `0600` ACME state, authenticated conntrack sync, dual-stack FQDN and EDL objects, and a struct-aware schema-reader check. **Breaks saved configurations:** `service conntrack-sync` will not commit without `secret` and `peer-address`, and a per-tunnel `esp-group` is refused. |
 | **0.13.0** | Milestone 13: configurable SYN flood protection (`rate`/`burst`/`scope`), OSPFv2 & OSPFv3 two-pass DR/BDR election (`RFC 2328 §9.4`, `RFC 5340` + Network-LSA Transit SPF), BGP Unnumbered / Extended Next Hop (`RFC 8950`), BGP Graceful Restart (`RFC 4724`), BGP TCP MD5 (`RFC 2385`) & TCP-AO (`RFC 5925`), dual-stack IPv6 PBR (`ip -6 rule`), cross-session `commit-confirm` across CLI/SSH/API/Web UI, per-protocol `bramble-services` module split, and Web UI Bramble Orchid palette + Light/Dark theme switcher. |
+| **0.14.0** | Milestone 14: Extended Open-Standard (RFC) Routing Suite — RIPng (`RFC 2080`), MLDv2 Proxy (`RFC 3810`/`4605`), PIM-SM BSR (`RFC 5059`), Babel (`RFC 8966`/`8967`/`9229`), IS-IS (`ISO 10589`/`RFC 1195`/`5308`/`5120`), RPKI-to-Router (`RFC 8210`/`6811`), BGP EVPN (`RFC 7432`/`8365`/`9136`), NHRP (`RFC 2332`), MPLS/LDP (`RFC 5036` + default image `mpls_*` kernel modules), RSVP-TE (`RFC 3209`), and Segment Routing SR-MPLS & SRv6 (`RFC 8402`/`8986`/`8754`) with full CLI/SSH, REST API, and Web UI parity. |
