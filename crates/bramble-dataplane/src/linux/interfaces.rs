@@ -50,13 +50,14 @@ fn link_name(msg: &LinkMessage) -> Option<String> {
 }
 
 fn link_perm_mac(msg: &LinkMessage) -> Option<String> {
+    let is_nonzero_mac = |bytes: &[u8]| bytes.len() == 6 && bytes.iter().any(|&b| b != 0);
     let perm = msg.attributes.iter().find_map(|attr| match attr {
-        LinkAttribute::PermAddress(bytes) if bytes.len() == 6 => Some(format_mac(bytes)),
+        LinkAttribute::PermAddress(bytes) if is_nonzero_mac(bytes) => Some(format_mac(bytes)),
         _ => None,
     });
     perm.or_else(|| {
         msg.attributes.iter().find_map(|attr| match attr {
-            LinkAttribute::Address(bytes) if bytes.len() == 6 => Some(format_mac(bytes)),
+            LinkAttribute::Address(bytes) if is_nonzero_mac(bytes) => Some(format_mac(bytes)),
             _ => None,
         })
     })
@@ -90,25 +91,18 @@ fn is_virtual_link(msg: &LinkMessage, name: &str) -> bool {
         || name.starts_with("bond")
         || name.starts_with("br")
         || name.starts_with("ppp")
+        || name.starts_with("gre")
+        || name.starts_with("erspan")
+        || name.starts_with("ip_vti")
+        || name.starts_with("tun")
+        || name.starts_with("vx")
+        || name.starts_with("ifb")
     {
         return true;
     }
     msg.attributes.iter().any(|attr| {
         if let LinkAttribute::LinkInfo(infos) = attr {
-            infos.iter().any(|info| {
-                matches!(
-                    info,
-                    LinkInfo::Kind(
-                        InfoKind::Bond
-                            | InfoKind::Bridge
-                            | InfoKind::Vlan
-                            | InfoKind::Wireguard
-                            | InfoKind::Tun
-                            | InfoKind::Veth
-                            | InfoKind::Dummy
-                    )
-                )
-            })
+            infos.iter().any(|info| matches!(info, LinkInfo::Kind(_)))
         } else {
             false
         }
@@ -138,6 +132,14 @@ pub async fn discover_hardware_macs_async(config: &mut Config) -> Result<bool, D
     let handle = connect().await?;
     let links = get_all_links(&handle).await?;
     let mut changed = false;
+
+    let before_len = config.interfaces.ethernet.len();
+    config.interfaces.ethernet.retain(|_, eth| {
+        !(eth.hw_id.as_deref() == Some("00:00:00:00:00:00") && eth.address.is_empty())
+    });
+    if config.interfaces.ethernet.len() != before_len {
+        changed = true;
+    }
 
     for (ifname, eth) in &mut config.interfaces.ethernet {
         if eth.hw_id.is_some() {
@@ -359,7 +361,11 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
         let matched = if let Some(hw_id) = &eth.hw_id {
             links
                 .iter()
-                .find(|l| link_perm_mac(l).as_deref() == Some(hw_id.as_str()))
+                .find(|l| {
+                    let lname = link_name(l).unwrap_or_default();
+                    !is_virtual_link(l, &lname)
+                        && link_perm_mac(l).as_deref() == Some(hw_id.as_str())
+                })
                 .or_else(|| {
                     links
                         .iter()
@@ -1334,11 +1340,11 @@ pub async fn withdraw_dynamic_route_async(
 }
 
 // Kernel `<linux/if_tunnel.h>` IFLA_GRE_* / IFLA_VTI_* NLA attribute types.
-const IFLA_GRE_IKEY: u16 = 2;
-const IFLA_GRE_OKEY: u16 = 3;
-const IFLA_GRE_LOCAL: u16 = 4;
-const IFLA_GRE_REMOTE: u16 = 5;
-const IFLA_GRE_TTL: u16 = 6;
+const IFLA_GRE_IKEY: u16 = 4;
+const IFLA_GRE_OKEY: u16 = 5;
+const IFLA_GRE_LOCAL: u16 = 6;
+const IFLA_GRE_REMOTE: u16 = 7;
+const IFLA_GRE_TTL: u16 = 8;
 
 const IFLA_VTI_IKEY: u16 = 2;
 const IFLA_VTI_OKEY: u16 = 3;
