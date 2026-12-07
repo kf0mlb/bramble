@@ -43,6 +43,7 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 - [x] BGP Graceful Restart (`RFC 4724`) — Capability 64, IPv4/IPv6 End-of-RIB markers, and stale-route retention with Restart Timer & EoR sweep
 - [x] BGP TCP session authentication — TCP MD5 (`RFC 2385`, `TCP_MD5SIG`) and TCP-AO (`RFC 5925`, `TCP_AO_ADD_KEY`) with secret redaction and mutual-exclusion validation
 - [x] IPv6 Policy-Based Routing (`ip -6 rule` and IPv6 custom routing tables via `rtnetlink`)
+- [x] Cross-session `commit-confirm` — shared daemon rollback timer on `ServiceManager` confirmable from any console, SSH (Operational or Configuration mode), or Web UI session (`POST /api/v1/config/commit-confirm`, `POST /api/v1/config/confirm`, live header countdown)
 
 ### Milestone 12 (0.12.0) — Hardening, Correctness & Runtime/Kernel Wiring
 - [x] Kernel-path test coverage in CI (isolated `ip netns` harness on every push)

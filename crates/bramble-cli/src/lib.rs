@@ -19,7 +19,7 @@ use bramble_config::{
     verify_password,
 };
 use bramble_dataplane::{DataplaneError, compile_firewall_plan};
-use bramble_services::ServiceManager;
+use bramble_services::{ConfirmTracker, ServiceManager};
 use bramble_services::ntp::NtpSnapshot;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -44,8 +44,9 @@ pub struct ShellState {
     pub mode: Mode,
     pub edit_path: Vec<String>,
     pub config_path: Option<PathBuf>,
-    pub pending_confirm: Arc<Mutex<Option<(Instant, usize, u64)>>>,
-    pub confirm_seq: u64,
+    /// Shared cross-session `commit-confirm` tracker (owned by [`ServiceManager`] when running
+    /// inside `brambled`, so any SSH, console, or API session can `confirm`).
+    pub confirm_tracker: ConfirmTracker,
     pub services: Option<Arc<ServiceManager>>,
     pub dry_run: bool,
     /// Privilege level of the authenticated account driving this shell.
@@ -66,7 +67,9 @@ fn required_level(command: &str) -> UserLevel {
     match command {
         // Mutates the box or its software.
         "configure" | "update" | "restore" | "reboot" | "poweroff" | "set" | "delete"
-        | "commit" | "rollback" | "save" | "load" => UserLevel::Admin,
+        | "commit" | "commit-confirm" | "confirm" | "rollback" | "save" | "load" => {
+            UserLevel::Admin
+        }
         // Resets counters or state, or copies the configuration off the box.
         "clear" | "backup" | "generate" => UserLevel::Operator,
         // show, monitor, ping, traceroute, speedtest, exit, help.
@@ -99,13 +102,25 @@ impl ShellState {
         config_path: Option<PathBuf>,
         services: Option<Arc<ServiceManager>>,
     ) -> Self {
+        let confirm_tracker = services
+            .as_ref()
+            .map(|s| s.confirm_tracker().clone())
+            .unwrap_or_default();
+        Self::shared_with_confirm(store, config_path, services, confirm_tracker)
+    }
+
+    pub fn shared_with_confirm(
+        store: Arc<Mutex<ConfigStore>>,
+        config_path: Option<PathBuf>,
+        services: Option<Arc<ServiceManager>>,
+        confirm_tracker: ConfirmTracker,
+    ) -> Self {
         Self {
             store,
             mode: Mode::Operational,
             edit_path: Vec::new(),
             config_path,
-            pending_confirm: Arc::new(Mutex::new(None)),
-            confirm_seq: 0,
+            confirm_tracker,
             services,
             dry_run: false,
             level: UserLevel::Admin,
@@ -161,17 +176,8 @@ impl ShellState {
 
     /// Check and enforce an expired `commit-confirm` timer.
     pub fn check_confirm_timeout(&mut self) -> Option<String> {
-        let rev = {
-            let mut guard = self.pending_confirm.lock().expect("confirm lock");
-            if let Some((deadline, rollback_rev, _)) = *guard
-                && Instant::now() >= deadline
-            {
-                *guard = None;
-                Some(rollback_rev)
-            } else {
-                None
-            }
-        }?;
+        let pending = self.confirm_tracker.take_if_expired(Instant::now())?;
+        let rev = pending.revision;
         apply_confirm_rollback(
             &self.store,
             rev,
@@ -182,6 +188,21 @@ impl ShellState {
         Some(format!(
             "commit-confirm timer expired; automatically rolled back to revision {rev}"
         ))
+    }
+
+    fn exec_confirm(&mut self) -> Result<Option<String>, String> {
+        if let Some(pending) = self.confirm_tracker.confirm() {
+            if let Some(path) = &self.config_path {
+                let guard = self.store.lock().expect("config store lock");
+                guard.save_json_file(path).map_err(|e| e.to_string())?;
+            }
+            Ok(Some(format!(
+                "Commit confirmed (revision {}).\n",
+                pending.revision
+            )))
+        } else {
+            Ok(Some("No pending commit-confirm to confirm.\n".into()))
+        }
     }
 
     /// Execute a single command line, returning `Ok(Some(output))` or `Ok(None)` to exit.
@@ -766,6 +787,7 @@ impl ShellState {
                 self.edit_path.clear();
                 Ok(Some("Entering configuration mode.".into()))
             }
+            "confirm" => self.exec_confirm(),
             "show" | "sh" => self.exec_show_operational(&tokens[1..]).map(Some),
             "ping" => diag::run_ping(&tokens[1..]).map(Some),
             "traceroute" => diag::run_traceroute(&tokens[1..]).map(Some),
@@ -1634,6 +1656,7 @@ impl ShellState {
                         if let Some(svc) = &self.services {
                             svc.reconcile(guard.running()).map_err(|e| e.to_string())?;
                         }
+                        let _ = self.confirm_tracker.confirm();
                         Ok(Some(format!("Committed revision {rev}.{note}\n")))
                     }
                     None => Ok(Some("No configuration changes to commit.\n".into())),
@@ -1659,34 +1682,22 @@ impl ShellState {
                             svc.reconcile(guard.running()).map_err(|e| e.to_string())?;
                         }
                         let dur = Duration::from_secs(mins * 60);
-                        let deadline = Instant::now() + dur;
-                        self.confirm_seq = self.confirm_seq.wrapping_add(1);
-                        let seq = self.confirm_seq;
-                        *self.pending_confirm.lock().expect("confirm lock") =
-                            Some((deadline, rev, seq));
+                        let armed = self.confirm_tracker.arm(dur, rev);
 
                         if let Some(svc) = &self.services {
-                            let pending = Arc::clone(&self.pending_confirm);
+                            let tracker = self.confirm_tracker.clone();
                             let store = Arc::clone(&self.store);
                             let svc_clone = Arc::clone(svc);
                             let cfg_path = self.config_path.clone();
                             let dry_run = self.dry_run;
+                            let seq = armed.seq;
                             svc.runtime().spawn(async move {
                                 tokio::time::sleep(dur).await;
-                                let should_rollback = {
-                                    let mut p = pending.lock().expect("confirm lock");
-                                    if matches!(*p, Some((_, _, s)) if s == seq) {
-                                        *p = None;
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                };
-                                if should_rollback {
+                                if let Some(expired) = tracker.take_if_seq(seq) {
                                     let _ = tokio::task::spawn_blocking(move || {
                                         apply_confirm_rollback(
                                             &store,
-                                            rev,
+                                            expired.revision,
                                             Some(&svc_clone),
                                             cfg_path.as_ref(),
                                             dry_run,
@@ -1698,29 +1709,13 @@ impl ShellState {
                         }
 
                         Ok(Some(format!(
-                            "Committed revision {rev}.{note} Run `confirm` within {mins}m or it will roll back.\n"
+                            "Committed revision {rev}.{note} Run `confirm` within {mins}m (from any session or Web UI) or it will roll back.\n"
                         )))
                     }
                     None => Ok(Some("No configuration changes to commit.\n".into())),
                 }
             }
-            "confirm" => {
-                if self
-                    .pending_confirm
-                    .lock()
-                    .expect("confirm lock")
-                    .take()
-                    .is_some()
-                {
-                    if let Some(path) = &self.config_path {
-                        let guard = self.store.lock().expect("config store lock");
-                        guard.save_json_file(path).map_err(|e| e.to_string())?;
-                    }
-                    Ok(Some("Commit confirmed.\n".into()))
-                } else {
-                    Ok(Some("No pending commit-confirm to confirm.\n".into()))
-                }
-            }
+            "confirm" => self.exec_confirm(),
             "discard" => {
                 self.store.lock().expect("config store lock").discard();
                 Ok(Some("Uncommitted changes discarded.\n".into()))
@@ -1907,6 +1902,7 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
     match (eff_mode, eff_parts.first().map(String::as_str)) {
         (Mode::Operational, None) => words(&[
             "configure",
+            "confirm",
             "show",
             "clear",
             "monitor",
@@ -2474,7 +2470,7 @@ fn tokenize(input: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
-fn apply_confirm_rollback(
+pub(crate) fn apply_confirm_rollback(
     store: &Arc<Mutex<ConfigStore>>,
     rollback_rev: usize,
     services: Option<&Arc<ServiceManager>>,
@@ -2922,7 +2918,7 @@ fn exec_generate_operational(args: &[String]) -> Result<String, String> {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show ddns                       Show Dynamic DNS client status\n  show netflow                    Show NetFlow/IPFIX exporter status\n  show qos                        Show SQM/CAKE QoS shaping status\n  show bandwidth [interfaces|hosts]\n                                  Show per-interface or per-host accounting\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show api                        Show REST & WebSocket API server status\n  show acme                       Show ACME / Let's Encrypt TLS certificate status\n  show mdns                       Show mDNS repeater interfaces and relayed packets\n  show ssdp                       Show SSDP relay interfaces and relayed packets\n  show bgp                        Show BGP-4 neighbor summary\n  show ospf                       Show OSPFv2 neighbor table\n  show ospfv3                     Show OSPFv3 (RFC 5340) IPv6 routing status\n  show multicast                  Show IGMP proxy and PIM-SM multicast routing status\n  show rip                        Show RIPv2 learned routes\n  show ecmp                       Show ECMP weighted multipath next-hops\n  show wan-failover               Show WAN failover probe state and active uplink\n  show vrrp                       Show VRRP group state and virtual addresses\n  show dns blocklist              Show DNS sinkhole blocklist counts\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show ip address                 Show live kernel interface addresses\n  show firewall                   Show zone-pair firewall policy matrix\n  show firewall statistics        Show per-rule packet/byte hit counters\n  show firewall edl               Show External Dynamic List status & counts\n  show firewall geoip             Show GeoIP/ASN prefix set status & counts\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [commands|json]\n                                  Show running config (curly-brace by default)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live capture; filter tcp|udp|icmp|arp, port <n>, host <ip>\n  update system image <url|file> [sha256 <digest>] [allow-insecure-transport]\n                                  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host> [-c <count>]        Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  confirm                         Confirm a pending commit-confirm timer\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show ddns                       Show Dynamic DNS client status\n  show netflow                    Show NetFlow/IPFIX exporter status\n  show qos                        Show SQM/CAKE QoS shaping status\n  show bandwidth [interfaces|hosts]\n                                  Show per-interface or per-host accounting\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show api                        Show REST & WebSocket API server status\n  show acme                       Show ACME / Let's Encrypt TLS certificate status\n  show mdns                       Show mDNS repeater interfaces and relayed packets\n  show ssdp                       Show SSDP relay interfaces and relayed packets\n  show bgp                        Show BGP-4 neighbor summary\n  show ospf                       Show OSPFv2 neighbor table\n  show ospfv3                     Show OSPFv3 (RFC 5340) IPv6 routing status\n  show multicast                  Show IGMP proxy and PIM-SM multicast routing status\n  show rip                        Show RIPv2 learned routes\n  show ecmp                       Show ECMP weighted multipath next-hops\n  show wan-failover               Show WAN failover probe state and active uplink\n  show vrrp                       Show VRRP group state and virtual addresses\n  show dns blocklist              Show DNS sinkhole blocklist counts\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show ip address                 Show live kernel interface addresses\n  show firewall                   Show zone-pair firewall policy matrix\n  show firewall statistics        Show per-rule packet/byte hit counters\n  show firewall edl               Show External Dynamic List status & counts\n  show firewall geoip             Show GeoIP/ASN prefix set status & counts\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [commands|json]\n                                  Show running config (curly-brace by default)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live capture; filter tcp|udp|icmp|arp, port <n>, host <ip>\n  update system image <url|file> [sha256 <digest>] [allow-insecure-transport]\n                                  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host> [-c <count>]        Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {
@@ -3227,9 +3223,9 @@ mod tests {
 
         // Simulate timer expiry
         {
-            let mut p = shell.pending_confirm.lock().unwrap();
-            let (_, rev, seq) = p.unwrap();
-            *p = Some((Instant::now() - Duration::from_secs(1), rev, seq));
+            let mut p = shell.confirm_tracker.status().unwrap();
+            p.deadline = Instant::now() - Duration::from_secs(1);
+            shell.confirm_tracker.set_for_test(Some(p));
         }
 
         let after = shell.execute("show system host-name").unwrap().unwrap();
@@ -3238,6 +3234,52 @@ mod tests {
             shell.store.lock().unwrap().running().system.host_name,
             "bramble"
         );
+    }
+
+    #[test]
+    fn commit_confirm_can_be_confirmed_from_another_session_in_operational_mode() {
+        let store = Arc::new(Mutex::new(ConfigStore::default()));
+        let tracker = ConfirmTracker::new();
+
+        // Session A commits with a rollback timer and then disconnects.
+        let mut session_a = ShellState::shared_with_confirm(
+            Arc::clone(&store),
+            None,
+            None,
+            tracker.clone(),
+        );
+        session_a.dry_run = true;
+        session_a.execute("configure").unwrap();
+        session_a.execute("set system host-name edge-new").unwrap();
+        let msg = session_a.execute("commit-confirm 5").unwrap().unwrap();
+        assert!(msg.contains("Run `confirm` within 5m"));
+        assert!(tracker.status().is_some());
+        drop(session_a);
+
+        // Read-only session cannot confirm an admin commit-confirm.
+        let mut ro_session = ShellState::shared_with_confirm(
+            Arc::clone(&store),
+            None,
+            None,
+            tracker.clone(),
+        );
+        ro_session.dry_run = true;
+        ro_session.set_level(UserLevel::ReadOnly);
+        assert!(ro_session.execute("confirm").is_err());
+        assert!(tracker.status().is_some());
+
+        // Session B reconnects (lands in Operational mode) and runs `confirm` directly.
+        let mut session_b = ShellState::shared_with_confirm(
+            Arc::clone(&store),
+            None,
+            None,
+            tracker.clone(),
+        );
+        session_b.dry_run = true;
+        let confirmed = session_b.execute("confirm").unwrap().unwrap();
+        assert!(confirmed.contains("Commit confirmed"));
+        assert!(tracker.status().is_none());
+        assert_eq!(store.lock().unwrap().running().system.host_name, "edge-new");
     }
 
     #[test]

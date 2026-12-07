@@ -36,7 +36,7 @@ use bramble_config::Config;
 use thiserror::Error;
 
 pub use lease::{DhcpLease, LeaseTable};
-pub use manager::ServiceManager;
+pub use manager::{ConfirmTracker, PendingConfirm, ServiceManager};
 pub use syslog::{LogEntry, LogRingBuffer};
 
 /// Errors returned by built-in network services.

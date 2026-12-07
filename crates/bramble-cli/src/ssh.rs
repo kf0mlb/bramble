@@ -304,6 +304,18 @@ impl Handler for BrambleSshHandler {
             greeting.push_str(&p);
             greeting.push('\n');
         }
+        if let Some(svc) = &self.services {
+            if let Some(pending) = svc.confirm_tracker().status() {
+                let rem = pending
+                    .deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_secs();
+                greeting.push_str(&format!(
+                    "\x1b[33mNOTICE: Unconfirmed commit-confirm active (rev {}, {}s remaining) — run `confirm` to cancel rollback.\x1b[0m\n",
+                    pending.revision, rem
+                ));
+            }
+        }
         greeting.push_str(&crate::colorize_prompt(&prompt));
         send_crlf(session, channel, &greeting);
         Ok(())

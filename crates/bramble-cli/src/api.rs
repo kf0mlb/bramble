@@ -44,6 +44,11 @@ struct RollbackReq {
 }
 
 #[derive(Deserialize)]
+struct CommitConfirmReq {
+    minutes: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct CompleteReq {
     prefix: Vec<String>,
 }
@@ -217,8 +222,56 @@ fn apply_commit_and_reconcile(
     }
     if let Some(svc) = services {
         svc.reconcile(&running).map_err(|e| e.to_string())?;
+        let _ = svc.confirm_tracker().confirm();
     }
     Ok(rev)
+}
+
+fn apply_commit_confirm_and_reconcile(
+    store: &Arc<Mutex<ConfigStore>>,
+    config_path: Option<&PathBuf>,
+    services: Option<&Arc<ServiceManager>>,
+    minutes: u64,
+) -> Result<Option<(usize, u64)>, String> {
+    if minutes == 0 {
+        return Err("commit-confirm minutes must be >= 1".into());
+    }
+    let (rev, running) = {
+        let mut guard = store.lock().expect("config store lock");
+        let Some(rev) = guard.commit().map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        (rev, guard.running().clone())
+    };
+    if bramble_dataplane::is_supported() {
+        bramble_dataplane::reconcile_all(&running).map_err(|e| e.to_string())?;
+    }
+    if let Some(svc) = services {
+        svc.reconcile(&running).map_err(|e| e.to_string())?;
+        let dur = Duration::from_secs(minutes * 60);
+        let armed = svc.confirm_tracker().arm(dur, rev);
+        let tracker = svc.confirm_tracker().clone();
+        let st = Arc::clone(store);
+        let svc_clone = Arc::clone(svc);
+        let cfg_path = config_path.cloned();
+        let seq = armed.seq;
+        svc.runtime().spawn(async move {
+            tokio::time::sleep(dur).await;
+            if let Some(expired) = tracker.take_if_seq(seq) {
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::apply_confirm_rollback(
+                        &st,
+                        expired.revision,
+                        Some(&svc_clone),
+                        cfg_path.as_ref(),
+                        false,
+                    );
+                })
+                .await;
+            }
+        });
+    }
+    Ok(Some((rev, minutes * 60)))
 }
 
 fn build_telemetry_snapshot(
@@ -256,6 +309,17 @@ fn build_telemetry_snapshot(
         })
         .unwrap_or(0);
 
+    let pending_confirm = services.and_then(|s| s.confirm_tracker().status()).map(|p| {
+        let rem = p
+            .deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .as_secs();
+        serde_json::json!({
+            "revision": p.revision,
+            "remaining_secs": rem,
+        })
+    });
+
     serde_json::json!({
         "hostname": hostname,
         "version": env!("CARGO_PKG_VERSION"),
@@ -263,6 +327,7 @@ fn build_telemetry_snapshot(
         "dhcp_active_leases": leases,
         "ipsec_tunnels_up": ipsec_up,
         "bgp_peers_established": bgp_est,
+        "pending_confirm": pending_confirm,
         "sys_sample": sys_metrics.latest(),
         "traffic_latest": traffic_history.latest(),
     })
@@ -667,6 +732,74 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 ),
                 Ok(Err(e)) => err_resp("400 Bad Request", &e, cors_ref),
                 Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+            }
+        }
+        ("POST", "/api/v1/config/commit-confirm") => {
+            let parsed_mins = if body.trim().is_empty() {
+                Ok(5)
+            } else {
+                serde_json::from_str::<CommitConfirmReq>(body)
+                    .map(|req| req.minutes.unwrap_or(5))
+                    .map_err(|e| e.to_string())
+            };
+            match parsed_mins {
+                Err(e) => err_resp("400 Bad Request", &e, cors_ref),
+                Ok(mins) => {
+                    let st = Arc::clone(&store);
+                    let cp = config_path.clone();
+                    let sv = services.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        apply_commit_confirm_and_reconcile(&st, cp.as_ref(), sv.as_ref(), mins)
+                    })
+                    .await
+                    {
+                        Ok(Ok(Some((rev, remaining_secs)))) => json_resp(
+                            "200 OK",
+                            &serde_json::json!({
+                                "revision": rev,
+                                "minutes": mins,
+                                "remaining_secs": remaining_secs,
+                            })
+                            .to_string(),
+                            cors_ref,
+                        ),
+                        Ok(Ok(None)) => json_resp(
+                            "200 OK",
+                            &serde_json::json!({ "revision": serde_json::Value::Null }).to_string(),
+                            cors_ref,
+                        ),
+                        Ok(Err(e)) => err_resp("400 Bad Request", &e, cors_ref),
+                        Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+                    }
+                }
+            }
+        }
+        ("POST", "/api/v1/config/confirm") => {
+            let confirmed = services
+                .as_ref()
+                .and_then(|s| s.confirm_tracker().confirm());
+            if let Some(pending) = confirmed {
+                let save_res = if let Some(path) = &config_path {
+                    let guard = store.lock().expect("config store lock");
+                    guard.save_json_file(path).map_err(|e| e.to_string())
+                } else {
+                    Ok(())
+                };
+                match save_res {
+                    Ok(()) => json_resp(
+                        "200 OK",
+                        &serde_json::json!({ "confirmed": true, "revision": pending.revision })
+                            .to_string(),
+                        cors_ref,
+                    ),
+                    Err(e) => err_resp("500 Internal Server Error", &e, cors_ref),
+                }
+            } else {
+                json_resp(
+                    "200 OK",
+                    &serde_json::json!({ "confirmed": false }).to_string(),
+                    cors_ref,
+                )
             }
         }
         ("POST", "/api/v1/config/discard") => {
@@ -1226,6 +1359,21 @@ mod tests {
         assert!(WEBUI_HTML.contains(r#":root[data-theme="light"]"#));
         assert!(WEBUI_HTML.contains("toggleTheme()"));
         assert!(WEBUI_HTML.contains("--accent: #ce81f8;"));
+        assert!(WEBUI_HTML.contains("/api/v1/config/commit-confirm"));
+        assert!(WEBUI_HTML.contains("/api/v1/config/confirm"));
+        assert!(WEBUI_HTML.contains("confirm-pill"));
+    }
+
+    #[test]
+    fn commit_confirm_routes_require_admin() {
+        assert_eq!(
+            required_api_level("POST", "/api/v1/config/commit-confirm"),
+            UserLevel::Admin
+        );
+        assert_eq!(
+            required_api_level("POST", "/api/v1/config/confirm"),
+            UserLevel::Admin
+        );
     }
 
     #[test]

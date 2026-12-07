@@ -1,6 +1,7 @@
 //! Lifecycle manager for Bramble's built-in async network services.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bramble_config::Config;
 use tokio::runtime::Runtime;
@@ -37,6 +38,85 @@ use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
 use crate::vrrp::{VrrpStatus, run_vrrp_group};
 use crate::wireguard::{reconcile_wireguard, validate_wireguard};
 
+/// Snapshot of an armed `commit-confirm` rollback timer shared across console, SSH, and API sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingConfirm {
+    pub deadline: Instant,
+    pub revision: usize,
+    pub seq: u64,
+}
+
+#[derive(Debug, Default)]
+struct ConfirmInner {
+    pending: Option<PendingConfirm>,
+    next_seq: u64,
+}
+
+/// Thread-safe handle for cross-session `commit-confirm` state.
+///
+/// Held by [`ServiceManager`] and cloned into every console/SSH [`ShellState`] and the REST/WS API
+/// so an operator whose session drops during a risky network change can reconnect over any channel
+/// and issue `confirm` before the daemon's rollback timer fires.
+#[derive(Debug, Clone, Default)]
+pub struct ConfirmTracker {
+    inner: Arc<Mutex<ConfirmInner>>,
+}
+
+impl ConfirmTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Arm (or replace) the pending rollback timer for `revision` expiring after `dur`.
+    pub fn arm(&self, dur: Duration, revision: usize) -> PendingConfirm {
+        let mut guard = self.inner.lock().expect("confirm lock");
+        guard.next_seq = guard.next_seq.wrapping_add(1);
+        let entry = PendingConfirm {
+            deadline: Instant::now() + dur,
+            revision,
+            seq: guard.next_seq,
+        };
+        guard.pending = Some(entry);
+        entry
+    }
+
+    /// Confirm and cancel any pending rollback timer, returning it if one was armed.
+    pub fn confirm(&self) -> Option<PendingConfirm> {
+        self.inner.lock().expect("confirm lock").pending.take()
+    }
+
+    /// Atomically consume the pending timer only if its sequence matches `seq` (called by the
+    /// background timer task on wakeup).
+    pub fn take_if_seq(&self, seq: u64) -> Option<PendingConfirm> {
+        let mut guard = self.inner.lock().expect("confirm lock");
+        if matches!(guard.pending, Some(p) if p.seq == seq) {
+            guard.pending.take()
+        } else {
+            None
+        }
+    }
+
+    /// Atomically consume the pending timer if `now >= deadline`.
+    pub fn take_if_expired(&self, now: Instant) -> Option<PendingConfirm> {
+        let mut guard = self.inner.lock().expect("confirm lock");
+        if matches!(guard.pending, Some(p) if now >= p.deadline) {
+            guard.pending.take()
+        } else {
+            None
+        }
+    }
+
+    /// Return the currently armed timer, if any.
+    pub fn status(&self) -> Option<PendingConfirm> {
+        self.inner.lock().expect("confirm lock").pending
+    }
+
+    /// Overwrite the pending timer (intended for unit tests simulating expiry).
+    pub fn set_for_test(&self, pending: Option<PendingConfirm>) {
+        self.inner.lock().expect("confirm lock").pending = pending;
+    }
+}
+
 /// Owns the background `tokio` runtime, live [`LeaseTable`], [`NtpStatus`], [`LogRingBuffer`], and active service tasks.
 pub struct ServiceManager {
     runtime: Runtime,
@@ -58,6 +138,7 @@ pub struct ServiceManager {
     routing_status: DynamicRoutingStatus,
     ospfv3_status: Ospfv3Status,
     multicast_status: MulticastStatus,
+    confirm_tracker: ConfirmTracker,
     started_at: std::time::Instant,
     logger: LogRingBuffer,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -89,6 +170,7 @@ impl ServiceManager {
             routing_status: DynamicRoutingStatus::new(),
             ospfv3_status: Ospfv3Status::new(),
             multicast_status: MulticastStatus::new(),
+            confirm_tracker: ConfirmTracker::new(),
             started_at: std::time::Instant::now(),
             logger: LogRingBuffer::default(),
             tasks: Mutex::new(Vec::new()),
@@ -173,6 +255,10 @@ impl ServiceManager {
 
     pub fn multicast_status(&self) -> &MulticastStatus {
         &self.multicast_status
+    }
+
+    pub fn confirm_tracker(&self) -> &ConfirmTracker {
+        &self.confirm_tracker
     }
 
     /// Stop previous service tasks and start tasks for the newly committed `config`.

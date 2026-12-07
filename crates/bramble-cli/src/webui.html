@@ -118,6 +118,7 @@
   }
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent-2); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); font-weight: 600; }
   button.danger { background: var(--err-bg); border-color: var(--err-border); color: var(--err); }
   button.sm { padding: 2px 7px; font-size: 11px; }
   .theme-btn { display: inline-flex; align-items: center; gap: 5px; }
@@ -342,10 +343,13 @@
   <span class="pill" id="host-pill">connecting...</span>
   <span class="pill" id="ws-pill">WS: offline</span>
   <span class="pill hidden" id="dirty-pill">Uncommitted changes</span>
+  <span class="pill warn hidden" id="confirm-pill" title="Pending commit-confirm auto-rollback timer"></span>
   <div class="spacer"></div>
   <span class="toast" id="toast"></span>
   <button onclick="openTab('config')">Diff</button>
+  <button class="warn hidden" id="hdr-confirm" onclick="confirmPendingCommit()" title="Confirm pending commit-confirm and cancel auto-rollback">Confirm</button>
   <button class="primary" id="hdr-commit" onclick="commitConfig()">Commit</button>
+  <button id="hdr-commit-confirm" onclick="openCommitConfirmModal()" title="Commit with automatic rollback timer">Commit-Confirm</button>
   <button class="danger" id="hdr-discard" onclick="discardConfig()">Discard</button>
   <span id="hdr-level" title="Privilege level of this session" style="font-family:var(--font-mono);font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px"></span>
   <button class="theme-btn" id="theme-toggle" onclick="toggleTheme()" title="Switch color theme" aria-label="Switch color theme"></button>
@@ -640,6 +644,7 @@ function logout() {
   sessionStorage.removeItem('bramble_token');
   sessionStorage.removeItem('bramble_level');
   if (ws) ws.close();
+  updateConfirmChrome(null);
   document.getElementById('login-overlay').classList.remove('hidden');
 }
 
@@ -647,12 +652,33 @@ function logout() {
 /// level so an operator is never left wondering why a button is missing.
 function applyLevelChrome() {
   const canWrite = myLevel === 'admin';
-  for (const id of ['hdr-commit', 'hdr-discard']) {
+  for (const id of ['hdr-commit', 'hdr-commit-confirm', 'hdr-discard']) {
     const el = document.getElementById(id);
     if (el) el.style.display = canWrite ? '' : 'none';
   }
   const badge = document.getElementById('hdr-level');
   if (badge) badge.textContent = myLevel;
+  updateConfirmChrome(liveSnap && liveSnap.pending_confirm);
+}
+
+function updateConfirmChrome(pc) {
+  const pill = document.getElementById('confirm-pill');
+  const btn = document.getElementById('hdr-confirm');
+  if (pc && typeof pc.remaining_secs === 'number') {
+    const m = Math.floor(pc.remaining_secs / 60);
+    const s = pc.remaining_secs % 60;
+    const t = m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
+    if (pill) {
+      pill.textContent = `Rollback rev ${pc.revision} in ${t}`;
+      pill.classList.remove('hidden');
+    }
+    if (btn) {
+      btn.classList.toggle('hidden', myLevel !== 'admin');
+    }
+  } else {
+    if (pill) pill.classList.add('hidden');
+    if (btn) btn.classList.add('hidden');
+  }
 }
 
 function connectWs() {
@@ -667,6 +693,7 @@ function connectWs() {
     try {
       liveSnap = JSON.parse(ev.data);
       document.getElementById('host-pill').textContent = `${liveSnap.hostname} v${liveSnap.version} (rev ${liveSnap.revision})`;
+      updateConfirmChrome(liveSnap.pending_confirm);
       if (activeTab === 'dashboard') {
         updateDashboardCards();
         if (liveSnap.sys_sample) {
@@ -775,6 +802,7 @@ async function renderTab() {
       window._trafficHist = thist;
       window._sysHist = sysm.samples || [];
       liveSnap = status;
+      updateConfirmChrome(status.pending_confirm);
       const trIfs = (thist.interfaces && thist.interfaces.length) ? thist.interfaces : (window._liveIfNames || []);
       const selTrIf = window._selTrIf && trIfs.includes(window._selTrIf) ? window._selTrIf : (trIfs[0] || '');
       window._selTrIf = selTrIf;
@@ -2904,9 +2932,36 @@ async function downloadPcap() {
 async function commitConfig() {
   try {
     const res = await api('/api/v1/config/commit', { method: 'POST', body: '{}' });
+    updateConfirmChrome(null);
     toast(`Committed revision ${res.revision ?? ''}`);
     renderTab();
   } catch (e) { toast('Commit error: ' + e.message); }
+}
+
+function openCommitConfirmModal() {
+  const body = `<div class="modal-field full" style="color:var(--muted);font-size:12px;line-height:1.45">Commits staged changes and automatically rolls back to the previous revision if not confirmed before the timer expires (confirmable from any Web UI, SSH, or console session).</div>`
+    + fld('Auto-Rollback Timer (minutes)', 'm-cc-mins', '5', '5', 'full');
+  openFormModal('Commit with Auto-Rollback', body, async () => {
+    const mins = parseInt(val('m-cc-mins') || '5', 10);
+    if (!Number.isFinite(mins) || mins < 1) throw new Error('Timer must be at least 1 minute');
+    const res = await api('/api/v1/config/commit-confirm', { method: 'POST', body: JSON.stringify({ minutes: mins }) });
+    if (res.revision == null) {
+      toast('No configuration changes to commit');
+      return;
+    }
+    updateConfirmChrome({ revision: res.revision, remaining_secs: mins * 60 });
+    toast(`Committed rev ${res.revision} — confirm within ${mins}m or auto-rollback`);
+    await renderTab();
+  }, 'Commit-Confirm');
+}
+
+async function confirmPendingCommit() {
+  try {
+    const res = await api('/api/v1/config/confirm', { method: 'POST', body: '{}' });
+    updateConfirmChrome(null);
+    toast(res.confirmed ? `Confirmed revision ${res.revision ?? ''} (auto-rollback cancelled)` : 'No pending commit-confirm');
+    renderTab();
+  } catch (e) { toast('Confirm error: ' + e.message); }
 }
 
 async function discardConfig() {
