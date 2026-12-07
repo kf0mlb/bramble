@@ -30,7 +30,7 @@ What actually works, what works partially, and what is configurable but inert. T
 | DHCPv4 server & client | Complete | |
 | DNS forwarder + blocklists | Complete | |
 | WireGuard | Complete | |
-| IPsec site-to-site | Complete (IKEv2) | IKEv2 (RFC 7296) with `CREATE_CHILD_SA` rekeying, PFS, multi-proposal; DH groups 19, 20, 31 only; see [§12.5](#125-ipsec) |
+| IPsec site-to-site | Complete (IKEv2) | IKEv2 (RFC 7296) with `CREATE_CHILD_SA` rekeying, PFS, multi-proposal, multiple tunnels per peer; DH groups 19, 20, 31 only; see [§12.5](#125-ipsec) |
 | Static routes | Complete | `distance` is programmed; routes are withdrawn on delete |
 | Policy-Based Routing | Partial | IPv4 only; see [§12.4](#124-routing) |
 | ECMP weighted multipath | Complete | Withdrawn on delete |
@@ -46,14 +46,14 @@ What actually works, what works partially, and what is configurable but inert. T
 | SNMPv2c / v3 | Partial | Read-only agent (SetRequest answered `notWritable`); v1/v2c community strings are not redacted anywhere |
 | Prometheus `/metrics` | Complete | |
 | REST + WebSocket API | Partial | Plain HTTP unless ACME is configured; see [§12.6](#126-security) |
-| OSPFv3 | Partial | No DR/BDR election; Interface ID hard-coded; interfaces bound once at start |
+| OSPFv3 | Partial | No DR/BDR election. Default-route origination, per-interface IDs and interface re-scan landed in 0.11.7 |
 | BFD | Complete | Tears down BGP only when the neighbour also sets `bfd` |
 | Multicast (IGMP proxy, PIM-SM) | Partial | Static RP only — no BSR or Auto-RP |
 | Overlay tunnels (GRE / VTI / VXLAN) | Complete | Plaintext on the wire unless bound to IPsec |
-| FQDN firewall objects | Partial | IPv4 (`A` records) only |
+| FQDN firewall objects | Complete | `A` and `AAAA` since 0.11.7 |
 | Firewall schedules | Complete | Re-evaluated on a 15-second tick |
-| Conntrack synchronisation | Partial | **Unauthenticated and unencrypted** on the wire |
-| ACME / Let's Encrypt TLS | Partial | State directory is not persistent; see [§12.6](#126-security) |
+| Conntrack synchronisation | Partial | Authenticated (HMAC-SHA256) since 0.11.7, but still **unencrypted** on the wire |
+| ACME / Let's Encrypt TLS | Complete | State persists under `/config/acme` with `0600` keys since 0.11.7 |
 | mDNS / SSDP reflectors | Complete | |
 | NetFlow / IPFIX | Complete | |
 | Dynamic DNS | Complete | |

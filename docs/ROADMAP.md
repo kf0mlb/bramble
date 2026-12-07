@@ -75,7 +75,7 @@ Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_V
 - [x] Shared console/SSH tab-completion table tested against `?` contextual help
 
 ### Milestone 9 (0.9.0) — API & Management UI
-- [x] REST/WebSocket API & self-contained WinBox-style Web UI (`webui.html`)
+- [x] REST/WebSocket API & self-contained Web UI (`webui.html`)
 
 ### Milestone 8 (0.8.0) — VPN, Dynamic Routing & Telemetry
 - [x] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs

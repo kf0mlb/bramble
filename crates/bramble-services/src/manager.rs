@@ -268,7 +268,7 @@ impl ServiceManager {
             }));
         }
 
-        // 2b. PPPoE client sessions (`pppd` + `rp-pppoe.so`)
+        // 2b. PPPoE client sessions (pure-Rust PPPoE discovery/session + PPP LCP/PAP/CHAP/IPCP)
         for session in collect_pppoe_sessions(config) {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {

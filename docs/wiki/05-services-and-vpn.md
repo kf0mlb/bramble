@@ -195,7 +195,7 @@ Verify with `show mdns` and `show ssdp`.
 
 - **SNMPv2c/v3 (`service snmp`):** Read-only (`ro`) agent on UDP `161`. Supports `community <name> network <cidr>` and `v3 user <name>` with `auth type <sha256|sha1>` + `privacy type <aes128|none>` (passwords must be >= 8 characters). Verify with `show snmp`.
 - **Prometheus (`service metrics`):** Exposes `/metrics` on `listen-address` (optional) and `port` (default `9100`). Enable with `set service metrics enable true`. Verify with `show metrics`.
-- **REST/WebSocket API & Web UI (`service api`):** Serves the WinBox-style Web UI and `/api/v1` + `/api/v1/ws` on `port` (default `8080`). Enable with `set service api enable true`. Verify with `show api`.
+- **REST/WebSocket API & Web UI (`service api`):** Serves the Web UI and `/api/v1` + `/api/v1/ws` on `port` (default `8080`). Enable with `set service api enable true`. Verify with `show api`.
 
 ---
 
