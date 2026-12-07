@@ -45,7 +45,7 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 
 Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_VERIFICATION.md) and [Feature Status §12.7](wiki/12-feature-status-and-limitations.md).
 
-- [ ] `render_curly` emits the `bfd`, `prefix-list` and `route-map` blocks four times, three of them nested inside `firewall`, `service` and `vpn`. `render_commands` and `render_json` are correct; `show configuration` and `compare` are not. Add a test asserting each block opener appears once
+- [x] `render_curly` emitted the `bfd`, `prefix-list` and `route-map` blocks four times, three of them nested inside `firewall`, `service` and `vpn`; the routing section gate also ignored all three, so a config holding only those objects rendered no `routing` block at all. Both fixed, with `routing_policy_blocks_render_exactly_once` guarding them
 - [ ] Per-tunnel `vpn ipsec site-to-site peer <ip> tunnel <id> esp-group` is accepted, rendered, completed and described as an override — and ignored. The peer `default-esp-group` is resolved before the tunnel loop
 - [ ] `routing ospfv3 default-information originate` is accepted and never read
 - [ ] OSPFv3 binds interfaces once at daemon start with no re-scan, and hard-codes the Hello Interface ID to `1` (RFC 5340 §A.3.2 wants it unique per interface)

@@ -583,66 +583,6 @@ pub fn render_curly(config: &Config) -> String {
             }
             writeln!(out, "    }}").ok();
         }
-        if !config.routing.bfd.peer.is_empty() {
-            writeln!(out, "    bfd {{").ok();
-            for (pip, bp) in &config.routing.bfd.peer {
-                writeln!(out, "        peer {pip} {{").ok();
-                writeln!(out, "            min-tx {}", bp.min_tx_ms).ok();
-                writeln!(out, "            min-rx {}", bp.min_rx_ms).ok();
-                writeln!(out, "            multiplier {}", bp.multiplier).ok();
-                if let Some(src) = &bp.source_address {
-                    writeln!(out, "            source-address {}", quote(src)).ok();
-                }
-                if bp.disable {
-                    writeln!(out, "            disable").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
-        for (pname, pl) in &config.routing.prefix_list {
-            writeln!(out, "    prefix-list {pname} {{").ok();
-            for (rnum, r) in &pl.rule {
-                writeln!(out, "        rule {rnum} {{").ok();
-                writeln!(out, "            action {}", r.action.as_str()).ok();
-                writeln!(out, "            prefix {}", quote(&r.prefix)).ok();
-                if let Some(ge) = r.ge {
-                    writeln!(out, "            ge {ge}").ok();
-                }
-                if let Some(le) = r.le {
-                    writeln!(out, "            le {le}").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
-        for (rname, rm) in &config.routing.route_map {
-            writeln!(out, "    route-map {rname} {{").ok();
-            for (rnum, r) in &rm.rule {
-                writeln!(out, "        rule {rnum} {{").ok();
-                writeln!(out, "            action {}", r.action.as_str()).ok();
-                if let Some(pl) = &r.match_prefix_list {
-                    writeln!(out, "            match prefix-list {}", quote(pl)).ok();
-                }
-                if let Some(mc) = &r.match_community {
-                    writeln!(out, "            match community {}", quote(mc)).ok();
-                }
-                if let Some(lp) = r.set_local_pref {
-                    writeln!(out, "            set local-preference {lp}").ok();
-                }
-                if let Some(med) = r.set_med {
-                    writeln!(out, "            set metric {med}").ok();
-                }
-                if let Some(sc) = &r.set_community {
-                    writeln!(out, "            set community {}", quote(sc)).ok();
-                }
-                if let Some(ap) = r.set_as_path_prepend {
-                    writeln!(out, "            set as-path-prepend {ap}").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
         writeln!(out, "}}").ok();
     }
 
@@ -725,7 +665,10 @@ pub fn render_curly(config: &Config) -> String {
         || config.routing.ecmp.enable
         || !config.routing.ecmp.nexthop.is_empty()
         || !config.routing.ipv6.ra.is_empty()
-        || !config.routing.ipv6.dhcpv6_pd.is_empty();
+        || !config.routing.ipv6.dhcpv6_pd.is_empty()
+        || !config.routing.bfd.peer.is_empty()
+        || !config.routing.prefix_list.is_empty()
+        || !config.routing.route_map.is_empty();
     if !config.routing.r#static.is_empty()
         || !config.routing.table.is_empty()
         || !config.routing.policy.is_empty()
@@ -1500,66 +1443,6 @@ pub fn render_curly(config: &Config) -> String {
             }
             writeln!(out, "    }}").ok();
         }
-        if !config.routing.bfd.peer.is_empty() {
-            writeln!(out, "    bfd {{").ok();
-            for (pip, bp) in &config.routing.bfd.peer {
-                writeln!(out, "        peer {pip} {{").ok();
-                writeln!(out, "            min-tx {}", bp.min_tx_ms).ok();
-                writeln!(out, "            min-rx {}", bp.min_rx_ms).ok();
-                writeln!(out, "            multiplier {}", bp.multiplier).ok();
-                if let Some(src) = &bp.source_address {
-                    writeln!(out, "            source-address {}", quote(src)).ok();
-                }
-                if bp.disable {
-                    writeln!(out, "            disable").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
-        for (pname, pl) in &config.routing.prefix_list {
-            writeln!(out, "    prefix-list {pname} {{").ok();
-            for (rnum, r) in &pl.rule {
-                writeln!(out, "        rule {rnum} {{").ok();
-                writeln!(out, "            action {}", r.action.as_str()).ok();
-                writeln!(out, "            prefix {}", quote(&r.prefix)).ok();
-                if let Some(ge) = r.ge {
-                    writeln!(out, "            ge {ge}").ok();
-                }
-                if let Some(le) = r.le {
-                    writeln!(out, "            le {le}").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
-        for (rname, rm) in &config.routing.route_map {
-            writeln!(out, "    route-map {rname} {{").ok();
-            for (rnum, r) in &rm.rule {
-                writeln!(out, "        rule {rnum} {{").ok();
-                writeln!(out, "            action {}", r.action.as_str()).ok();
-                if let Some(pl) = &r.match_prefix_list {
-                    writeln!(out, "            match prefix-list {}", quote(pl)).ok();
-                }
-                if let Some(mc) = &r.match_community {
-                    writeln!(out, "            match community {}", quote(mc)).ok();
-                }
-                if let Some(lp) = r.set_local_pref {
-                    writeln!(out, "            set local-preference {lp}").ok();
-                }
-                if let Some(med) = r.set_med {
-                    writeln!(out, "            set metric {med}").ok();
-                }
-                if let Some(sc) = &r.set_community {
-                    writeln!(out, "            set community {}", quote(sc)).ok();
-                }
-                if let Some(ap) = r.set_as_path_prepend {
-                    writeln!(out, "            set as-path-prepend {ap}").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
         writeln!(out, "}}").ok();
     }
 
@@ -1663,66 +1546,6 @@ pub fn render_curly(config: &Config) -> String {
             writeln!(out, "        }}").ok();
         }
         writeln!(out, "    }}").ok();
-        if !config.routing.bfd.peer.is_empty() {
-            writeln!(out, "    bfd {{").ok();
-            for (pip, bp) in &config.routing.bfd.peer {
-                writeln!(out, "        peer {pip} {{").ok();
-                writeln!(out, "            min-tx {}", bp.min_tx_ms).ok();
-                writeln!(out, "            min-rx {}", bp.min_rx_ms).ok();
-                writeln!(out, "            multiplier {}", bp.multiplier).ok();
-                if let Some(src) = &bp.source_address {
-                    writeln!(out, "            source-address {}", quote(src)).ok();
-                }
-                if bp.disable {
-                    writeln!(out, "            disable").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
-        for (pname, pl) in &config.routing.prefix_list {
-            writeln!(out, "    prefix-list {pname} {{").ok();
-            for (rnum, r) in &pl.rule {
-                writeln!(out, "        rule {rnum} {{").ok();
-                writeln!(out, "            action {}", r.action.as_str()).ok();
-                writeln!(out, "            prefix {}", quote(&r.prefix)).ok();
-                if let Some(ge) = r.ge {
-                    writeln!(out, "            ge {ge}").ok();
-                }
-                if let Some(le) = r.le {
-                    writeln!(out, "            le {le}").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
-        for (rname, rm) in &config.routing.route_map {
-            writeln!(out, "    route-map {rname} {{").ok();
-            for (rnum, r) in &rm.rule {
-                writeln!(out, "        rule {rnum} {{").ok();
-                writeln!(out, "            action {}", r.action.as_str()).ok();
-                if let Some(pl) = &r.match_prefix_list {
-                    writeln!(out, "            match prefix-list {}", quote(pl)).ok();
-                }
-                if let Some(mc) = &r.match_community {
-                    writeln!(out, "            match community {}", quote(mc)).ok();
-                }
-                if let Some(lp) = r.set_local_pref {
-                    writeln!(out, "            set local-preference {lp}").ok();
-                }
-                if let Some(med) = r.set_med {
-                    writeln!(out, "            set metric {med}").ok();
-                }
-                if let Some(sc) = &r.set_community {
-                    writeln!(out, "            set community {}", quote(sc)).ok();
-                }
-                if let Some(ap) = r.set_as_path_prepend {
-                    writeln!(out, "            set as-path-prepend {ap}").ok();
-                }
-                writeln!(out, "        }}").ok();
-            }
-            writeln!(out, "    }}").ok();
-        }
         writeln!(out, "}}").ok();
     }
 

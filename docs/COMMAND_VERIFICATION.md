@@ -194,16 +194,20 @@ through a counting reader.
 ## 17. Defects Found Reviewing 0.10.1 → 0.11.6
 Each item below is a current defect, not a regression test for a fix. Re-run these after the fix lands.
 
-### 17.1 `render_curly` repeats BFD / prefix-list / route-map blocks
-`render_curly` emits the `bfd`, `prefix-list` and `route-map` blocks four times — inside `firewall { }`,
-`routing { }`, `service { }` and `vpn { }`. Only the `routing` copy belongs. `render_commands` and
-`render_json` are correct. `7bf1bd8` removed one of five copies; three remain.
+### 17.1 `render_curly` repeats BFD / prefix-list / route-map blocks — FIXED
+`render_curly` emitted the `bfd`, `prefix-list` and `route-map` blocks four times — inside `firewall { }`,
+`routing { }`, `service { }` and `vpn { }`. Only the `routing` copy belonged. `render_commands` and
+`render_json` were always correct. `7bf1bd8` removed one of five copies; the remaining three strays are
+now gone. Removing them exposed a second defect in the same gate: `has_dyn` never tested
+`routing.bfd.peer`, `routing.prefix_list` or `routing.route_map`, so a config carrying only those objects
+rendered no `routing` block at all. Both are covered by
+`bramble-config::tests::routing_policy_blocks_render_exactly_once`.
 
-- [ ] With one BFD peer, one prefix-list and one route-map configured, `show configuration` must print each block exactly once, under `routing`
-- [ ] The same blocks must not appear under `firewall`, `service` or `vpn`
-- [ ] `compare` after changing an unrelated setting must not show the duplicated blocks
-- [ ] `show configuration commands | match "bfd peer"` must print one line per peer (already correct — confirm it stays so)
-- [ ] Unit test to add: render a config carrying all three objects and assert each block opener occurs once in `render_curly`
+- [ ] With one BFD peer, one prefix-list and one route-map configured, `show configuration` prints each block exactly once, under `routing`
+- [ ] The same blocks do not appear under `firewall`, `service` or `vpn`
+- [ ] `compare` after changing an unrelated setting does not show the duplicated blocks
+- [ ] `show configuration commands | match "bfd peer"` prints one line per peer (was already correct — confirm it stays so)
+- [ ] With a BFD peer and no other routing config, `show configuration` still prints a `routing { }` block containing it
 
 ### 17.2 Per-tunnel `esp-group` is accepted and ignored
 `ipsec.rs` resolves the ESP group once per peer from `default-esp-group`, before iterating tunnels, so

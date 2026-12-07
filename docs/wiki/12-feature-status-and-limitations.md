@@ -207,12 +207,6 @@ about if you ran an earlier build:
 
 Open at 0.11.6. Each is a setting the CLI accepts, renders and completes, or output the box produces, that does not match what actually happens.
 
-### `show configuration` repeats BFD, prefix-lists and route-maps
-
-`render_curly` emits the `bfd`, `prefix-list` and `route-map` blocks **four times** — once correctly inside `routing { }`, and three more times inside `firewall { }`, `service { }` and `vpn { }`. With any BFD peer, prefix-list or route-map configured, the curly output is wrong and so is `compare`, which renders the same way.
-
-`show configuration commands`, `save` and `/config/running.json` are **not** affected — `render_commands` and `render_json` each emit the blocks once, in the right place. Use `show configuration commands` until this is fixed.
-
 ### Per-tunnel `esp-group` is ignored
 
 ```

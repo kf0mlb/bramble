@@ -1143,4 +1143,59 @@ mod tests {
         assert_eq!(cfg.vpn.ipsec.ike_group["IKE1"].proposal[&1].dh_group, 19);
         assert_eq!(cfg.vpn.ipsec.esp_group["ESP1"].pfs, "disable");
     }
+
+    /// `render_curly` emitted the BFD, prefix-list and route-map blocks four times: the correct
+    /// copy under `routing`, plus strays glued to the closing brace of `firewall`, `service` and
+    /// `vpn`. `show configuration` was therefore not a document the parser would accept back.
+    #[test]
+    fn routing_policy_blocks_render_exactly_once() {
+        let mut store = ConfigStore::default();
+        // The three objects that were duplicated.
+        store.set(&tok("routing bfd peer 192.0.2.10 min-tx 200")).unwrap();
+        store.set(&tok("routing prefix-list PL1 rule 10 action permit")).unwrap();
+        store.set(&tok("routing prefix-list PL1 rule 10 prefix 10.10.0.0/16")).unwrap();
+        store.set(&tok("routing route-map RM1 rule 10 action permit")).unwrap();
+        store.set(&tok("routing route-map RM1 rule 10 match prefix-list PL1")).unwrap();
+        // The three sections whose closing brace carried a stray copy. Each has to be non-empty
+        // or its block never renders and the duplication hides.
+        store.set(&tok("interfaces ethernet eth0 address dhcp")).unwrap();
+        store.set(&tok("firewall zone wan interface eth0")).unwrap();
+        store.set(&tok("service snmp community public authorization ro")).unwrap();
+        store.set(&tok("vpn ipsec ike-group IKE1 proposal 1 encryption aes256")).unwrap();
+        store.commit().expect("config must commit");
+
+        let curly = render_curly(store.running());
+        let openers = ["    bfd {", "    prefix-list PL1 {", "    route-map RM1 {"];
+        for opener in openers {
+            let n = curly.lines().filter(|l| l.trim_end() == opener).count();
+            assert_eq!(n, 1, "`{opener}` must render once, rendered {n} times:\n{curly}");
+        }
+
+        // The surviving copy has to sit inside `routing { }`, not trail another section.
+        let lines: Vec<&str> = curly.lines().collect();
+        let open = lines.iter().position(|l| *l == "routing {").expect("routing section");
+        let close = open
+            + lines[open..].iter().position(|l| *l == "}").expect("routing section close");
+        for opener in openers {
+            let at = lines.iter().position(|l| l.trim_end() == opener).unwrap();
+            assert!(
+                at > open && at < close,
+                "`{opener}` rendered outside `routing {{ }}` (line {at}, section {open}..{close})"
+            );
+        }
+
+        // The section gate has to know about them too, or a config carrying nothing else under
+        // `routing` renders no block at all and the objects disappear from `show configuration`.
+        let mut bare = ConfigStore::default();
+        bare.set(&tok("routing bfd peer 192.0.2.10 min-tx 200")).unwrap();
+        bare.commit().expect("a bfd-only config must commit");
+        let bare = render_curly(bare.running());
+        let lines: Vec<&str> = bare.lines().collect();
+        let open = lines.iter().position(|l| *l == "routing {");
+        assert_eq!(
+            open.map(|i| lines.get(i + 1).copied()),
+            Some(Some("    bfd {")),
+            "a BFD peer on its own must still open a routing section, got:\n{bare}"
+        );
+    }
 }
