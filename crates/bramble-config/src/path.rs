@@ -1448,6 +1448,53 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                 config.firewall.fqdn.clear();
             }
         }
+        "group" => match need(path, 1, "group type")? {
+            "address-group" => {
+                if let Some(name) = path.get(2) {
+                    if path.len() == 3 {
+                        config.firewall.group.address_group.remove(name);
+                    } else if path.get(3).map(String::as_str) == Some("address") {
+                        if let Some(list) = config.firewall.group.address_group.get_mut(name) {
+                            if let Some(addr) = path.get(4) {
+                                remove_item(list, addr);
+                            } else {
+                                list.clear();
+                            }
+                        }
+                    } else {
+                        return Err(ConfigError::InvalidPath(format!(
+                            "address-group {}",
+                            path[3]
+                        )));
+                    }
+                } else {
+                    config.firewall.group.address_group.clear();
+                }
+            }
+            "port-group" => {
+                if let Some(name) = path.get(2) {
+                    if path.len() == 3 {
+                        config.firewall.group.port_group.remove(name);
+                    } else if path.get(3).map(String::as_str) == Some("port") {
+                        if let Some(list) = config.firewall.group.port_group.get_mut(name) {
+                            if let Some(port) = path.get(4) {
+                                remove_item(list, port);
+                            } else {
+                                list.clear();
+                            }
+                        }
+                    } else {
+                        return Err(ConfigError::InvalidPath(format!(
+                            "port-group {}",
+                            path[3]
+                        )));
+                    }
+                } else {
+                    config.firewall.group.port_group.clear();
+                }
+            }
+            other => return Err(ConfigError::InvalidPath(format!("group {other}"))),
+        },
         "schedule" => {
             if let Some(name) = path.get(1) {
                 if path.len() == 2 {
@@ -7655,5 +7702,68 @@ mod tunnel_tests {
         assert!(!cfg.routing.rsvp_te.enable);
         apply_delete(&mut cfg, &["routing".into(), "segment-routing".into()]).unwrap();
         assert!(!cfg.routing.segment_routing.enable);
+    }
+
+    #[test]
+    fn firewall_group_set_and_delete() {
+        let mut cfg = Config::default();
+        for path in [
+            &["firewall", "group", "address-group", "rfc1918", "address", "10.0.0.0/8"][..],
+            &["firewall", "group", "address-group", "rfc1918", "address", "192.168.0.0/16"][..],
+            &["firewall", "group", "port-group", "web", "port", "80"][..],
+            &["firewall", "group", "port-group", "web", "port", "443"][..],
+        ] {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        assert_eq!(
+            cfg.firewall.group.address_group.get("rfc1918").unwrap(),
+            &vec!["10.0.0.0/8".to_string(), "192.168.0.0/16".to_string()]
+        );
+        assert_eq!(
+            cfg.firewall.group.port_group.get("web").unwrap(),
+            &vec!["80".to_string(), "443".to_string()]
+        );
+
+        apply_delete(
+            &mut cfg,
+            &[
+                "firewall".into(),
+                "group".into(),
+                "address-group".into(),
+                "rfc1918".into(),
+                "address".into(),
+                "10.0.0.0/8".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.firewall.group.address_group.get("rfc1918").unwrap(),
+            &vec!["192.168.0.0/16".to_string()]
+        );
+
+        apply_delete(
+            &mut cfg,
+            &[
+                "firewall".into(),
+                "group".into(),
+                "address-group".into(),
+                "rfc1918".into(),
+            ],
+        )
+        .unwrap();
+        assert!(!cfg.firewall.group.address_group.contains_key("rfc1918"));
+
+        apply_delete(
+            &mut cfg,
+            &[
+                "firewall".into(),
+                "group".into(),
+                "port-group".into(),
+                "web".into(),
+            ],
+        )
+        .unwrap();
+        assert!(!cfg.firewall.group.port_group.contains_key("web"));
     }
 }
