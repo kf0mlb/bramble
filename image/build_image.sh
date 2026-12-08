@@ -81,7 +81,7 @@ if [[ -d "/lib/modules/$KVER/kernel" ]]; then
         wireguard
         ip_gre ip_vti vxlan
         mpls_router mpls_iptunnel mpls_gso
-        xfrm_user esp4 xfrm_algo
+        xfrm_user xfrm_algo esp4 esp6 xfrm4_tunnel xfrm6_tunnel cbc hmac sha256_generic sha512_generic aes_generic gcm authenc echainiv seqiv
     )
     for mod in "${REQ_MODS[@]}"; do
         modprobe -S "$KVER" --show-depends "$mod" 2>/dev/null || true

@@ -1437,21 +1437,97 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 );
                                 send_v6(&lsr_pkt, src_v6, scope_id);
                             }
-                            if (dd.flags & 0x02) == 0 {
-                                if let Some(info) = ist.neighbors.get_mut(&hdr.router_id)
-                                    && should_form_adjacency_v3(rid, hdr.router_id, ist.dr, ist.bdr)
+                            let build_my_dd_headers = || -> Vec<Ospfv3LsaHeader> {
+                                let mut hdrs = Vec::new();
+                                if let Some(rlsa) = lsdb.router_lsas.get(&(hdr.area_id, rid))
+                                    && let Some(h) = decode_lsa_header(&encode_router_lsa(rlsa))
                                 {
-                                    info.state = "Full";
+                                    hdrs.push(h);
                                 }
-                                sync_status_neighbors(&ifaces, &status);
+                                if o3.default_information_originate {
+                                    let ext = encode_as_external_lsa(&default_origination_lsa(
+                                        rid,
+                                        DEFAULT_ORIGINATE_METRIC,
+                                    ));
+                                    if let Some(h) = decode_lsa_header(&ext) {
+                                        hdrs.push(h);
+                                    }
+                                }
+                                hdrs
+                            };
+                            let i_bit = (dd.flags & 0x04) != 0;
+                            let m_bit = (dd.flags & 0x02) != 0;
+                            let ms_bit = (dd.flags & 0x01) != 0;
+                            let want_adj = should_form_adjacency_v3(rid, hdr.router_id, ist.dr, ist.bdr);
+                            let cur_state = ist
+                                .neighbors
+                                .get(&hdr.router_id)
+                                .map(|n| n.state)
+                                .unwrap_or("ExStart");
+
+                            let mut reply: Option<Ospfv3Dd> = None;
+                            if rid > hdr.router_id {
+                                // We are Master (RFC 5340 §4.2.2.2)
+                                if i_bit {
+                                    dd_seq_counter = dd_seq_counter.wrapping_add(1);
+                                    reply = Some(Ospfv3Dd {
+                                        options: [0x00, 0x00, 0x13],
+                                        iface_mtu: 1500,
+                                        flags: 0x07, // I | M | MS
+                                        dd_seq: dd_seq_counter,
+                                        headers: Vec::new(),
+                                    });
+                                } else if !ms_bit {
+                                    if cur_state == "ExStart" {
+                                        if let Some(info) = ist.neighbors.get_mut(&hdr.router_id) {
+                                            info.state = "Exchange";
+                                        }
+                                        reply = Some(Ospfv3Dd {
+                                            options: [0x00, 0x00, 0x13],
+                                            iface_mtu: 1500,
+                                            flags: 0x01, // MS=1, M=0
+                                            dd_seq: dd.dd_seq.wrapping_add(1),
+                                            headers: build_my_dd_headers(),
+                                        });
+                                    } else if m_bit {
+                                        reply = Some(Ospfv3Dd {
+                                            options: [0x00, 0x00, 0x13],
+                                            iface_mtu: 1500,
+                                            flags: 0x01, // MS=1, M=0
+                                            dd_seq: dd.dd_seq.wrapping_add(1),
+                                            headers: Vec::new(),
+                                        });
+                                    } else if want_adj {
+                                        if let Some(info) = ist.neighbors.get_mut(&hdr.router_id) {
+                                            info.state = "Full";
+                                        }
+                                    }
+                                }
                             } else {
-                                let reply_dd = Ospfv3Dd {
-                                    options: [0x00, 0x00, 0x13],
-                                    iface_mtu: 1500,
-                                    flags: 0x00,
-                                    dd_seq: dd.dd_seq,
-                                    headers: Vec::new(),
-                                };
+                                // We are Slave (RFC 5340 §4.2.2.2)
+                                if ms_bit {
+                                    let send_hdrs = i_bit || cur_state == "ExStart";
+                                    reply = Some(Ospfv3Dd {
+                                        options: [0x00, 0x00, 0x13],
+                                        iface_mtu: 1500,
+                                        flags: 0x00, // I=0, M=0, MS=0
+                                        dd_seq: dd.dd_seq,
+                                        headers: if send_hdrs {
+                                            build_my_dd_headers()
+                                        } else {
+                                            Vec::new()
+                                        },
+                                    });
+                                    if let Some(info) = ist.neighbors.get_mut(&hdr.router_id) {
+                                        if !i_bit && !m_bit && want_adj {
+                                            info.state = "Full";
+                                        } else if info.state == "ExStart" {
+                                            info.state = "Exchange";
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(reply_dd) = reply {
                                 let dd_hdr = Ospfv3Header {
                                     pkt_type: Ospfv3PktType::Dd as u8,
                                     router_id: rid,
@@ -1466,6 +1542,7 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 );
                                 send_v6(&dd_pkt, src_v6, scope_id);
                             }
+                            sync_status_neighbors(&ifaces, &status);
                         }
                     }
                     3 => {
@@ -1537,7 +1614,7 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 checksum: 0,
                                 length: 0,
                             },
-                            flags: 0,
+                            flags: if o3.default_information_originate { 0x02 } else { 0 },
                             options: [0x00, 0x00, 0x13],
                             links,
                         });

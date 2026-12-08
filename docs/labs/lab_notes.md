@@ -103,18 +103,18 @@ $VBox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 
 ### Automated VirtualBox Test Harness (`tests/vbox/`)
 
-Labs 1–18 (including third-party interop against **MikroTik RouterOS 7.24.7**, **FRR 10.3** on Debian 13, and independent RFC 8210 / 2332 / 3209 peers) are automated in [`tests/vbox/vbox_lab.py`](../../tests/vbox/vbox_lab.py) and [`tests/vbox/test_suite.py`](../../tests/vbox/test_suite.py):
+Labs 1–22 (including third-party interop against **MikroTik RouterOS 7.24.7**, **FRR 10.3** on Debian 13, and independent RFC 8210 / 2332 / 3209 peers, plus live Services/CLI/RBAC/HA command verifications) are automated in [`tests/vbox/vbox_lab.py`](../../tests/vbox/vbox_lab.py) and [`tests/vbox/test_suite.py`](../../tests/vbox/test_suite.py):
 
 | Lab | Scope | Automated Tests | Status |
 | :--- | :--- | :--- | :--- |
 | [Lab 1](lab_1_ospf_bgp.md) | OSPFv2 + eBGP (Bramble + RouterOS 7) | `ospf`, `bgp`, `ros_ospf`, `ros_bgp` | `[x]` Verified |
 | [Lab 2](lab_2_vrrp.md) | VRRP HA + Client Failover (Bramble + RouterOS 7) | `vrrp`, `client_vrrp`, `ros_vrrp` | `[x]` Verified |
-| [Lab 3](lab_3_ipsec_wireguard.md) | IPsec IKEv2 & WireGuard (Bramble + RouterOS 7) | `ipsec`, `wireguard`, `ros_wireguard` | `[x]` Verified |
+| [Lab 3](lab_3_ipsec_wireguard.md) | IPsec IKEv2 & WireGuard (Bramble + RouterOS 7) | `ipsec`, `wireguard`, `ros_wireguard`, `ros_ipsec` | `[x]` Verified |
 | [Lab 4](lab_4_overlay_tunnels.md) | GRE, VTI, VXLAN & 802.1Q VLANs (Bramble + RouterOS 7) | `gre`, `vti`, `vxlan`, `vlan`, `ros_gre`, `ros_vxlan` | `[x]` Verified |
 | [Lab 5](lab_5_multi-wan.md) | Multi-WAN Failover, Netwatch & PBR | `lab5_multiwan_pbr` | `[x]` Verified |
-| [Lab 6](lab_6_advanced_routing.md) | BFD, BGP Policy, OSPFv3 & RIPv2 (Bramble + RouterOS 7) | `lab6_bfd_bgp_policy_ospfv3`, `rip`, `ros_bfd`, `ros_ospfv3` | `[x]` Verified |
+| [Lab 6](lab_6_advanced_routing.md) | BFD, BGP Policy, OSPFv3 & RIPv2 (Bramble + RouterOS 7) | `lab6_bfd_bgp_policy_ospfv3`, `rip`, `ros_bfd`, `ros_ospfv3`, `ros_rip` | `[x]` Verified |
 | [Lab 7](lab_7_firewall.md) | Firewall Groups, Security, DNAT/Hairpin & DNS | `lab7_firewall_groups_security`, `client_dnat`, `client_hairpin_nat`, `client_dhcp_dns_nat` | `[x]` Verified |
-| [Lab 8](lab_8_ipv6.md) | IPv6 RA, QoS (HTB/FQ-CoDel/IFB) & Telemetry | `lab8_ipv6_qos_telemetry`, `api_rbac_redaction` | `[x]` Verified |
+| [Lab 8](lab_8_ipv6.md) | IPv6 RA, QoS (HTB/FQ-CoDel/IFB) & Telemetry | `lab8_ipv6_qos_telemetry`, `api_rbac_redaction`, `svc_telemetry_reflector_v6pbr` | `[x]` Verified |
 | [Lab 9](lab_9_ripng.md) | RIPng IPv6 (Bramble ↔ RouterOS 7) | `ros_ripng`, `m14_ripng` | `[x]` Verified |
 | [Lab 10](lab_10_babel.md) | Babel + HMAC + v4-via-v6 (Bramble ↔ FRR 10.3) | `frr_babel`, `m14_babel` | `[x]` Verified |
 | [Lab 11](lab_11_isis.md) | IS-IS L1/L2 over 802.3 LLC (Bramble ↔ FRR 10.3) | `frr_isis`, `m14_isis` | `[x]` Verified |
@@ -125,6 +125,11 @@ Labs 1–18 (including third-party interop against **MikroTik RouterOS 7.24.7**,
 | [Lab 16](lab_16_multicast_pim_mld.md) | PIM-SM BSR + MLDv2 Proxy (Bramble ↔ FRR 10.3 + Linux) | `frr_pim_bsr_mld` | `[x]` Verified |
 | [Lab 17](lab_17_rsvp_te_srv6.md) | RSVP-TE + Segment Routing SR-MPLS/SRv6 (Bramble ↔ RFC 3209 + Linux) | `rfc_rsvp_srv6` | `[x]` Verified |
 | [Lab 18](lab_18_bgp_advanced.md) | BGP TCP MD5, Graceful Restart & MP-BGP IPv6 (Bramble ↔ FRR 10.3) | `frr_bgp_rfc` | `[x]` Verified |
+| [Lab 19](lab_19_ripv2_routeros.md) | RIPv2 + Default Originate (Bramble ↔ RouterOS 7) | `ros_rip`, `rip` | `[x]` Verified |
+| [Lab 20](lab_20_ipsec_routeros.md) | IPsec IKEv2 + Kernel XFRM ESP Data Plane (Bramble ↔ RouterOS 7) | `ros_ipsec`, `ipsec` | `[x]` Verified |
+| [Lab 21](lab_21_bgp_unnumbered_rfc8950.md) | BGP Extended Next Hop (RFC 8950) & eBGP Multihop (Bramble ↔ FRR 10.3) | `frr_bgp_unnumbered` | `[x]` Verified |
+| [Lab 22](lab_22_ospf_3router_dr_bdr.md) | 3-Router OSPFv2/OSPFv3 Broadcast DR/BDR + `::/0` AS-External (Bramble ↔ FRR 10.3) | `frr_ospf_3router` | `[x]` Verified |
+| Services / CLI / HA | SNMPv2c/v3, Prometheus, NetFlow/IPFIX, mDNS/SSDP, IPv6 PBR, 802.3ad, RBAC, `commit-confirm`, Conntrack-Sync | `svc_telemetry_reflector_v6pbr`, `cli_rbac_fw_edge_commit_confirm`, `ha_conntrack_sync` | `[x]` Verified |
 
 - **Out-of-band management:** Each Bramble VM uses `eth2` on the Host-Only adapter (`10.100.0.11`, `10.100.0.12`), RouterOS uses `ether3` (`10.100.0.13`, with a fast `baseline-live` snapshot), and `Debian Client` (with **FRR 10.3** pre-installed) uses NAT port-forward `127.0.0.1:2221 -> 22` (`enp0s3`) with `enp0s8` on `bramble-lan`.
 - **Provision fresh Bramble VMs from `Downloads/bramble-x86_64.img`:**

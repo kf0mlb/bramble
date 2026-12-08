@@ -29,7 +29,8 @@ if [ -d "/lib/modules/$KVER" ]; then
         ppp_generic pppox pppoe \
         wireguard \
         ip_gre ip_vti vxlan \
-        mpls_router mpls_iptunnel mpls_gso; do
+        mpls_router mpls_iptunnel mpls_gso \
+        xfrm_user xfrm_algo esp4 esp6 xfrm4_tunnel xfrm6_tunnel cbc hmac sha256_generic sha512_generic aes_generic gcm authenc echainiv seqiv; do
         modprobe "$mod" 2>/dev/null || true
     done
 fi

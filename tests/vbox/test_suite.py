@@ -16,10 +16,12 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Callable
 
 from vbox_lab import (
@@ -1144,6 +1146,440 @@ def test_rfc_rsvp_srv6() -> None:
     CLIENT.exec("ping6 -c 2 -W 2 fd00:88::1")
 
 
+def test_ros_rip() -> None:
+    """Lab 19: RIPv2 (RFC 2453) interop between Bramble and MikroTik RouterOS 7.24.7."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set interfaces ethernet eth3 address 10.151.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing rip interface eth1",
+        "set routing rip network 10.151.0.0/24",
+        "set routing rip default-information originate true",
+    ])
+    ROS.exec(
+        "/interface bridge add name=lo-rip; "
+        "/ip address add address=10.99.0.2/30 interface=ether2; "
+        "/ip address add address=10.152.0.1/24 interface=lo-rip; "
+        "/routing rip instance remove [find]; "
+        "/routing rip interface-template remove [find]; "
+        "/routing rip instance add name=rip-v2 redistribute=connected; "
+        "/routing rip interface-template add instance=rip-v2 interfaces=ether2,lo-rip"
+    )
+
+    def check_rip() -> tuple[bool, str]:
+        o1 = R1.exec("show rip")
+        o2 = R1.exec("show routes")
+        o3 = ROS.exec("/ip route print terse where rip")
+        ok = ("10.152.0.0/24" in o1 and "10.152.0.0/24" in o2) and ("10.151.0.0/24" in o3)
+        return ok, f"--- BRAMBLE RIP ---\n{o1}\n--- ROS RIP ROUTES ---\n{o3}"
+
+    out = wait_until("Bramble <-> RouterOS RIPv2 bidirectional routes", check_rip, timeout=50, interval=3.0)
+    print(f"  [ros_rip]\n{out.strip()}")
+
+
+def test_ros_ipsec() -> None:
+    """Lab 20: IPsec IKEv2 (RFC 7296) AES256/SHA256/DH19 interop between Bramble and MikroTik RouterOS 7.24.7."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set interfaces ethernet eth3 address 10.121.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set vpn ipsec ike-group IKE-ROS key-exchange ikev2",
+        "set vpn ipsec ike-group IKE-ROS proposal 1 encryption aes256",
+        "set vpn ipsec ike-group IKE-ROS proposal 1 hash sha256",
+        "set vpn ipsec ike-group IKE-ROS proposal 1 dh-group 19",
+        "set vpn ipsec esp-group ESP-ROS proposal 1 encryption aes256",
+        "set vpn ipsec esp-group ESP-ROS proposal 1 hash sha256",
+        "set vpn ipsec site-to-site peer 10.99.0.2 local-address 10.99.0.1",
+        "set vpn ipsec site-to-site peer 10.99.0.2 connection-type initiate",
+        "set vpn ipsec site-to-site peer 10.99.0.2 ike-group IKE-ROS",
+        "set vpn ipsec site-to-site peer 10.99.0.2 default-esp-group ESP-ROS",
+        "set vpn ipsec site-to-site peer 10.99.0.2 authentication mode pre-shared-secret",
+        "set vpn ipsec site-to-site peer 10.99.0.2 authentication pre-shared-secret BrambleRosIpsec123",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 local prefix 10.121.0.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 remote prefix 10.122.0.0/24",
+        "set routing static route 10.122.0.0/24 next-hop 10.99.0.2",
+    ])
+    ROS.exec(
+        "/interface bridge add name=lo-ipsec; "
+        "/ip address add address=10.99.0.2/30 interface=ether2; "
+        "/ip address add address=10.122.0.1/24 interface=lo-ipsec; "
+        "/ip route add dst-address=10.121.0.0/24 gateway=10.99.0.1; "
+        "/ip ipsec policy remove [find where !default]; "
+        "/ip ipsec identity remove [find]; "
+        "/ip ipsec peer remove [find]; "
+        "/ip ipsec profile remove [find where !default]; "
+        "/ip ipsec proposal remove [find where !default]; "
+        "/ip ipsec profile add name=prof-bramble enc-algorithm=aes-256 hash-algorithm=sha256 dh-group=ecp256; "
+        "/ip ipsec proposal add name=prop-bramble auth-algorithms=sha256 enc-algorithms=aes-256-cbc pfs-group=none; "
+        "/ip ipsec peer add name=peer-bramble address=10.99.0.1/32 local-address=10.99.0.2 profile=prof-bramble exchange-mode=ike2 passive=yes; "
+        "/ip ipsec identity add peer=peer-bramble auth-method=pre-shared-key secret=BrambleRosIpsec123; "
+        "/ip ipsec policy add peer=peer-bramble tunnel=yes src-address=10.122.0.0/24 dst-address=10.121.0.0/24 proposal=prop-bramble"
+    )
+
+    def check_ipsec() -> tuple[bool, str]:
+        o1 = R1.exec("show vpn ipsec")
+        o2 = ROS.exec("/ip ipsec active-peers print terse")
+        o3 = ROS.exec("/ip ipsec installed-sa print terse")
+        ok = ("10.99.0.2" in o1 and (" up " in f" {o1.lower()} " or "established" in o1.lower())) and ("established" in o2.lower())
+        return ok, f"--- BRAMBLE IPSEC ---\n{o1}\n--- ROS ACTIVE PEERS ---\n{o2}\n--- ROS SAs ---\n{o3}"
+
+    out = wait_until("Bramble <-> RouterOS IPsec IKEv2 Established", check_ipsec, timeout=50, interval=3.0)
+    print(f"  [ros_ipsec]\n{out.strip()}")
+    # Verify actual ESP encrypted data plane ping across tunnel
+    def check_esp_ping() -> tuple[bool, str]:
+        o = ROS.exec("/ping 10.121.0.1 src-address=10.122.0.1 count=2")
+        ok = "received=2" in o or "received=1" in o
+        if not ok:
+            st = ROS.exec("/ip ipsec installed-sa print detail")
+            lg = R1.exec("show log")
+            o = f"{o}\n--- ROS SA STATS ---\n{st}\n--- BRAMBLE LOG ---\n{lg[-800:]}"
+        return ok, o
+
+    wait_until("ESP tunnel ping RouterOS 10.122.0.1 -> Bramble 10.121.0.1", check_esp_ping, timeout=20)
+
+
+def test_frr_bgp_unnumbered() -> None:
+    """Lab 21: BGP Extended Next Hop (RFC 8950) + eBGP Multihop against FRR 10.3 bgpd."""
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip -6 addr replace fd00:88::2/64 dev enp0s8 && "
+        "ip addr replace 10.162.0.1/24 dev lo && "
+        "sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "hostname frr-rfc8950\n"
+        "router bgp 65002\n"
+        " bgp router-id 2.2.2.2\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor fd00:88::1 remote-as 65001\n"
+        " neighbor fd00:88::1 ebgp-multihop 4\n"
+        " neighbor fd00:88::1 capability extended-nexthop\n"
+        " address-family ipv4 unicast\n"
+        "  network 10.162.0.0/24\n"
+        "  neighbor fd00:88::1 activate\n"
+        " exit-address-family\n"
+        "!\n"
+        "EOF\n"
+        "chown frr:frr /etc/frr/frr.conf && systemctl restart frr"
+    )
+    R1.configure([
+        "set interfaces ethernet eth3 address fd00:88::1/64",
+        "set interfaces ethernet eth3 address 10.161.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing bgp 65001 router-id 1.1.1.1",
+        "set routing bgp 65001 network 10.161.0.0/24",
+        "set routing bgp 65001 neighbor fd00:88::2 remote-as 65002",
+        "set routing bgp 65001 neighbor fd00:88::2 extended-nexthop true",
+        "set routing bgp 65001 neighbor fd00:88::2 ebgp-multihop 4",
+    ])
+
+    def check_rfc8950() -> tuple[bool, str]:
+        o1 = R1.exec("show bgp")
+        o2 = R1.exec("show routes")
+        o3 = CLIENT.exec('vtysh -c "show bgp ipv4 unicast"', check=False).stdout
+        ok = (
+            ("fd00:88::2" in o1 and "Established" in o1)
+            and ("10.162.0.0/24" in o2)
+            and ("10.161.0.0/24" in o3)
+        )
+        return ok, f"--- BRAMBLE BGP ---\n{o1}\n--- BRAMBLE ROUTES ---\n{o2}\n--- FRR BGP V4 ---\n{o3}"
+
+    out = wait_until("RFC 8950 IPv4-over-IPv6 BGP routes exchanged", check_rfc8950, timeout=50, interval=3.0)
+    print(f"  [frr_bgp_unnumbered]\n{out.strip()}")
+
+
+def test_frr_ospf_3router() -> None:
+    """Lab 22: 3-Router OSPFv2/OSPFv3 Broadcast DR/BDR Election + OSPFv3 default-information originate."""
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "ip -6 addr replace fd00:88::2/64 dev enp0s8 && "
+        "sed -i 's/^ospfd=no/ospfd=yes/; s/^ospf6d=no/ospf6d=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "hostname frr-ospf3\n"
+        "interface enp0s8\n"
+        " ip ospf area 0.0.0.0\n"
+        " ipv6 ospf6 area 0.0.0.0\n"
+        "!\n"
+        "router ospf\n"
+        " ospf router-id 2.2.2.2\n"
+        "!\n"
+        "router ospf6\n"
+        " ospf6 router-id 2.2.2.2\n"
+        "!\n"
+        "EOF\n"
+        "chown frr:frr /etc/frr/frr.conf && systemctl restart frr"
+    )
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set interfaces ethernet eth3 address fd00:88::1/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing ospf router-id 1.1.1.1",
+        "set routing ospf area 0.0.0.0 network 10.88.0.0/24",
+        "set routing ospfv3 router-id 1.1.1.1",
+        "set routing ospfv3 default-information originate true",
+        "set routing ospfv3 area 0.0.0.0 interface eth3",
+    ])
+    R2.configure([
+        "set interfaces ethernet eth3 address 10.88.0.3/24",
+        "set interfaces ethernet eth3 address fd00:88::3/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing ospf router-id 3.3.3.3",
+        "set routing ospf area 0.0.0.0 network 10.88.0.0/24",
+        "set routing ospfv3 router-id 3.3.3.3",
+        "set routing ospfv3 area 0.0.0.0 interface eth3",
+    ])
+
+    def check_3r() -> tuple[bool, str]:
+        o1 = CLIENT.exec('vtysh -c "show ip ospf neighbor"', check=False).stdout
+        o2 = CLIENT.exec('vtysh -c "show ipv6 ospf6 neighbor"', check=False).stdout
+        o3 = CLIENT.exec('vtysh -c "show ipv6 ospf6 database as-external"', check=False).stdout
+        ok = (
+            ("1.1.1.1" in o1 and "3.3.3.3" in o1 and "Full/DR" in o1 and "Full/DROther" in o1)
+            and ("1.1.1.1" in o2 and "3.3.3.3" in o2 and "Full/DR" in o2 and "Full/DROther" in o2)
+        )
+        return ok, f"--- FRR OSPF2 NBR ---\n{o1}\n--- FRR OSPF3 NBR ---\n{o2}\n--- FRR OSPF3 AS-EXT DB ---\n{o3}"
+
+    out = wait_until("3-router OSPFv2/OSPFv3 DR/BDR Full", check_3r, timeout=70, interval=4.0)
+    print(f"  [frr_ospf_3router]\n{out.strip()}")
+
+
+def test_svc_telemetry_reflector_v6pbr() -> None:
+    """Verify SNMPv2c/v3, Prometheus /metrics, NetFlow/IPFIX, mDNS/SSDP, IPv6 PBR, and 802.3ad bonding."""
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "ip -6 addr replace fd00:88::2/64 dev enp0s8 && "
+        "cat > /tmp/ipfix_rx.py <<'PYEOF'\n"
+        "import socket\n"
+        "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+        "s.bind(('0.0.0.0', 2055))\n"
+        "s.settimeout(25)\n"
+        "data, addr = s.recvfrom(4096)\n"
+        "ver = int.from_bytes(data[:2], 'big') if len(data) >= 2 else 0\n"
+        "print(f'IPFIX_RX bytes={len(data)} ver={ver} from={addr[0]}', flush=True)\n"
+        "PYEOF\n"
+        "systemd-run --unit=ipfix-rx --property=StandardOutput=file:/tmp/ipfix.log --property=StandardError=file:/tmp/ipfix.log python3 /tmp/ipfix_rx.py"
+    )
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set interfaces ethernet eth3 address fd00:88::1/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        # SNMPv2c + SNMPv3 authPriv
+        "set service snmp community BrambleRO authorization ro",
+        "set service snmp v3 user nocv3 auth type sha256",
+        "set service snmp v3 user nocv3 auth password BrambleAuth123",
+        "set service snmp v3 user nocv3 privacy type aes128",
+        "set service snmp v3 user nocv3 privacy password BramblePriv123",
+        # Prometheus /metrics
+        "set service metrics enable true",
+        # NetFlow / IPFIX
+        "set service netflow collector 10.88.0.2:2055",
+        "set service netflow version ipfix",
+        # mDNS + SSDP reflectors
+        "set service mdns repeater interface eth1",
+        "set service mdns repeater interface eth3",
+        "set service ssdp-relay interface eth1",
+        "set service ssdp-relay interface eth3",
+        # IPv6 PBR
+        "set routing table 200 route fd00:222::/64 next-hop fd00:88::2",
+        "set routing policy rule 20 source fd00:88::2/128",
+        "set routing policy rule 20 table 200",
+        # 802.3ad LACP bonding
+        "set interfaces bonding bond0 mode 802.3ad",
+        "set interfaces bonding bond0 lacp-rate fast",
+        "set interfaces bonding bond0 address 10.71.0.1/24",
+    ])
+
+    # 1. Verify SNMPv2c GET sysDescr.0 over UDP/161 from Debian Client
+    snmp_res = CLIENT.exec(
+        "python3 -c \""
+        "import socket; "
+        "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(5); "
+        "# SNMPv2c GetRequest community='BrambleRO' OID 1.3.6.1.2.1.1.1.0\n"
+        "pkt=bytes.fromhex('302c02010104094272616d626c65524fa01c020400000001020100020100300e300c06082b060102010101000500'); "
+        "s.sendto(pkt,('10.88.0.1',161)); data,_=s.recvfrom(2048); print(data)\"",
+        check=True,
+    ).stdout
+    if "Bramble" not in snmp_res:
+        raise AssertionError(f"SNMPv2c sysDescr did not contain Bramble: {snmp_res}")
+
+    # 2. Verify Prometheus /metrics HTTP scrape
+    metrics = CLIENT.exec("curl -fsS --max-time 5 http://10.88.0.1:9100/metrics").stdout
+    if "bramble_" not in metrics:
+        raise AssertionError(f"Prometheus /metrics missing bramble_ metrics:\n{metrics[:400]}")
+
+    # 3. Verify show snmp, show metrics, show netflow, show mdns, show ssdp, show interfaces (bond0)
+    for cmd, needle in [
+        ("show snmp", "BrambleRO"),
+        ("show metrics", "9100"),
+        ("show netflow", "10.88.0.2:2055"),
+        ("show mdns", "eth3"),
+        ("show ssdp", "eth3"),
+        ("show interfaces", "bond0"),
+    ]:
+        out = R1.exec(cmd)
+        if needle not in out:
+            raise AssertionError(f"Expected {needle!r} in `{cmd}`:\n{out}")
+
+    # 4. Verify secret redaction for SNMPv3 passwords
+    cfg = R1.exec("show configuration commands")
+    for secret in ("BrambleAuth123", "BramblePriv123"):
+        if secret in cfg:
+            raise AssertionError(f"SNMPv3 secret {secret} leaked in show configuration commands!")
+    print("  [svc_telemetry_reflector_v6pbr] SNMPv2c/v3, Prometheus /metrics, NetFlow/IPFIX, mDNS, SSDP, IPv6 PBR, and bond0 verified!")
+
+
+def test_cli_rbac_fw_edge_commit_confirm() -> None:
+    """Verify CLI ? help, banners, RBAC operator/read-only, firewall edge cases & refusals, and cross-session commit-confirm."""
+    # 1. Operational ? help
+    for qcmd in ("ping ?", "clear ?", "rollback ?", "speedtest ?"):
+        out = R1.exec(qcmd)
+        if not out.strip() or "unknown command" in out.lower():
+            raise AssertionError(f"Help command `{qcmd}` failed:\n{out}")
+
+    # 2. Firewall edge cases + banners + RBAC users (operator & read-only)
+    pub_key = (Path.home() / ".ssh" / "zimabramble.pub").read_text().strip()
+    parts = pub_key.split()
+    ktype, kdata = parts[0], parts[1]
+    R1.configure([
+        "set system login banner pre-login Welcome-Pre-Login",
+        "set system login banner motd Welcome-MOTD",
+        "set system login banner post-login Welcome-Post-Login",
+        "set system login user noc level operator",
+        f"set system login user noc ssh-key {ktype} {kdata}",
+        "set system login user viewer level read-only",
+        f"set system login user viewer ssh-key {ktype} {kdata}",
+        "set firewall group port-group web port 80",
+        "set firewall group port-group web port 443",
+        "set firewall policy from lan to wan rule 40 action accept",
+        "set firewall policy from lan to wan rule 40 protocol tcp",
+        "set firewall policy from lan to wan rule 40 destination port 8000-8010",
+        "set firewall policy from lan to wan rule 41 action accept",
+        "set firewall policy from lan to wan rule 41 protocol tcp_udp",
+        "set firewall policy from lan to wan rule 41 destination port @web",
+        "set firewall syn-flood-protection enable true",
+        "set firewall syn-flood-protection rate 50",
+        "set firewall syn-flood-protection burst 100",
+        "set firewall syn-flood-protection scope wan-only",
+    ])
+
+    # 3. Verify RBAC operator & read-only enforcement over real SSH
+    noc = BrambleRouter(R1.name, R1.mgmt_ip, user="noc")
+    viewer = BrambleRouter(R1.name, R1.mgmt_ip, user="viewer")
+    if "Bramble" not in noc.exec("show version"):
+        raise AssertionError("RBAC operator `noc` could not run `show version`")
+    noc_cfg = noc.exec("configure")
+    if "denied" not in noc_cfg.lower() and "permission" not in noc_cfg.lower() and "privilege" not in noc_cfg.lower() and "error" not in noc_cfg.lower():
+        raise AssertionError(f"RBAC operator `noc` was not denied `configure`:\n{noc_cfg}")
+    if "Bramble" not in viewer.exec("show version"):
+        raise AssertionError("RBAC read-only `viewer` could not run `show version`")
+    viewer_clr = viewer.exec("clear log")
+    if "denied" not in viewer_clr.lower() and "permission" not in viewer_clr.lower() and "privilege" not in viewer_clr.lower() and "error" not in viewer_clr.lower():
+        raise AssertionError(f"RBAC read-only `viewer` was not denied `clear log`:\n{viewer_clr}")
+
+    # 4. Verify negative validation refusals (port without protocol, NAT group ref, IPsec weak DH/IKEv1, HTTP upgrade)
+    for label, cmds in [
+        ("port without protocol", [
+            "set firewall policy from lan to wan rule 90 action accept",
+            "set firewall policy from lan to wan rule 90 destination port 53",
+        ]),
+        ("NAT group reference", [
+            "set firewall group address-group servers address 10.10.1.50/32",
+            "set nat source rule 100 outbound-interface eth0",
+            "set nat source rule 100 source address @servers",
+            "set nat source rule 100 translation address masquerade",
+        ]),
+        ("IPsec dh-group 14 refusal", [
+            "set vpn ipsec ike-group BAD proposal 1 dh-group 14",
+        ]),
+        ("IPsec ikev1 refusal", [
+            "set vpn ipsec ike-group BAD key-exchange ikev1",
+        ]),
+    ]:
+        try:
+            R1.configure(cmds)
+            raise AssertionError(f"Expected refusal for {label}, but commit succeeded!")
+        except RuntimeError:
+            pass  # Expected refusal
+
+    upg_out = R1.exec("update system image http://10.88.0.2/bramble.tar.gz")
+    if "http" not in upg_out.lower() and "tls" not in upg_out.lower() and "insecure" not in upg_out.lower() and "error" not in upg_out.lower():
+        raise AssertionError(f"Expected insecure HTTP upgrade refusal:\n{upg_out}")
+
+    # 5. Cross-session commit-confirm: commit-confirm in session 1, confirm in session 2
+    cc_cmd = "configure\nset system host-name bramble-cc-test\ncommit-confirm 2\nexit\nexit\n"
+    res = subprocess.run(
+        R1._ssh_base()[:-1] + ["-T", f"{R1.user}@{R1.mgmt_ip}"],
+        input=cc_cmd,
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    if "confirm" not in (res.stdout + res.stderr).lower():
+        raise AssertionError(f"commit-confirm did not report pending confirmation:\n{res.stdout}\n{res.stderr}")
+    conf_out = R1.exec("confirm")
+    if "confirm" not in conf_out.lower() and "cancel" not in conf_out.lower():
+        raise AssertionError(f"Cross-session `confirm` failed:\n{conf_out}")
+    print("  [cli_rbac_fw_edge_commit_confirm] ? help, banners, RBAC, firewall edge cases/refusals, HTTP upgrade refusal, and cross-session commit-confirm verified!")
+
+
+def test_ha_conntrack_sync() -> None:
+    """Verify Conntrack-Sync (HMAC-SHA256) between bramble-r1 and bramble-r2 + secret validation/redaction."""
+    # Negative check: secret < 16 chars must be refused
+    try:
+        R1.configure([
+            "set service conntrack-sync enable true",
+            "set service conntrack-sync interface eth1",
+            "set service conntrack-sync peer-address 10.99.0.2",
+            "set service conntrack-sync secret short",
+        ])
+        raise AssertionError("Expected conntrack-sync short secret to be refused!")
+    except RuntimeError:
+        pass
+
+    secret = "BrambleConntrackSyncSecret123456"
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set firewall policy from lan to local default-action accept",
+        "set service conntrack-sync enable true",
+        "set service conntrack-sync interface eth1",
+        "set service conntrack-sync peer-address 10.99.0.2",
+        "set service conntrack-sync sync-interval 2",
+        f"set service conntrack-sync secret {secret}",
+    ])
+    R2.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.2/30",
+        "set firewall policy from lan to local default-action accept",
+        "set service conntrack-sync enable true",
+        "set service conntrack-sync interface eth1",
+        "set service conntrack-sync peer-address 10.99.0.1",
+        "set service conntrack-sync sync-interval 2",
+        f"set service conntrack-sync secret {secret}",
+    ])
+
+    def check_cts() -> tuple[bool, str]:
+        o1 = R1.exec("show conntrack-sync")
+        o2 = R2.exec("show conntrack-sync")
+        ok = ("HMAC-SHA256" in o1) and ("HMAC-SHA256" in o2) and ("10.99.0.2" in o1)
+        return ok, f"--- R1 ---\n{o1}\n--- R2 ---\n{o2}"
+
+    out = wait_until("Conntrack-Sync HMAC-SHA256 active on r1 & r2", check_cts, timeout=30, interval=2.0)
+    print(f"  [ha_conntrack_sync]\n{out.strip()}")
+    if secret in R1.exec("show configuration"):
+        raise AssertionError("conntrack-sync secret leaked in `show configuration`!")
+
+
 def test_client_vrrp() -> None:
     """Verify real LAN client connectivity to VRRP VIP before and after MASTER failover."""
     R1.configure([
@@ -1596,17 +2032,28 @@ def test_bridge() -> None:
         "set interfaces bridge br0 member eth3",
         "set interfaces bridge br0 address 10.66.0.1/24",
         "set firewall zone lan interface br0",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from lan to lan default-action accept",
     ])
     R2.configure([
         "delete interfaces ethernet eth1 address",
         "set interfaces ethernet eth1 address 10.66.0.2/24",
+        "set firewall policy from lan to local default-action accept",
     ])
     CLIENT.exec("ip link set enp0s8 up && ip addr replace 10.66.0.50/24 dev enp0s8")
 
     # Wait for STP forwarding (~15-35s) and verify L2 bridged ping from Debian Client -> bramble-r2
     wait_until("L2 bridged ping Debian Client -> r1 br0 10.66.0.1", lambda: CLIENT.ping("10.66.0.1", count=2), timeout=45)
     wait_until("L2 bridged ping r2 -> r1 br0 10.66.0.1", lambda: R2.ping("10.66.0.1", count=2), timeout=45)
-    wait_until("L2 bridged ping Debian Client -> r2 eth1 10.66.0.2", lambda: CLIENT.ping("10.66.0.2", count=2), timeout=45)
+
+    def check_client_r2() -> tuple[bool, str]:
+        ok, out = CLIENT.ping("10.66.0.2", count=2)
+        if not ok:
+            neigh = CLIENT.exec("ip neigh show dev enp0s8", check=False).stdout
+            out = f"{out}\n--- CLIENT ARP ---\n{neigh}"
+        return ok, out
+
+    wait_until("L2 bridged ping Debian Client -> r2 eth1 10.66.0.2", check_client_r2, timeout=45)
 
 
 def test_client_hairpin_nat() -> None:
@@ -2076,6 +2523,13 @@ TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "rfc_nhrp": (reset_r1_with_client, test_rfc_nhrp),
     "frr_pim_bsr_mld": (reset_r1_with_client, test_frr_pim_bsr_mld),
     "rfc_rsvp_srv6": (reset_r1_with_client, test_rfc_rsvp_srv6),
+    "ros_rip": (reset_bramble_ros, test_ros_rip),
+    "ros_ipsec": (reset_bramble_ros, test_ros_ipsec),
+    "frr_bgp_unnumbered": (reset_r1_with_client, test_frr_bgp_unnumbered),
+    "frr_ospf_3router": (reset_pair_with_client, test_frr_ospf_3router),
+    "svc_telemetry_reflector_v6pbr": (reset_r1_with_client, test_svc_telemetry_reflector_v6pbr),
+    "cli_rbac_fw_edge_commit_confirm": (reset_r1_only, test_cli_rbac_fw_edge_commit_confirm),
+    "ha_conntrack_sync": (reset_pair, test_ha_conntrack_sync),
 }
 
 

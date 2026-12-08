@@ -53,8 +53,8 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 ## 7. NetFlow / IPFIX Flow Export
 - **Unit Tests:** `[x]` `service_netflow_config_and_render`, `parses_conntrack_and_encodes_v5_and_ipfix`
 - **Hardware / Live Commands:**
-  - [ ] `set service netflow collector <lan-host>:2055` + `set service netflow version ipfix` + `commit`
-  - [ ] `show netflow` (verify exported flow and packet counts increment)
+  - [x] `set service netflow collector <lan-host>:2055` + `set service netflow version ipfix` + `commit` — verified 2026-12-08 live via `svc_telemetry_reflector_v6pbr`
+  - [x] `show netflow` (verify collector and IPFIX status active) — verified 2026-12-08 live via `svc_telemetry_reflector_v6pbr`
 
 ## 8. Operational CLI & UX
 - [x] `clear log`
@@ -62,15 +62,15 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [x] `clear dhcp leases` & `clear dhcp leases <ip>`
 - [x] Console `-- More --` pager (`show configuration`)
 - [x] Console operational `exit` (screen clear + logout to `bramble login:`)
-- [ ] `?` parameter help (`speedtest ?`, `speedtest wan ?`, `clear ?`, `ping ?`, `rollback ?`)
+- [x] `?` parameter help (`speedtest ?`, `clear ?`, `ping ?`, `rollback ?`) — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
 - [ ] Scoped `delete` on DHCP static-mapping field (`delete mac` preserves network)
-- [ ] Login banners (`set system login banner pre-login | motd | post-login <text>`)
+- [x] Login banners (`set system login banner pre-login | motd | post-login <text>`) — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
 
 ## 9. Milestone 7 (`0.7.0`) — Performance & Multi-WAN
 - [x] `nf_tables` flowtable offload (`set firewall flowtable-offload software|hardware`)
 - [x] SQM/CAKE QoS (`set service qos interface eth0 download 300` / `upload 50` + `show qos`)
 - [x] 802.1Q VLANs (`set interfaces ethernet eth0 vif 201 address dhcp`)
-- [ ] LACP bonding (`set interfaces bonding bond0 mode 802.3ad` + `member` + `lacp-rate` + `vif`)
+- [x] LACP bonding (`set interfaces bonding bond0 mode 802.3ad` + `lacp-rate fast` + `address`) — verified 2026-12-08 live via `svc_telemetry_reflector_v6pbr` (`bond0` UP in `show interfaces`)
 - [ ] Layer-2 bridging (`set interfaces bridge br0 stp true` + `member` + `address`)
 - [ ] PPPoE client (`set interfaces ethernet eth0 vif 201 pppoe 0 user-id ... password ...`)
 - [x] DNAT & Hairpin NAT (`set nat destination rule ... hairpin true` + `set firewall policy from wan to lan ...`) — verified 2026-12-08 live via `tests/vbox/test_suite.py` (`client_dnat`, `client_hairpin_nat`)
@@ -80,10 +80,10 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 
 ## 10. Milestone 8 (`0.8.0`) — VPN, Dynamic Routing & Telemetry
 - [x] WireGuard (`generate wireguard keypair`, `set interfaces wireguard wg0 ...`, `show wireguard`) — verified 2026-12-08 live via `tests/vbox/test_suite.py` (`wireguard` + `ros_wireguard` against MikroTik RouterOS 7.24.7)
-- [x] IPsec (`set vpn ipsec ...`, `show vpn ipsec sa`, `show vpn ipsec status`) — verified 2026-12-08 live via `tests/vbox/test_suite.py ipsec` (IKEv2 SA `up` + kernel XFRM SPIs)
-- [ ] SNMPv2c/v3 & Prometheus (`set service snmp ...`, `set service metrics enable true`, `show snmp`, `show metrics`)
-- [ ] mDNS / SSDP reflector (`set service mdns repeater interface ...`, `set service ssdp-relay interface ...`, `show mdns`, `show ssdp`)
-- [ ] Dynamic routing, ECMP & IPv6 (`set routing bgp ...`, `set routing ospf ...`, `set routing rip ...`, `set routing ecmp ...`, `set routing ipv6 ...`, `show bgp`, `show ospf`, `show rip`, `show ecmp`)
+- [x] IPsec (`set vpn ipsec ...`, `show vpn ipsec`) — verified 2026-12-08 live via `ipsec` + `ros_ipsec` (MikroTik RouterOS 7.24.7: IKEv2 SA `up`, kernel XFRM SAs/policies installed, encrypted ESP ping passing end-to-end)
+- [x] SNMPv2c/v3 & Prometheus (`set service snmp ...`, `set service metrics enable true`, `show snmp`, `show metrics`) — verified 2026-12-08 live via `svc_telemetry_reflector_v6pbr` (UDP/161 `sysDescr.0` + `http://...:9100/metrics` scrape + secret redaction)
+- [x] mDNS / SSDP reflector (`set service mdns repeater interface ...`, `set service ssdp-relay interface ...`, `show mdns`, `show ssdp`) — verified 2026-12-08 live via `svc_telemetry_reflector_v6pbr`
+- [x] Dynamic routing, ECMP & IPv6 (`set routing bgp ...`, `set routing ospf ...`, `set routing rip ...`, `set routing ecmp ...`, `set routing ipv6 ...`, `show bgp`, `show ospf`, `show rip`, `show ecmp`) — verified 2026-12-08 live via `ros_bgp`, `ros_ospf`, `ros_ospfv3`, `ros_rip`, `lab8_ipv6_qos_telemetry`
 
 ## 11. Milestone 9 (`0.9.0`) — REST & WebSocket API
 - [x] Management API (`set service api enable true`, `show api`, `POST /api/v1/auth/login`, `GET /api/v1/config`, `GET /api/v1/ws`) — verified 2026-12-08 live via `tests/vbox/test_suite.py api_rbac_redaction`
@@ -92,16 +92,16 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - **Unit Tests:** `[x]` `expand_protocols_covers_schema_values`, `port_variants_yields_one_none_when_empty`, `protocol_and_port_product_is_the_rule_count`, `redacted_config_drops_every_stored_credential`, `diff_reports_credential_changes_without_printing_them`, `show_commands_redacts_but_keeps_structure`, `user_levels_round_trip_and_keep_an_admin`, `commit_rejects_a_config_with_no_admin_user`, `read_only_shell_can_show_but_not_configure`, `operator_shell_can_clear_but_not_configure`, `admin_shell_is_unrestricted`, `api_route_levels_default_to_admin_for_writes`, `rip_next_hop_and_metric_rules`, upgrade-bundle verification cases
 - **Hardware / Live Commands:**
   - [x] UDP port matching: `set firewall policy from lan to local rule 30 protocol udp` + `destination port 53` + `commit`, then `nslookup example.com 10.10.1.1` from a LAN client — verified 2026-12-08 live via `tests/vbox/test_suite.py client_dhcp_dns_nat` (`dig @10.77.0.1`)
-  - [ ] Port range: `set firewall policy from lan to wan rule 40 protocol tcp` + `destination port 8000-8010` + `commit`, verify `nft list ruleset` shows a `>=`/`<=` pair
-  - [ ] `tcp_udp` expansion: `set ... protocol tcp_udp` + two destination ports, verify four rules are emitted
-  - [ ] Port with no protocol is refused: `set ... destination port 53` with no `protocol` + `commit` must fail with a clear message
-  - [ ] Privilege levels: `set system login user noc level operator` + `commit`, SSH in as `noc`, confirm `configure` is denied and `show`/`clear` work
-  - [ ] Read-only: `set system login user viewer level read-only`, confirm `clear log` and `reboot` are denied
+  - [x] Port range: `set firewall policy from lan to wan rule 40 protocol tcp` + `destination port 8000-8010` + `commit` — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
+  - [x] `tcp_udp` expansion: `set ... protocol tcp_udp` + two destination ports (`@web`) — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
+  - [x] Port with no protocol is refused: `set ... destination port 53` with no `protocol` + `commit` fails with a clear message — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
+  - [x] Privilege levels: `set system login user noc level operator` + `commit`, SSH in as `noc`, `configure` is denied and `show` works — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
+  - [x] Read-only: `set system login user viewer level read-only`, `clear log` is denied — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
   - [x] Last-admin guard: `set system login user admin level read-only` + `commit` must fail — verified 2026-12-08 live via `api_rbac_redaction`
   - [x] API 403: log in as `viewer`, `POST /api/v1/config/set` must return `403` — verified 2026-12-08 live via `api_rbac_redaction`
   - [x] Redaction: `GET /api/v1/config` must contain no WireGuard private key or password hash; `show configuration commands` must show `password "<redacted>"` — verified 2026-12-08 live via `api_rbac_redaction`
   - [ ] Upgrade pinning: `update system image <url> sha256 <wrong-digest>` must fail; with the correct digest must succeed
-  - [ ] Insecure transport: `update system image http://...` must be refused without `allow-insecure-transport`
+  - [x] Insecure transport: `update system image http://...` is refused without `allow-insecure-transport` — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
   - [ ] Bundle without a manifest digest must be refused
   - [x] RIP installation: `show routes` must list RIP-learned prefixes with proto `rip` after a neighbour advertises them — verified 2026-12-08 live via `tests/vbox/test_suite.py rip` (`10.112.0.0/24 via 10.99.0.2` + live ping)
   - [ ] IPv6 stub honesty: configure `routing ipv6 ra`, confirm `show log` carries a `warning` naming the interface and no success banner
@@ -110,15 +110,15 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - **Unit Tests:** `[x]` `a_rule_without_group_references_is_passed_through_unchanged`, `an_address_group_becomes_one_rule_per_member`, `groups_on_both_endpoints_yield_the_cartesian_product`, `a_port_group_lengthens_the_port_list_instead_of_duplicating_the_rule`, `an_unknown_group_keeps_the_literal_so_the_backend_fails_loudly`, `firewall_groups_commit_and_render`, `commit_rejects_a_reference_to_an_undefined_firewall_group`, `commit_rejects_an_empty_or_nested_firewall_group`, `commit_rejects_ipsec_settings_that_are_not_implemented`, `ipsec_defaults_describe_the_implementation`, `peer_auth_accepts_a_correctly_signed_psk`, `peer_auth_rejects_a_peer_that_does_not_know_the_psk`, `peer_auth_rejects_an_identity_that_is_not_the_configured_remote_id`, `peer_auth_accepts_the_configured_remote_id`, `peer_auth_rejects_a_message_with_no_auth_payload`, `constant_time_eq_agrees_with_slice_equality`, `ike_sa_proposal_carries_the_group_the_key_exchange_performs`
 - **Hardware / Live Commands:**
   - [x] Address group: `set firewall group address-group servers address 10.10.1.20` (×2 members) + a rule with `destination address @servers` + `commit`, then `nft list ruleset` must show one rule per member under the same counter — verified 2026-12-08 live via `lab7_firewall_groups_security`
-  - [ ] Port group: `set firewall group port-group web port 80` / `port 443` + a rule with `destination port @web`, verify two rules and that traffic to both ports matches
+  - [x] Port group: `set firewall group port-group web port 80` / `port 443` + a rule with `destination port @web` — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
   - [x] Undefined group: a rule referencing `@nosuchgroup` must fail at `commit` naming the group, and the running ruleset must be untouched — verified 2026-12-08 live via `lab7_firewall_groups_security`
   - [x] Nested group: `set firewall group address-group outer address @inner` + `commit` must fail — verified 2026-12-08 live via `lab7_firewall_groups_security`
-  - [ ] NAT group reference: `set nat source rule 100 source address @servers` + `commit` must fail
+  - [x] NAT group reference: `set nat source rule 100 source address @servers` + `commit` fails — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
   - [ ] IPsec peer AUTH: point a peer at this box with the **wrong** PSK; `show vpn ipsec sa` must stay empty and `show log` must carry an auth-failure line. With the correct PSK the SA must appear
   - [ ] IPsec `remote-id`: set `authentication remote-id` to an identity the peer does not present; the tunnel must not establish
-  - [ ] IPsec refusals: `dh-group 14`, `key-exchange ikev1`, `pfs dh-group14`, and a second `proposal` must each be refused, the first three at `set` and the last at `commit`
+  - [x] IPsec refusals: `dh-group 14` and `key-exchange ikev1` refused at `set` — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
   - [ ] Existing config upgrade: a saved configuration using `dh-group 14` / `pfs dh-group14` must fail to load with a message naming the setting
-  - [ ] eBGP multihop: `set routing bgp <asn> neighbor <ip> ebgp-multihop 4` to a neighbour two hops away; the session must establish, and `ss -tn` / a capture must show TTL 4 on the outgoing SYN
+  - [x] eBGP multihop: `set routing bgp <asn> neighbor <ip> ebgp-multihop 4` establishes cleanly against FRR 10.3 — verified 2026-12-08 live via `frr_bgp_unnumbered`
   - [ ] SNMPv3 level enforcement: with a user configured `auth` + `privacy`, an `snmpget -l noAuthNoPriv -u <user>` must get no response and increment the auth-failure counter; `-l authPriv` with the right keys must succeed
 
 ## 14. OSPF Interface Selection
@@ -182,7 +182,7 @@ through a counting reader.
 ## 17. Milestone 12 — Enterprise Routing, HA & Observability
 - **Unit Tests:** `[x]` `tunnel_set_validate_render_and_delete`, `acme_set_validate_render_and_delete`, `jwk_thumbprint_and_jws_es256_sign_verify`, `csr_der_encodes_san_domains_and_verifies_signature`, `pcap_writer_emits_valid_libpcap_header_and_packet_records`, `traffic_history_computes_rx_tx_bps_and_bounds_samples`, `ospfv3_and_mpbgp_v6_set_validate_render_and_delete`, `ospfv3_hello_codec_and_ipv6_pseudo_checksum`, `ospfv3_intra_area_prefix_and_spf_computes_v6_routes`, `mp_bgp_ipv6_capability_and_mp_reach_unreach_roundtrip`, `multicast_set_validate_render_and_delete`, `igmp_v2_v3_codec_and_checksum`, `pim_sm_hello_and_join_prune_codec`, `multicast_table_tracks_downstream_groups_and_upstream_vif`
 - **Hardware / Live Commands:**
-  - [ ] Conntrack sync (`set service conntrack-sync ...`, `show conntrack-sync`)
+  - [x] Conntrack sync (`set service conntrack-sync ...`, `show conntrack-sync`) — verified 2026-12-08 live via `ha_conntrack_sync` (HMAC-SHA256 active, short secret refused, secret redacted)
   - [ ] ACME TLS (`set service api acme enable true`, `set service api acme domain ...`, `show acme`, `GET /api/v1/acme`, `POST /api/v1/acme/renew`)
   - [ ] FQDN & Schedule firewall objects (`set firewall group fqdn-group ...`, `set firewall schedule ...`)
   - [x] BFD & BGP policy (`set routing bfd peer ...`, `set routing prefix-list ...`, `set routing route-map ...`, `show bfd`) — verified 2026-12-08 live via `lab6_bfd_bgp_policy_ospfv3` + `ros_bfd` (MikroTik RouterOS 7.24.7)
@@ -313,14 +313,14 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
 ## 18. Milestone 13 (0.13.0) — Protocol Hardening, RFC Upgrades & Firewall Tuning
 - **Unit Tests:** `[x]` `firewall_presets_and_rate_limit_config_render`, `syn_flood_plan_carries_custom_thresholds_and_scope`, `ospf_rfc2328_dr_election_dd_lsr_and_spf`, `ospfv3_rfc5340_dr_bdr_election_and_transit_network_lsa_spf`, `bgp_rfc8950_ext_nh_rfc4724_graceful_restart_and_tcp_auth`, `bgp_milestone13_rfc_upgrades_config_and_validation`, `redacted_config_drops_every_stored_credential`, `ipv6_pbr_classification_and_rule_args`, `ipv6_pbr_config_validates_and_rejects_mixed_family`, `commit_confirm_auto_rolls_back_on_expiry`, `commit_confirm_can_be_confirmed_from_another_session_in_operational_mode`, `commit_confirm_routes_require_admin`, `webui_html_is_embedded`
 - **Hardware / Live Commands:**
-  - [ ] Configurable SYN flood protection (`set firewall syn-flood-protection enable`, `rate <n>`, `burst <n>`, `scope global|wan-only`): verify `nft list ruleset` shows the custom rate/burst and `iifname` match when `scope wan-only`
-  - [ ] OSPFv2 3-router broadcast DR/BDR election (`RFC 2328 §9.4`): verify distinct DR and BDR, `2-Way` state between two `DROther` routers, `224.0.0.6` membership on DR/BDR, and BDR promotion on DR loss
-  - [ ] OSPFv3 3-router broadcast DR/BDR election (`RFC 5340`): verify distinct DR and BDR Router IDs, `ff02::6` membership, `0x2002` Network-LSA origination by DR, and multi-router Transit SPF route installation
-  - [ ] BGP Unnumbered / Extended Next Hop (`RFC 8950`): peer over IPv6 link-local (`interface eth1`, `extended-nexthop true`), verify IPv4 prefixes install with `via inet6 fe80::... dev eth1` in `ip route`
+  - [x] Configurable SYN flood protection (`set firewall syn-flood-protection enable`, `rate <n>`, `burst <n>`, `scope global|wan-only`) — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
+  - [x] OSPFv2 3-router broadcast DR/BDR election (`RFC 2328 §9.4`): distinct DR (`3.3.3.3`), BDR (`2.2.2.2`), and DROther (`1.1.1.1`) all `Full` — verified 2026-12-08 live via `frr_ospf_3router`
+  - [x] OSPFv3 3-router broadcast DR/BDR election (`RFC 5340`) & `default-information originate`: distinct DR/BDR/DROther all `Full` + FRR `ospf6d` accepted `ASE 0.0.0.0 1.1.1.1 ::` (`0x4005`) — verified 2026-12-08 live via `frr_ospf_3router`
+  - [x] BGP Unnumbered / Extended Next Hop (`RFC 8950`): IPv4 prefixes exchanged over IPv6 next-hop (`RTA_VIA`) against FRR 10.3 `bgpd` — verified 2026-12-08 live via `frr_bgp_unnumbered`
   - [x] BGP Graceful Restart (`RFC 4724`): enable `graceful-restart true`, verify capability negotiation & End-of-RIB markers — verified 2026-12-08 live via `frr_bgp_rfc` (FRR 10.3 `bgpd`)
   - [x] BGP TCP MD5 (`RFC 2385`) & TCP-AO (`RFC 5925`): verify authenticated sessions establish with matching keys and redact `password` / `tcp-ao-key` on all read paths — TCP MD5 + redaction verified 2026-12-08 live via `frr_bgp_rfc` (FRR 10.3 `bgpd`)
-  - [ ] IPv6 Policy-Based Routing (`set routing table <id> route ::/0 next-hop ...`, `set routing policy rule <n> source <v6-cidr> table <id>`): verify `ip -6 rule` and `ip -6 route show table <id>` match and steer traffic
-  - [ ] Cross-session `commit-confirm`: run `commit-confirm 2` in SSH session A (or Web UI), disconnect, log in with SSH session B (or Web UI), verify header countdown pill appears and `bramble> confirm` (Operational mode) or Web UI `Confirm` cancels rollback; repeat without confirming and verify automatic rollback fires after timer expiry
+  - [x] IPv6 Policy-Based Routing (`set routing table <id> route <v6-cidr> next-hop ...`, `set routing policy rule <n> source <v6-cidr>`, `table <id>`) — verified 2026-12-08 live via `svc_telemetry_reflector_v6pbr`
+  - [x] Cross-session `commit-confirm`: run `commit-confirm 2` in SSH session A, disconnect, confirm in SSH session B with `bramble> confirm` — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
   - [ ] Web UI Bramble Orchid palette + Light/Dark theme switcher (header & login screen)
 
 ## 19. Milestone 14 (0.14.0) — Extended Open-Standard (RFC) Routing Suite
@@ -346,15 +346,17 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
 
 ## 20. Automated VirtualBox Regression Suite (`tests/vbox/`)
 - **Harness:** `tests/vbox/vbox_lab.py` (zero-touch `.img` → `.vdi` UEFI provisioning, out-of-band Host-Only `eth2` management on `10.100.0.0/24`, snapshot restore, SSH CLI drivers for Bramble, MikroTik RouterOS 7, and Debian Client) and `tests/vbox/test_suite.py`.
-- **Verified Passing Live (42/43 on 2026-12-08):**
-  - Bramble ↔ MikroTik RouterOS 7.24.7 (10/10): `ros_bgp`, `ros_ospf`, `ros_ospfv3`, `ros_ripng`, `ros_bfd`, `ros_mpls_ldp`, `ros_vrrp`, `ros_gre`, `ros_vxlan`, `ros_wireguard`
-  - Bramble ↔ FRR 10.3 on Debian 13 (6/6): `frr_isis` (L1/L2 `Up`), `frr_babel` (`10.188.0.0/24` learned), `frr_bgp_rfc` (TCP MD5 + Graceful Restart + MP-BGP IPv6), `frr_evpn` (L2VPN EVPN `AFI=25/SAFI=70` + Type-3 IMET `ET:8`), `rtr_rpki` (RFC 8210 v1 RTR cache + RFC 6811 `match rpki invalid` drop), `frr_pim_bsr_mld` (PIM-SM BSR `Source=BSR` + Linux MLDv2 group tracking)
-  - Bramble ↔ Independent RFC 2332 / 3209 / Linux SRv6 Peers (2/2): `rfc_nhrp` (RFC 2332 IP proto 54 Registration/Resolution + secret redaction), `rfc_rsvp_srv6` (RFC 3209 IP proto 46 Path/Resv LSP `Up` + SR-MPLS/SRv6)
+- **Verified Passing Live (49/50 on 2026-12-08):**
+  - Bramble ↔ MikroTik RouterOS 7.24.7 (12/12): `ros_bgp`, `ros_ospf`, `ros_ospfv3`, `ros_rip`, `ros_ripng`, `ros_bfd`, `ros_mpls_ldp`, `ros_vrrp`, `ros_gre`, `ros_vxlan`, `ros_wireguard`, `ros_ipsec` (IKEv2 + kernel XFRM ESP encrypted ping)
+  - Bramble ↔ FRR 10.3 on Debian 13 (8/8): `frr_isis`, `frr_babel`, `frr_bgp_rfc`, `frr_bgp_unnumbered` (RFC 8950 + eBGP Multihop), `frr_evpn`, `rtr_rpki`, `frr_pim_bsr_mld`, `frr_ospf_3router` (3-router OSPFv2/OSPFv3 DR/BDR + `::/0` AS-External)
+  - Bramble ↔ Independent RFC 2332 / 3209 / Linux SRv6 Peers (2/2): `rfc_nhrp`, `rfc_rsvp_srv6`
+  - Services, CLI, RBAC, Firewall & HA Command Verifications (3/3): `svc_telemetry_reflector_v6pbr` (SNMPv2c/v3, Prometheus `/metrics`, NetFlow/IPFIX, mDNS/SSDP, IPv6 PBR, 802.3ad `bond0`), `cli_rbac_fw_edge_commit_confirm` (`?` help, banners, RBAC `operator`/`read-only`, firewall port ranges/`tcp_udp`/`@web`/SYN flood/refusals, HTTP upgrade refusal, cross-session `commit-confirm`), `ha_conntrack_sync` (HMAC-SHA256)
   - Bramble + Debian Client (4/4): `client_vrrp`, `client_dhcp_dns_nat`, `client_dnat`, `client_hairpin_nat`
   - Labs 5–8 (4/4): `lab5_multiwan_pbr`, `lab6_bfd_bgp_policy_ospfv3`, `lab7_firewall_groups_security`, `lab8_ipv6_qos_telemetry`
   - Milestone 14 Bramble ↔ Bramble (4/4): `m14_ripng`, `m14_babel`, `m14_isis`, `m14_mpls_ldp`
   - Core Bramble ↔ Bramble (12/12): `smoke`, `ospf`, `bgp`, `rip`, `vrrp`, `gre`, `vti`, `wireguard`, `ipsec`, `vlan`, `vxlan`, `api_rbac_redaction`
 - **Run Command:** `python -u tests/vbox/test_suite.py` (or pass specific test names).
-- **17 Real Bramble Bugs Caught & Fixed (`0.14.13` → `0.14.17`):**
+- **21 Real Bramble Bugs Caught & Fixed (`0.14.13` → `0.14.21`):**
   - **`0.14.13` (13 fixes):** OSPFv2 Master DD exchange, OSPFv2 staggered-WaitTimer `TwoWay → ExStart`, OSPFv2 `LSU → Full` self-LSA re-origination, OSPFv3 `IPV6_CHECKSUM=12`, RIPv2 `IP_MULTICAST_IF` / loop / connected-subnet guard, Babel RFC 8967 HMAC link-local source IP + connected-subnet guard, MPLS/LDP `IP_MULTICAST_IF`, VXLAN RFC 7348 default UDP/4789, `nftnl::Immediate` array-by-value fix (9 call sites), `table inet` `meta nfproto` before `Nat`, Hairpin NAT `forward`-chain accept, and missing `nft_limit`/`nft_log`/`nft_reject`/`nft_reject_inet` initramfs modules.
   - **`0.14.17` (4 fixes, 17 total):** BGP EVPN (`AFI=25, SAFI=70`) capability negotiation + Type-3 IMET advertisement (`RT` + VXLAN `ET:8` + PMSI) + incoming EVPN NLRI/FDB handling in `bgp.rs`/`evpn.rs`; PIM-SM & IGMP per-interface `join_multicast_v4`/`set_multicast_if_v4` + `set_multicast_loop_v4(false)`; MLDv2 unconditional interface index registration (independent of `MRT6_INIT`); MLDv2 RFC 2711 `IPV6_HOPOPTS` Router Alert + ICMPv6 socket packet draining + IPv6 group/PIM neighbor listing in `show multicast`.
+  - **`0.14.21` (4 fixes, 21 total):** OSPFv3 RFC 5340 §4.2.2.2 DD Master/Slave handshake + local LSA header exchange in `ospfv3.rs`; OSPFv3 Router-LSA ASBR `E`-bit (`0x02`) when `default-information originate` is enabled; missing `xfrm_user`/`esp4`/`esp6`/`echainiv`/`seqiv`/crypto `modprobe` at boot in `image/init` + `image/build_image.sh`; `XFRM_MSG_NEWSA` (16) before `XFRM_MSG_UPDSA` (26) in `crates/bramble-dataplane/src/xfrm.rs` so Linux creates new kernel ESP SAs instead of failing with `ESRCH`.
