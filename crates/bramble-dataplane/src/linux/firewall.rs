@@ -329,6 +329,8 @@ fn build_ruleset_batch<'a>(
                         .map_err(|e| DataplaneError::Nftables(format!("snat ip {ip_str}: {e}")))?;
                     match ip {
                         IpAddr::V4(v4) => {
+                            r.add_expr(&nft_expr!(meta nfproto));
+                            r.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV4 as u8][..]));
                             r.add_expr(&Immediate::new(&v4.octets()[..], Register::Reg1));
                             r.add_expr(&Nat {
                                 nat_type: NatType::SNat,
@@ -338,6 +340,8 @@ fn build_ruleset_batch<'a>(
                             });
                         }
                         IpAddr::V6(v6) => {
+                            r.add_expr(&nft_expr!(meta nfproto));
+                            r.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV6 as u8][..]));
                             r.add_expr(&Immediate::new(&v6.octets()[..], Register::Reg1));
                             r.add_expr(&Nat {
                                 nat_type: NatType::SNat,
@@ -590,6 +594,8 @@ fn add_dnat_l4_and_action(
     };
     match target_ip {
         IpAddr::V4(v4) => {
+            rule.add_expr(&nft_expr!(meta nfproto));
+            rule.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV4 as u8][..]));
             rule.add_expr(&Immediate::new(&v4.octets()[..], Register::Reg1));
             rule.add_expr(&Nat {
                 nat_type: NatType::DNat,
@@ -599,6 +605,8 @@ fn add_dnat_l4_and_action(
             });
         }
         IpAddr::V6(v6) => {
+            rule.add_expr(&nft_expr!(meta nfproto));
+            rule.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV6 as u8][..]));
             rule.add_expr(&Immediate::new(&v6.octets()[..], Register::Reg1));
             rule.add_expr(&Nat {
                 nat_type: NatType::DNat,

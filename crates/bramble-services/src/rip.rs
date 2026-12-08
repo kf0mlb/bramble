@@ -1,6 +1,6 @@
 //! Pure-Rust RIPv2 (RFC 2453, UDP/520) distance-vector routing daemon.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -373,13 +373,24 @@ async fn rip_send_chunked(
     }
 }
 
-/// Determine active (and non-passive) local IPv4 addresses for RIP based on `rip.interface`,
-/// `rip.network`, and `rip.passive_interface`.
-async fn rip_active_interface_ips(config: &Config, logger: &LogRingBuffer) -> (Vec<Ipv4Addr>, bool) {
+struct RipInterfacePlan {
+    join_ips: Vec<Ipv4Addr>,
+    tx_mcast_ips: Vec<Ipv4Addr>,
+    local_ips: HashSet<Ipv4Addr>,
+    local_subnets: HashSet<String>,
+    any_non_passive: bool,
+}
+
+/// Determine active (and non-passive) local IPv4 addresses and directly connected subnets
+/// for RIP based on `rip.interface`, `rip.network`, and `rip.passive_interface`.
+async fn rip_active_interface_plan(config: &Config, logger: &LogRingBuffer) -> RipInterfacePlan {
     let rip = &config.routing.rip;
     let runtime = runtime_interface_addrs(logger).await;
     let nets: Vec<(Ipv4Addr, u8)> = rip.network.iter().filter_map(|c| parse_v4_cidr(c)).collect();
     let mut join_ips = Vec::new();
+    let mut tx_mcast_ips = Vec::new();
+    let mut local_ips = HashSet::new();
+    let mut local_subnets = HashSet::new();
     let mut any_non_passive = false;
 
     for (ifname, cfg_addrs) in addressable_interfaces(config) {
@@ -393,11 +404,14 @@ async fn rip_active_interface_ips(config: &Config, logger: &LogRingBuffer) -> (V
                 }
             }
         }
-        for (ip, _) in addrs {
+        for (ip, plen) in addrs {
+            local_ips.insert(ip);
+            local_subnets.insert(format!("{}/{plen}", v4_network(ip, plen)));
             let in_network = nets.iter().any(|&(net, len)| v4_in_cidr(ip, net, len));
             if iface_explicit || in_network {
                 join_ips.push(ip);
                 if !is_passive {
+                    tx_mcast_ips.push(ip);
                     any_non_passive = true;
                 }
             }
@@ -408,7 +422,53 @@ async fn rip_active_interface_ips(config: &Config, logger: &LogRingBuffer) -> (V
     if join_ips.is_empty() && rip.passive_interface.is_empty() {
         any_non_passive = true;
     }
-    (join_ips, any_non_passive)
+    RipInterfacePlan {
+        join_ips,
+        tx_mcast_ips,
+        local_ips,
+        local_subnets,
+        any_non_passive,
+    }
+}
+
+async fn rip_send_multicast(
+    sock: &tokio::net::UdpSocket,
+    tx_mcast_ips: &[Ipv4Addr],
+    dest: SocketAddr,
+    payload: &[u8],
+) {
+    #[cfg(target_os = "linux")]
+    if !tx_mcast_ips.is_empty() {
+        let sock_ref = socket2::SockRef::from(sock);
+        for &if_ip in tx_mcast_ips {
+            let _ = sock_ref.set_multicast_if_v4(&if_ip);
+            let _ = sock.send_to(payload, dest).await;
+        }
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = tx_mcast_ips;
+    let _ = sock.send_to(payload, dest).await;
+}
+
+async fn rip_send_chunked_multicast(
+    sock: &tokio::net::UdpSocket,
+    tx_mcast_ips: &[Ipv4Addr],
+    dest: SocketAddr,
+    rtes: &[RipRte],
+) {
+    if rtes.is_empty() {
+        return;
+    }
+    for chunk in rtes.chunks(RIP_MAX_RTES_PER_PKT) {
+        let pkt = RipPacket {
+            command: 2,
+            version: 2,
+            entries: chunk.to_vec(),
+        }
+        .encode();
+        rip_send_multicast(sock, tx_mcast_ips, dest, &pkt).await;
+    }
 }
 
 /// Run the background RIPv2 daemon on UDP/520 (RFC 2453).
@@ -435,11 +495,13 @@ pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger
         }
     };
 
-    let (join_ips, can_multicast_tx) = rip_active_interface_ips(&config, &logger).await;
-    if join_ips.is_empty() {
+    let _ = sock.set_multicast_loop_v4(false);
+    let plan = rip_active_interface_plan(&config, &logger).await;
+    let can_multicast_tx = plan.any_non_passive;
+    if plan.join_ips.is_empty() {
         let _ = sock.join_multicast_v4(RIP_MCAST_ADDR, Ipv4Addr::UNSPECIFIED);
     } else {
-        for ip in &join_ips {
+        for ip in &plan.join_ips {
             let _ = sock.join_multicast_v4(RIP_MCAST_ADDR, *ip);
         }
     }
@@ -489,7 +551,7 @@ pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger
     .encode();
     let mcast_dest = SocketAddr::new(IpAddr::V4(RIP_MCAST_ADDR), RIP_PORT);
     if can_multicast_tx {
-        let _ = sock.send_to(&req_pkt, mcast_dest).await;
+        rip_send_multicast(&sock, &plan.tx_mcast_ips, mcast_dest, &req_pkt).await;
     }
     for nbr in &rip.neighbor {
         if let Ok(ip) = nbr.parse::<IpAddr>() {
@@ -515,7 +577,7 @@ pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger
             let only_changed = !periodic_due;
             if can_multicast_tx {
                 let mcast_rtes = table.build_response_rtes(&adv_entries, None, only_changed);
-                rip_send_chunked(&sock, mcast_dest, &mcast_rtes).await;
+                rip_send_chunked_multicast(&sock, &plan.tx_mcast_ips, mcast_dest, &mcast_rtes).await;
             }
             for nbr in &rip.neighbor {
                 if let Ok(ip) = nbr.parse::<IpAddr>() {
@@ -530,12 +592,22 @@ pub async fn run_rip_daemon(config: Config, status: DynamicRoutingStatus, logger
             tokio::time::timeout(Duration::from_secs(1), sock.recv_from(&mut buf)).await
             && let Some(pkt) = RipPacket::decode(&buf[..n])
         {
-            if pkt.command == 1 {
+            if let IpAddr::V4(v4) = src.ip()
+                && plan.local_ips.contains(&v4)
+            {
+                // Ignore packets sourced from our own local interfaces.
+            } else if pkt.command == 1 {
                 let peer_rtes = table.build_response_rtes(&adv_entries, Some(src.ip()), false);
                 rip_send_chunked(&sock, src, &peer_rtes).await;
             } else if pkt.command == 2 {
                 let now = Instant::now();
                 for rte in &pkt.entries {
+                    let plen = mask_to_prefix_len(rte.mask);
+                    let pfx = format!("{}/{plen}", v4_network(rte.prefix, plen));
+                    if plan.local_subnets.contains(&pfx) {
+                        // Never overwrite or withdraw directly connected kernel routes.
+                        continue;
+                    }
                     match table.process_rte(rte, src.ip(), now) {
                         RipFibAction::Install { prefix, gateway } => {
                             rip_install_route(&mut installed, &prefix, gateway, &logger).await;

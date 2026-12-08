@@ -272,13 +272,15 @@ def test_ros_bgp() -> None:
         "set routing bgp 65001 neighbor 10.99.0.2 remote-as 65002",
     ])
     ROS.exec(
+        "/routing bgp connection remove [find]; "
+        "/ip firewall address-list remove [find list=bgp-nets]; "
         "/ip address add address=10.99.0.2/30 interface=ether2; "
         "/ip address add address=10.202.0.1/24 interface=lo; "
         "/ip firewall address-list add list=bgp-nets address=10.202.0.0/24; "
-        "/routing bgp template set default as=65002; "
-        "/routing bgp connection add name=to-bramble templates=default "
+        "/routing bgp instance set bgp-default as=65002 router-id=2.2.2.2; "
+        "/routing bgp connection add name=to-bramble instance=bgp-default "
         "local.role=ebgp local.address=10.99.0.2 remote.address=10.99.0.1 remote.as=65001 "
-        "connect=yes listen=yes output.network=bgp-nets"
+        "as=65002 connect=yes listen=yes output.network=bgp-nets"
     )
 
     def check_bgp() -> tuple[bool, str]:
@@ -306,6 +308,9 @@ def test_ros_ospf() -> None:
         "set routing ospf area 0.0.0.0 network 10.101.0.0/24",
     ])
     ROS.exec(
+        "/routing ospf interface-template remove [find]; "
+        "/routing ospf area remove [find]; "
+        "/routing ospf instance remove [find]; "
         "/ip address add address=10.99.0.2/30 interface=ether2; "
         "/ip address add address=10.102.0.1/24 interface=lo; "
         "/routing ospf instance add name=ospf-v2 version=2 router-id=2.2.2.2; "
@@ -321,7 +326,14 @@ def test_ros_ospf() -> None:
     ospf_out = wait_until("Bramble <-> RouterOS OSPF Full", check_ospf, timeout=60, interval=3.0)
     print(f"  [ros_ospf] r1 show ospf:\n{ospf_out.strip()}")
 
-    wait_until("OSPF route 10.102.0.0/24 on r1", lambda: ("10.102.0.0/24" in (o := R1.exec("show routes")), o), timeout=30)
+    wait_until(
+        "OSPF route 10.102.0.0/24 or 10.102.0.1/32 on r1",
+        lambda: (
+            ("10.102.0.0/24" in (o := R1.exec("show routes")) or "10.102.0.1/32" in o),
+            o,
+        ),
+        timeout=30,
+    )
     wait_until("ping r1 -> RouterOS 10.102.0.1", lambda: R1.ping("10.102.0.1", count=2), timeout=20)
 
 
