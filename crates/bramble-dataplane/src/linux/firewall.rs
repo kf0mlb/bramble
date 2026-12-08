@@ -331,7 +331,7 @@ fn build_ruleset_batch<'a>(
                         IpAddr::V4(v4) => {
                             r.add_expr(&nft_expr!(meta nfproto));
                             r.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV4 as u8][..]));
-                            r.add_expr(&Immediate::new(&v4.octets()[..], Register::Reg1));
+                            r.add_expr(&Immediate::new(v4.octets(), Register::Reg1));
                             r.add_expr(&Nat {
                                 nat_type: NatType::SNat,
                                 family: ProtoFamily::Ipv4,
@@ -342,7 +342,7 @@ fn build_ruleset_batch<'a>(
                         IpAddr::V6(v6) => {
                             r.add_expr(&nft_expr!(meta nfproto));
                             r.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV6 as u8][..]));
-                            r.add_expr(&Immediate::new(&v6.octets()[..], Register::Reg1));
+                            r.add_expr(&Immediate::new(v6.octets(), Register::Reg1));
                             r.add_expr(&Nat {
                                 nat_type: NatType::SNat,
                                 family: ProtoFamily::Ipv6,
@@ -587,7 +587,7 @@ fn add_dnat_l4_and_action(
         let port: u16 = tp
             .parse()
             .map_err(|_| DataplaneError::Nftables(format!("invalid dnat translation port `{tp}`")))?;
-        rule.add_expr(&Immediate::new(&port.to_be_bytes()[..], Register::Reg2));
+        rule.add_expr(&Immediate::new(port.to_be_bytes(), Register::Reg2));
         Some(Register::Reg2)
     } else {
         None
@@ -596,7 +596,7 @@ fn add_dnat_l4_and_action(
         IpAddr::V4(v4) => {
             rule.add_expr(&nft_expr!(meta nfproto));
             rule.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV4 as u8][..]));
-            rule.add_expr(&Immediate::new(&v4.octets()[..], Register::Reg1));
+            rule.add_expr(&Immediate::new(v4.octets(), Register::Reg1));
             rule.add_expr(&Nat {
                 nat_type: NatType::DNat,
                 family: ProtoFamily::Ipv4,
@@ -607,7 +607,7 @@ fn add_dnat_l4_and_action(
         IpAddr::V6(v6) => {
             rule.add_expr(&nft_expr!(meta nfproto));
             rule.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV6 as u8][..]));
-            rule.add_expr(&Immediate::new(&v6.octets()[..], Register::Reg1));
+            rule.add_expr(&Immediate::new(v6.octets(), Register::Reg1));
             rule.add_expr(&Nat {
                 nat_type: NatType::DNat,
                 family: ProtoFamily::Ipv6,
@@ -1127,7 +1127,7 @@ fn emit_policy_variant<'a>(
 
     let mut first = Rule::new(chain);
     add_static_match_exprs(&mut first, cfg, pnum, sport, dport)?;
-    first.add_expr(&Immediate::new(&0u32.to_ne_bytes()[..], Register::Reg1));
+    first.add_expr(&Immediate::new(0u32.to_ne_bytes(), Register::Reg1));
     first.add_expr(&nft_expr!(meta mark set));
     first.add_expr(&Verdict::Jump {
         chain: cstr(&obj_chains[0])?,
@@ -1138,7 +1138,7 @@ fn emit_policy_variant<'a>(
         let mut step = Rule::new(chain);
         step.add_expr(&nft_expr!(meta mark));
         step.add_expr(&Cmp::new(CmpOp::Eq, &1u32.to_ne_bytes()[..]));
-        step.add_expr(&Immediate::new(&0u32.to_ne_bytes()[..], Register::Reg1));
+        step.add_expr(&Immediate::new(0u32.to_ne_bytes(), Register::Reg1));
         step.add_expr(&nft_expr!(meta mark set));
         step.add_expr(&Verdict::Jump {
             chain: cstr(next_chain)?,
@@ -1290,7 +1290,7 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
                     rule.add_expr(&nft_expr!(payload ipv4 daddr));
                 }
                 rule.add_expr(&Lookup::new(&set));
-                rule.add_expr(&Immediate::new(&1u32.to_ne_bytes()[..], Register::Reg1));
+                rule.add_expr(&Immediate::new(1u32.to_ne_bytes(), Register::Reg1));
                 rule.add_expr(&nft_expr!(meta mark set));
                 rule.add_expr(&Verdict::Return);
                 set_batch.add(&rule, MsgType::Add);
@@ -1302,7 +1302,7 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
             for (chain, is_src) in [(&src_chain, true), (&dst_chain, false)] {
                 let mut rule = Rule::new(chain);
                 add_cidr_match(&mut rule, cidr, is_src)?;
-                rule.add_expr(&Immediate::new(&1u32.to_ne_bytes()[..], Register::Reg1));
+                rule.add_expr(&Immediate::new(1u32.to_ne_bytes(), Register::Reg1));
                 rule.add_expr(&nft_expr!(meta mark set));
                 rule.add_expr(&Verdict::Return);
                 batch.add(&rule, MsgType::Add);

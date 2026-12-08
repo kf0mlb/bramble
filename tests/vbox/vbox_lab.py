@@ -286,6 +286,12 @@ class RouterOSRouter:
 
     def exec(self, command: str, timeout: int = 30, check: bool = True) -> str:
         res = run_cmd(self._ssh_base() + [command], timeout=timeout, check=check)
+        if check:
+            for marker in ("syntax error", "Script Error", "bad parameter", "expected end of command", "failure:"):
+                if marker in res.stdout:
+                    raise RuntimeError(
+                        f"RouterOS command error on {self.name}: {res.stdout.strip()}\nCommand: {command}"
+                    )
         return res.stdout
 
     def ping(self, target: str, count: int = 3, timeout: int = 15) -> tuple[bool, str]:

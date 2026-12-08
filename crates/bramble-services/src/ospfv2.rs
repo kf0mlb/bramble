@@ -2240,6 +2240,18 @@ async fn run_ospf_interface_linux(
                                         format!("neighbor {rid} ({src_ip}) on `{}` -> Full", iface.ifname),
                                     );
                                     rebuild_ospf_status(&neighbors, &status);
+                                    let lsas = originate_self_lsas(&mut lsa_seq, dr_ip);
+                                    if !passive {
+                                        let lsu_dst = if dr_ip == iface.local_ip
+                                            || bdr_ip == iface.local_ip
+                                        {
+                                            OSPF_ALL_SPF
+                                        } else {
+                                            OSPF_ALL_DR
+                                        };
+                                        let pkt = encode_ospf_lsu_lsas(router_id, iface.area_id, &lsas);
+                                        send_pkt(&pkt, lsu_dst);
+                                    }
                                 }
                                 if any_new || reached_full {
                                     sync_spf_fib().await;

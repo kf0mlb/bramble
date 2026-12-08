@@ -274,13 +274,15 @@ def test_ros_bgp() -> None:
     ROS.exec(
         "/routing bgp connection remove [find]; "
         "/ip firewall address-list remove [find list=bgp-nets]; "
+        "/interface bridge remove [find name=br-bgp]; "
+        "/interface bridge add name=br-bgp; "
         "/ip address add address=10.99.0.2/30 interface=ether2; "
-        "/ip address add address=10.202.0.1/24 interface=lo; "
+        "/ip address add address=10.202.0.1/24 interface=br-bgp; "
         "/ip firewall address-list add list=bgp-nets address=10.202.0.0/24; "
-        "/routing bgp instance set bgp-default as=65002 router-id=2.2.2.2; "
+        "/routing bgp instance set [find name=bgp-default] as=65002 router-id=2.2.2.2; "
         "/routing bgp connection add name=to-bramble instance=bgp-default "
         "local.role=ebgp local.address=10.99.0.2 remote.address=10.99.0.1 remote.as=65001 "
-        "as=65002 connect=yes listen=yes output.network=bgp-nets"
+        "connect=yes listen=yes output.network=bgp-nets"
     )
 
     def check_bgp() -> tuple[bool, str]:
@@ -311,12 +313,14 @@ def test_ros_ospf() -> None:
         "/routing ospf interface-template remove [find]; "
         "/routing ospf area remove [find]; "
         "/routing ospf instance remove [find]; "
+        "/interface bridge remove [find name=br-stub]; "
+        "/interface bridge add name=br-stub; "
         "/ip address add address=10.99.0.2/30 interface=ether2; "
-        "/ip address add address=10.102.0.1/24 interface=lo; "
+        "/ip address add address=10.102.0.1/24 interface=br-stub; "
         "/routing ospf instance add name=ospf-v2 version=2 router-id=2.2.2.2; "
         "/routing ospf area add name=backbone area-id=0.0.0.0 instance=ospf-v2; "
         "/routing ospf interface-template add area=backbone interfaces=ether2 networks=10.99.0.0/30 type=broadcast; "
-        "/routing ospf interface-template add area=backbone interfaces=lo networks=10.102.0.0/24 passive"
+        "/routing ospf interface-template add area=backbone interfaces=br-stub networks=10.102.0.0/24 passive"
     )
 
     def check_ospf() -> tuple[bool, str]:
