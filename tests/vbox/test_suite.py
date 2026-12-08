@@ -14,6 +14,7 @@ Wiring:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 from typing import Callable
@@ -50,6 +51,16 @@ def reset_pair_with_client() -> None:
     restore_snapshot(CLIENT.name, "baseline", start=True)
     R1.wait_ssh(timeout=90)
     R2.wait_ssh(timeout=90)
+    CLIENT.wait_ssh(timeout=60)
+
+
+def reset_r1_with_client() -> None:
+    print("  [reset] Restoring baseline snapshots on bramble-r1 and Debian Client...")
+    stop_vm(R2.name, force=True)
+    stop_vm(ROS.name, force=True)
+    restore_snapshot(R1.name, "baseline", start=True)
+    restore_snapshot(CLIENT.name, "baseline", start=True)
+    R1.wait_ssh(timeout=90)
     CLIENT.wait_ssh(timeout=60)
 
 
@@ -424,13 +435,159 @@ def test_client_vrrp() -> None:
     wait_until("Debian Client ping VIP 10.88.0.1 (R2 master)", lambda: CLIENT.ping("10.88.0.1", count=2), timeout=20)
 
 
+def test_client_dhcp_dns_nat() -> None:
+    """Verify DHCP lease assignment, DNS forwarder + sinkhole, and LAN->WAN masquerade NAT."""
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.77.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set service dhcp-server network 10.77.0.0/24 range start 10.77.0.100",
+        "set service dhcp-server network 10.77.0.0/24 range stop 10.77.0.150",
+        "set service dhcp-server network 10.77.0.0/24 default-router 10.77.0.1",
+        "set service dhcp-server network 10.77.0.0/24 dns-server 10.77.0.1",
+        "set service dns-forwarder listen-address 10.77.0.1",
+        "set service dns-forwarder block-domain blocked.test",
+        "set nat source rule 20 outbound-interface eth0",
+        "set nat source rule 20 source address 10.77.0.0/24",
+        "set nat source rule 20 translation address masquerade",
+    ])
+
+    # Request a DHCP lease on Debian Client enp0s8 without clobbering enp0s3 mgmt route
+    CLIENT.exec(
+        "ip link set enp0s8 up; "
+        "if command -v dhclient >/dev/null 2>&1; then dhclient -1 -v enp0s8; "
+        "elif command -v dhcpcd >/dev/null 2>&1; then dhcpcd -1 -G enp0s8; "
+        "else echo 'NO DHCP CLIENT'; exit 1; fi",
+        timeout=30,
+    )
+    ip_out = CLIENT.exec("ip -4 -br addr show dev enp0s8").stdout.strip()
+    print(f"  [dhcp] Debian Client enp0s8: {ip_out}")
+    m = re.search(r"10\.77\.0\.(\d+)/24", ip_out)
+    if not m or not (100 <= int(m.group(1)) <= 150):
+        raise AssertionError(f"Expected DHCP IP in 10.77.0.100-150 on enp0s8, got: {ip_out}")
+
+    # Verify Bramble sees the lease
+    leases = R1.exec("show dhcp leases")
+    print(f"  [dhcp] r1 show dhcp leases:\n{leases.strip()}")
+    if f"10.77.0.{m.group(1)}" not in leases:
+        raise AssertionError(f"Expected 10.77.0.{m.group(1)} in show dhcp leases:\n{leases}")
+
+    # Verify DNS sinkhole (blocked.test -> 0.0.0.0)
+    dig_blocked = CLIENT.exec("dig +short +time=3 +tries=2 @10.77.0.1 blocked.test").stdout.strip()
+    print(f"  [dns] dig @10.77.0.1 blocked.test -> {dig_blocked!r}")
+    if "0.0.0.0" not in dig_blocked:
+        raise AssertionError(f"Expected DNS sinkhole 0.0.0.0 for blocked.test, got: {dig_blocked!r}")
+
+    # Verify LAN -> WAN masquerade NAT by routing 10.50.0.0/24 (External-NAT WAN) via 10.77.0.1
+    CLIENT.exec("ip route replace 10.50.0.0/24 via 10.77.0.1 dev enp0s8")
+    wait_until("Debian Client NAT ping -> WAN gw 10.50.0.1", lambda: CLIENT.ping("10.50.0.1", count=2), timeout=20)
+
+
+def _gen_wg_keys(router: BrambleRouter) -> tuple[str, str]:
+    out = router.exec("generate wireguard keypair")
+    priv = re.search(r"Private(?:\s+key)?:\s*([A-Za-z0-9+/=]{40,})", out, re.I)
+    pub = re.search(r"Public(?:\s+key)?:\s*([A-Za-z0-9+/=]{40,})", out, re.I)
+    if not priv or not pub:
+        raise RuntimeError(f"Could not parse WireGuard keypair from {router.name}:\n{out}")
+    return priv.group(1), pub.group(1)
+
+
+def test_wireguard() -> None:
+    """Verify WireGuard site-to-site tunnel keygen, handshake, and cross-tunnel ping."""
+    r1_priv, r1_pub = _gen_wg_keys(R1)
+    r2_priv, r2_pub = _gen_wg_keys(R2)
+
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set firewall policy from lan to local default-action accept",
+        f"set interfaces wireguard wg0 private-key {r1_priv}",
+        "set interfaces wireguard wg0 listen-port 51820",
+        "set interfaces wireguard wg0 address 172.16.88.1/30",
+        f"set interfaces wireguard wg0 peer r2 public-key {r2_pub}",
+        "set interfaces wireguard wg0 peer r2 endpoint 10.99.0.2:51820",
+        "set interfaces wireguard wg0 peer r2 allowed-ips 172.16.88.2/32",
+        "set firewall zone lan interface wg0",
+    ])
+    R2.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.2/30",
+        "set firewall policy from lan to local default-action accept",
+        f"set interfaces wireguard wg0 private-key {r2_priv}",
+        "set interfaces wireguard wg0 listen-port 51820",
+        "set interfaces wireguard wg0 address 172.16.88.2/30",
+        f"set interfaces wireguard wg0 peer r1 public-key {r1_pub}",
+        "set interfaces wireguard wg0 peer r1 endpoint 10.99.0.1:51820",
+        "set interfaces wireguard wg0 peer r1 allowed-ips 172.16.88.1/32",
+        "set firewall zone lan interface wg0",
+    ])
+
+    wait_until("WireGuard underlay ping 10.99.0.2", lambda: R1.ping("10.99.0.2", count=2), timeout=20)
+    wait_until("WireGuard tunnel ping 172.16.88.2", lambda: R1.ping("172.16.88.2", count=3), timeout=25)
+    wg_out = R1.exec("show wireguard")
+    print(f"  [wireguard] r1 show wireguard:\n{wg_out.strip()}")
+
+
+def test_vlan() -> None:
+    """Verify 802.1Q VLAN subinterfaces (vif 100 and vif 200) over bramble-p2p."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 vif 100 address 10.100.100.1/30",
+        "set interfaces ethernet eth1 vif 200 address 10.200.200.1/30",
+        "set firewall zone lan interface eth1.100",
+        "set firewall zone lan interface eth1.200",
+    ])
+    R2.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 vif 100 address 10.100.100.2/30",
+        "set interfaces ethernet eth1 vif 200 address 10.200.200.2/30",
+        "set firewall zone lan interface eth1.100",
+        "set firewall zone lan interface eth1.200",
+    ])
+
+    wait_until("VLAN 100 ping 10.100.100.2", lambda: R1.ping("10.100.100.2", count=2), timeout=20)
+    wait_until("VLAN 200 ping 10.200.200.2", lambda: R1.ping("10.200.200.2", count=2), timeout=20)
+
+
+def test_vxlan() -> None:
+    """Verify VXLAN overlay tunnel (VNI 100) between bramble-r1 and bramble-r2."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set firewall policy from lan to local default-action accept",
+        "set interfaces tunnel tun1 encapsulation vxlan",
+        "set interfaces tunnel tun1 local-ip 10.99.0.1",
+        "set interfaces tunnel tun1 remote-ip 10.99.0.2",
+        "set interfaces tunnel tun1 vni 100",
+        "set interfaces tunnel tun1 address 172.16.100.1/30",
+        "set firewall zone lan interface tun1",
+    ])
+    R2.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.2/30",
+        "set firewall policy from lan to local default-action accept",
+        "set interfaces tunnel tun1 encapsulation vxlan",
+        "set interfaces tunnel tun1 local-ip 10.99.0.2",
+        "set interfaces tunnel tun1 remote-ip 10.99.0.1",
+        "set interfaces tunnel tun1 vni 100",
+        "set interfaces tunnel tun1 address 172.16.100.2/30",
+        "set firewall zone lan interface tun1",
+    ])
+
+    wait_until("VXLAN underlay ping 10.99.0.2", lambda: R1.ping("10.99.0.2", count=2), timeout=20)
+    wait_until("VXLAN overlay ping 172.16.100.2", lambda: R1.ping("172.16.100.2", count=3), timeout=25)
+
+
 TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "smoke": (reset_pair, test_smoke_firewall),
     "ospf": (reset_pair, test_ospf),
     "bgp": (reset_pair, test_bgp),
     "vrrp": (reset_pair, test_vrrp),
     "gre": (reset_pair, test_gre_overlay),
+    "wireguard": (reset_pair, test_wireguard),
+    "vlan": (reset_pair, test_vlan),
+    "vxlan": (reset_pair, test_vxlan),
     "client_vrrp": (reset_pair_with_client, test_client_vrrp),
+    "client_dhcp_dns_nat": (reset_r1_with_client, test_client_dhcp_dns_nat),
     "ros_bgp": (reset_bramble_ros, test_ros_bgp),
     "ros_ospf": (reset_bramble_ros, test_ros_ospf),
     "ros_vrrp": (reset_bramble_ros, test_ros_vrrp),
