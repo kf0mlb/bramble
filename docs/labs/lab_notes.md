@@ -129,7 +129,7 @@ Labs 1–22 (including third-party interop against **MikroTik RouterOS 7.24.7**,
 | [Lab 20](lab_20_ipsec_routeros.md) | IPsec IKEv2 + Kernel XFRM ESP Data Plane (Bramble ↔ RouterOS 7) | `ros_ipsec`, `ipsec` | `[x]` Verified |
 | [Lab 21](lab_21_bgp_unnumbered_rfc8950.md) | BGP Extended Next Hop (RFC 8950) & eBGP Multihop (Bramble ↔ FRR 10.3) | `frr_bgp_unnumbered` | `[x]` Verified |
 | [Lab 22](lab_22_ospf_3router_dr_bdr.md) | 3-Router OSPFv2/OSPFv3 Broadcast DR/BDR + `::/0` AS-External (Bramble ↔ FRR 10.3) | `frr_ospf_3router` | `[x]` Verified |
-| Services / CLI / HA | SNMPv2c/v3, Prometheus, NetFlow/IPFIX, mDNS/SSDP, IPv6 PBR, 802.3ad, RBAC, `commit-confirm`, Conntrack-Sync | `svc_telemetry_reflector_v6pbr`, `cli_rbac_fw_edge_commit_confirm`, `ha_conntrack_sync` | `[x]` Verified |
+| Services / CLI / HA / PPPoE | SNMPv2c/v3 (`net-snmp`), Prometheus, NetFlow/IPFIX, mDNS/SSDP, IPv6 PBR, 802.3ad, API `.pcap`/history, EDL/Schedule, RBAC, `commit-confirm`, Conntrack-Sync, PPPoE (`rp-pppoe`), IPsec neg-auth | `svc_telemetry_reflector_v6pbr`, `cli_rbac_fw_edge_commit_confirm`, `ha_conntrack_sync`, `verify_ipsec_neg_multitunnel`, `verify_snmpv3_api_diag_edl_sched`, `verify_cli_help_curly_ospf_upgrade`, `verify_pppoe_client` | `[x]` Verified |
 
 - **Out-of-band management:** Each Bramble VM uses `eth2` on the Host-Only adapter (`10.100.0.11`, `10.100.0.12`), RouterOS uses `ether3` (`10.100.0.13`, with a fast `baseline-live` snapshot), and `Debian Client` (with **FRR 10.3** pre-installed) uses NAT port-forward `127.0.0.1:2221 -> 22` (`enp0s3`) with `enp0s8` on `bramble-lan`.
 - **Provision fresh Bramble VMs from `Downloads/bramble-x86_64.img`:**

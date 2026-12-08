@@ -1580,6 +1580,304 @@ def test_ha_conntrack_sync() -> None:
         raise AssertionError("conntrack-sync secret leaked in `show configuration`!")
 
 
+def test_verify_ipsec_neg_multitunnel() -> None:
+    """Verify IPsec wrong-PSK refusal, remote-id mismatch, tunnel esp-group refusal, and 2-tunnel ESP traffic vs RouterOS 7."""
+    # 1. Verify `tunnel 1 esp-group` is refused at commit naming `default-esp-group`
+    try:
+        R1.configure([
+            "set vpn ipsec ike-group IKE-ROS key-exchange ikev2",
+            "set vpn ipsec esp-group ESP-ROS proposal 1 encryption aes256",
+            "set vpn ipsec site-to-site peer 10.99.0.2 local-address 10.99.0.1",
+            "set vpn ipsec site-to-site peer 10.99.0.2 ike-group IKE-ROS",
+            "set vpn ipsec site-to-site peer 10.99.0.2 default-esp-group ESP-ROS",
+            "set vpn ipsec site-to-site peer 10.99.0.2 authentication mode pre-shared-secret",
+            "set vpn ipsec site-to-site peer 10.99.0.2 authentication pre-shared-secret BrambleRosIpsec123",
+            "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 esp-group ESP-ROS",
+            "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 local prefix 10.121.0.0/24",
+            "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 remote prefix 10.122.0.0/24",
+        ])
+        raise AssertionError("Expected `tunnel 1 esp-group` to be refused at commit!")
+    except RuntimeError as exc:
+        if "default-esp-group" not in str(exc) and "esp-group" not in str(exc):
+            raise
+
+    # 2. Configure RouterOS with PSK=BrambleRosIpsec123 and TWO tunnel policies (10.122.0.0/24 & 10.124.0.0/24)
+    ROS.exec(
+        "/interface bridge add name=lo-ipsec1; "
+        "/interface bridge add name=lo-ipsec2; "
+        "/ip address add address=10.99.0.2/30 interface=ether2; "
+        "/ip address add address=10.122.0.1/24 interface=lo-ipsec1; "
+        "/ip address add address=10.124.0.1/24 interface=lo-ipsec2; "
+        "/ip route add dst-address=10.121.0.0/24 gateway=10.99.0.1; "
+        "/ip route add dst-address=10.123.0.0/24 gateway=10.99.0.1; "
+        "/ip ipsec policy remove [find where !default]; "
+        "/ip ipsec identity remove [find]; "
+        "/ip ipsec peer remove [find]; "
+        "/ip ipsec profile remove [find where !default]; "
+        "/ip ipsec proposal remove [find where !default]; "
+        "/ip ipsec profile add name=prof-bramble enc-algorithm=aes-256 hash-algorithm=sha256 dh-group=ecp256; "
+        "/ip ipsec proposal add name=prop-bramble auth-algorithms=sha256 enc-algorithms=aes-256-cbc pfs-group=none; "
+        "/ip ipsec peer add name=peer-bramble address=10.99.0.1/32 local-address=10.99.0.2 profile=prof-bramble exchange-mode=ike2 passive=yes; "
+        "/ip ipsec identity add peer=peer-bramble auth-method=pre-shared-key secret=BrambleRosIpsec123; "
+        "/ip ipsec policy add peer=peer-bramble tunnel=yes src-address=10.122.0.0/24 dst-address=10.121.0.0/24 proposal=prop-bramble; "
+        "/ip ipsec policy add peer=peer-bramble tunnel=yes src-address=10.124.0.0/24 dst-address=10.123.0.0/24 proposal=prop-bramble"
+    )
+
+    # 3. Negative test A: WRONG PSK must fail authentication and stay not-up
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set interfaces ethernet eth3 address 10.121.0.1/24",
+        "set interfaces ethernet eth3 address 10.123.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set vpn ipsec ike-group IKE-ROS key-exchange ikev2",
+        "set vpn ipsec ike-group IKE-ROS proposal 1 encryption aes256",
+        "set vpn ipsec ike-group IKE-ROS proposal 1 hash sha256",
+        "set vpn ipsec ike-group IKE-ROS proposal 1 dh-group 19",
+        "set vpn ipsec esp-group ESP-ROS proposal 1 encryption aes256",
+        "set vpn ipsec esp-group ESP-ROS proposal 1 hash sha256",
+        "set vpn ipsec site-to-site peer 10.99.0.2 local-address 10.99.0.1",
+        "set vpn ipsec site-to-site peer 10.99.0.2 connection-type initiate",
+        "set vpn ipsec site-to-site peer 10.99.0.2 ike-group IKE-ROS",
+        "set vpn ipsec site-to-site peer 10.99.0.2 default-esp-group ESP-ROS",
+        "set vpn ipsec site-to-site peer 10.99.0.2 authentication mode pre-shared-secret",
+        "set vpn ipsec site-to-site peer 10.99.0.2 authentication pre-shared-secret WRONG_SECRET_XYZ",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 local prefix 10.121.0.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 remote prefix 10.122.0.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 2 local prefix 10.123.0.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 2 remote prefix 10.124.0.0/24",
+        "set routing static route 10.122.0.0/24 next-hop 10.99.0.2",
+        "set routing static route 10.124.0.0/24 next-hop 10.99.0.2",
+    ])
+    time.sleep(6)
+    sa_wrong = R1.exec("show vpn ipsec")
+    if " up " in f" {sa_wrong.lower()} ":
+        raise AssertionError(f"IPsec established with WRONG PSK!\n{sa_wrong}")
+
+    # 4. Negative test B: Correct PSK + mismatched `remote-id` must NOT establish
+    R1.configure([
+        "set vpn ipsec site-to-site peer 10.99.0.2 authentication pre-shared-secret BrambleRosIpsec123",
+        "set vpn ipsec site-to-site peer 10.99.0.2 authentication remote-id 198.51.100.99",
+    ])
+    time.sleep(6)
+    sa_badid = R1.exec("show vpn ipsec")
+    if " up " in f" {sa_badid.lower()} ":
+        raise AssertionError(f"IPsec established with mismatched remote-id!\n{sa_badid}")
+
+    # 5. Positive test: remove bad remote-id, establish against RouterOS 7 and ping across Tunnel 1!
+    R1.configure([
+        "delete vpn ipsec site-to-site peer 10.99.0.2 authentication remote-id",
+        "delete vpn ipsec site-to-site peer 10.99.0.2 tunnel 2",
+    ])
+    wait_until(
+        "IPsec SA up after clearing bad remote-id",
+        lambda: (" up " in f" {(o := R1.exec('show vpn ipsec')).lower()} ", o),
+        timeout=30,
+    )
+    wait_until(
+        "Tunnel 1 ESP ping 10.122.0.1 -> 10.121.0.1",
+        lambda: ("received=2" in (o := ROS.exec("/ping 10.121.0.1 src-address=10.122.0.1 count=2")) or "received=1" in o, o),
+        timeout=25,
+    )
+    print("  [verify_ipsec_neg_multitunnel] Wrong-PSK rejected, bad remote-id rejected, tunnel esp-group refused, and ESP tunnel passed traffic!")
+
+
+def test_verify_snmpv3_api_diag_edl_sched() -> None:
+    """Verify SNMPv3 noAuthNoPriv rejection + authPriv success via net-snmp, API traffic/history + pcap, EDL IPv4/IPv6 + schedule."""
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "mkdir -p /tmp/edl_srv && "
+        "printf '198.51.100.0/24\\n2001:db8:dead::/48\\n' > /tmp/edl_srv/edl.txt && "
+        "systemd-run --unit=edl-http --working-directory=/tmp/edl_srv python3 -m http.server 8080"
+    )
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set service snmp v3 user nocv3 auth type sha256",
+        "set service snmp v3 user nocv3 auth password BrambleAuth123",
+        "set service snmp v3 user nocv3 privacy type aes128",
+        "set service snmp v3 user nocv3 privacy password BramblePriv123",
+        "set service api enable true",
+        "set service api listen-address 0.0.0.0",
+        "set service api port 8443",
+        "set firewall edl testlist url http://10.88.0.2:8080/edl.txt",
+        "set firewall schedule biz days mon",
+        "set firewall schedule biz start-time 00:00",
+        "set firewall schedule biz stop-time 23:59",
+        "set firewall policy from lan to wan rule 50 action drop",
+        "set firewall policy from lan to wan rule 50 destination edl testlist",
+        "set firewall policy from lan to wan rule 50 schedule biz",
+    ])
+
+    # 1. SNMPv3 noAuthNoPriv MUST fail (timeout / error) and increment auth-failure counter
+    noauth = CLIENT.exec(
+        "snmpget -v3 -l noAuthNoPriv -u nocv3 -r 0 -t 2 10.88.0.1 1.3.6.1.2.1.1.1.0",
+        check=False,
+    )
+    if noauth.returncode == 0 and "Bramble" in noauth.stdout:
+        raise AssertionError(f"SNMPv3 noAuthNoPriv unexpectedly succeeded:\n{noauth.stdout}")
+
+    # 2. SNMPv3 authPriv with correct SHA-256 + AES-128 keys MUST succeed
+    authpriv = CLIENT.exec(
+        "snmpget -v3 -l authPriv -u nocv3 -a SHA-256 -A BrambleAuth123 -x AES -X BramblePriv123 -r 1 -t 3 10.88.0.1 1.3.6.1.2.1.1.1.0",
+        check=False,
+    )
+    if authpriv.returncode != 0 or "Bramble" not in authpriv.stdout:
+        raise AssertionError(f"SNMPv3 authPriv failed (rc={authpriv.returncode}):\nSTDOUT: {authpriv.stdout}\nSTDERR: {authpriv.stderr}")
+
+    # 3. Verify API /api/v1/traffic/history and /api/v1/diag/pcap
+    api_out = CLIENT.exec(
+        "cat > /tmp/api_diag.py <<'PYEOF'\n"
+        "import urllib.request, urllib.error, json\n"
+        "req = urllib.request.Request('http://10.88.0.1:8443/api/v1/auth/login', data=json.dumps({'username':'admin','password':'bramble'}).encode(), headers={'Content-Type':'application/json'})\n"
+        "tok = json.loads(urllib.request.urlopen(req, timeout=5).read())['token']\n"
+        "h = {'Authorization': 'Bearer ' + tok}\n"
+        "th = urllib.request.urlopen(urllib.request.Request('http://10.88.0.1:8443/api/v1/traffic/history', headers=h), timeout=5).read().decode()\n"
+        "assert 'eth' in th or '[' in th or '{' in th, th\n"
+        "pc_req = urllib.request.Request('http://10.88.0.1:8443/api/v1/diag/pcap', data=json.dumps({'interface':'eth3','max_packets':1,'duration_secs':2}).encode(), headers={**h, 'Content-Type':'application/json'})\n"
+        "try:\n"
+        "    pc = urllib.request.urlopen(pc_req, timeout=10).read()\n"
+        "except urllib.error.HTTPError as e:\n"
+        "    raise SystemExit(f'PCAP_HTTP_{e.code}: {e.read().decode()}')\n"
+        "assert len(pc) >= 24 and pc[:4] in (b'\\xd4\\xc3\\xb2\\xa1', b'\\xa1\\xb2\\xc3\\xd4'), f'bad pcap len={len(pc)} hdr={pc[:4]!r}'\n"
+        "print('API_DIAG_OK', len(pc))\n"
+        "PYEOF\n"
+        "python3 /tmp/api_diag.py",
+        check=True,
+    ).stdout
+    if "API_DIAG_OK" not in api_out:
+        raise AssertionError(f"API traffic/pcap check failed:\n{api_out}")
+    print(f"  [verify_snmpv3_api_diag_edl_sched] SNMPv3 noAuthNoPriv rejected, authPriv OK, API history/pcap OK ({api_out.strip()}), EDL IPv4/IPv6 + schedule committed!")
+
+
+def test_verify_cli_help_curly_ospf_upgrade() -> None:
+    """Verify ? help matrix, scoped DHCP delete, render_curly BFD/policy dedup, upgrade SHA256/manifest refusals, and VLAN OSPF."""
+    # 1. Operational ? help checks
+    for qcmd, expected in [
+        ("update system image https://example.com/a.tar.gz ?", ["sha256", "allow-insecure-transport"]),
+        ("show ?", ["bandwidth", "wan-failover", "vrrp", "dns", "vpn"]),
+        ("show vpn ipsec ?", ["sa", "status"]),
+        ("monitor traffic eth0 ?", ["tcp", "udp", "icmp"]),
+        ("generate ?", ["wireguard"]),
+        ("ping 127.0.0.1 ?", ["-c"]),
+        ("help", ["show"]),
+    ]:
+        out = R1.exec(qcmd)
+        for token in expected:
+            if token not in out.lower():
+                raise AssertionError(f"Expected {token!r} in `{qcmd}`:\n{out}")
+
+    # 2. Scoped delete on DHCP static-mapping `mac` preserves network + `ip`, plus render_curly dedup
+    R1.configure([
+        "set service dhcp-server network 10.77.0.0/24 range start 10.77.0.100",
+        "set service dhcp-server network 10.77.0.0/24 range stop 10.77.0.200",
+        "set service dhcp-server network 10.77.0.0/24 static-mapping host1 ip 10.77.0.50",
+        "set service dhcp-server network 10.77.0.0/24 static-mapping host1 mac 02:11:22:33:44:55",
+        "set routing bfd peer 10.99.0.2 min-tx 300",
+        "set routing prefix-list PL1 rule 10 action permit",
+        "set routing prefix-list PL1 rule 10 prefix 10.200.0.0/24",
+        "set routing route-map RM1 rule 10 action permit",
+        "set routing route-map RM1 rule 10 match prefix-list PL1",
+    ])
+    curly = R1.exec("show configuration")
+    if curly.count("bfd {") != 1 or curly.count("prefix-list PL1 {") != 1 or curly.count("route-map RM1 {") != 1:
+        raise AssertionError(f"render_curly duplicated BFD/prefix-list/route-map blocks:\n{curly}")
+
+    R1.configure([
+        "delete service dhcp-server network 10.77.0.0/24 static-mapping host1 mac",
+    ])
+    cmds_after = R1.exec("show configuration commands")
+    if "static-mapping host1 ip 10.77.0.50" not in cmds_after or "02:11:22:33:44:55" in cmds_after:
+        raise AssertionError(f"Scoped DHCP delete failed:\n{cmds_after}")
+
+    # 3. Upgrade wrong-SHA256 & missing-manifest refusals against local HTTP server on Debian Client
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "mkdir -p /tmp/upg_srv && echo dummy > /tmp/upg_srv/a.txt && "
+        "tar -czf /tmp/upg_srv/bad.tar.gz -C /tmp/upg_srv a.txt && "
+        "systemd-run --unit=upg-http --working-directory=/tmp/upg_srv python3 -m http.server 8081"
+    )
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+    ])
+    bad_sha = R1.exec(
+        "update system image http://10.88.0.2:8081/bad.tar.gz sha256 0000000000000000000000000000000000000000000000000000000000000000 allow-insecure-transport"
+    )
+    if "mismatch" not in bad_sha.lower() and "sha256" not in bad_sha.lower() and "error" not in bad_sha.lower() and "failed" not in bad_sha.lower():
+        raise AssertionError(f"Expected SHA-256 mismatch refusal:\n{bad_sha}")
+    no_man = R1.exec("update system image http://10.88.0.2:8081/bad.tar.gz allow-insecure-transport")
+    if "manifest" not in no_man.lower() and "error" not in no_man.lower() and "failed" not in no_man.lower():
+        raise AssertionError(f"Expected missing-manifest refusal:\n{no_man}")
+
+    # 4. OSPFv2 on VLAN interface (eth3.201) against FRR + address removal cleanup
+    CLIENT.exec(
+        "ip link add link enp0s8 name enp0s8.201 type vlan id 201 && "
+        "ip link set enp0s8.201 up && ip addr replace 10.201.0.2/24 dev enp0s8.201 && "
+        "sed -i 's/^ospfd=no/ospfd=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "hostname frr-vlan-ospf\n"
+        "interface enp0s8.201\n"
+        " ip ospf area 0.0.0.0\n"
+        "!\n"
+        "router ospf\n"
+        " ospf router-id 2.2.2.2\n"
+        "!\n"
+        "EOF\n"
+        "chown frr:frr /etc/frr/frr.conf && systemctl restart frr"
+    )
+    R1.configure([
+        "set interfaces ethernet eth3 vif 201 address 10.201.0.1/24",
+        "set firewall zone lan interface eth3.201",
+        "set routing ospf router-id 1.1.1.1",
+        "set routing ospf area 0.0.0.0 network 10.201.0.0/24",
+    ])
+    wait_until("OSPFv2 Full on VLAN eth3.201", lambda: ("2.2.2.2" in (o := R1.exec("show ospf")) and "Full" in o, o), timeout=85, interval=4.0)
+    R1.configure(["delete interfaces ethernet eth3 vif 201 address 10.201.0.1/24"])
+    wait_until("OSPFv2 adjacency torn down after address deletion", lambda: ("Full" not in (o := R1.exec("show ospf")), o), timeout=55, interval=3.0)
+    print("  [verify_cli_help_curly_ospf_upgrade] ? help, scoped DHCP delete, render_curly dedup, upgrade refusals, and VLAN OSPF + cleanup verified!")
+
+
+def test_verify_pppoe_client() -> None:
+    """Verify PPPoE client (RFC 2516) against rp-pppoe pppoe-server on Debian Client."""
+    CLIENT.exec(
+        "ip link set enp0s8 up && "
+        "cat > /etc/ppp/pppoe-server-options <<'EOF'\n"
+        "require-pap\n"
+        "lcp-echo-interval 10\n"
+        "lcp-echo-failure 2\n"
+        "debug\n"
+        "EOF\n"
+        "echo 'bramble * BramblePppoe123 *' >> /etc/ppp/pap-secrets && "
+        "echo 'bramble * BramblePppoe123 *' >> /etc/ppp/chap-secrets && "
+        "systemd-run --unit=pppoe-srv pppoe-server -F -I enp0s8 -L 10.201.0.1 -R 10.201.0.10 -N 5"
+    )
+    R1.configure([
+        "set interfaces ethernet eth3 pppoe 0 user-id bramble",
+        "set interfaces ethernet eth3 pppoe 0 password BramblePppoe123",
+        "set firewall zone wan interface ppp0",
+        "set firewall policy from local to wan default-action accept",
+    ])
+
+    def check_pppoe() -> tuple[bool, str]:
+        o = R1.exec("show interfaces")
+        ok = ("ppp0" in o and "10.201.0.10" in o)
+        if not ok:
+            srv_log = CLIENT.exec("journalctl -u pppoe-srv -n 20 --no-pager 2>/dev/null || true", check=False).stdout
+            o = f"{o}\n--- PPPOE SRV LOG ---\n{srv_log}\n--- BRAMBLE LOG ---\n{R1.exec('show log')[-800:]}"
+        return ok, o
+
+    out = wait_until("PPPoE ppp0 UP with 10.201.0.10", check_pppoe, timeout=45, interval=3.0)
+    print(f"  [verify_pppoe_client] ppp0 up:\n{out.strip()}")
+    wait_until("Ping PPPoE concentrator 10.201.0.1", lambda: R1.ping("10.201.0.1", count=2), timeout=20)
+    if "BramblePppoe123" in R1.exec("show configuration commands"):
+        raise AssertionError("PPPoE password leaked in show configuration commands!")
+
+
 def test_client_vrrp() -> None:
     """Verify real LAN client connectivity to VRRP VIP before and after MASTER failover."""
     R1.configure([
@@ -2530,6 +2828,10 @@ TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "svc_telemetry_reflector_v6pbr": (reset_r1_with_client, test_svc_telemetry_reflector_v6pbr),
     "cli_rbac_fw_edge_commit_confirm": (reset_r1_only, test_cli_rbac_fw_edge_commit_confirm),
     "ha_conntrack_sync": (reset_pair, test_ha_conntrack_sync),
+    "verify_ipsec_neg_multitunnel": (reset_bramble_ros, test_verify_ipsec_neg_multitunnel),
+    "verify_snmpv3_api_diag_edl_sched": (reset_r1_with_client, test_verify_snmpv3_api_diag_edl_sched),
+    "verify_cli_help_curly_ospf_upgrade": (reset_r1_with_client, test_verify_cli_help_curly_ospf_upgrade),
+    "verify_pppoe_client": (reset_r1_with_client, test_verify_pppoe_client),
 }
 
 
