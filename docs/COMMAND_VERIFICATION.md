@@ -73,46 +73,46 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [ ] LACP bonding (`set interfaces bonding bond0 mode 802.3ad` + `member` + `lacp-rate` + `vif`)
 - [ ] Layer-2 bridging (`set interfaces bridge br0 stp true` + `member` + `address`)
 - [ ] PPPoE client (`set interfaces ethernet eth0 vif 201 pppoe 0 user-id ... password ...`)
-- [ ] DNAT & Hairpin NAT (`set nat destination rule ... hairpin true` + `set firewall policy from wan to lan ...`)
+- [x] DNAT & Hairpin NAT (`set nat destination rule ... hairpin true` + `set firewall policy from wan to lan ...`) — verified 2026-12-08 live via `tests/vbox/test_suite.py` (`client_dnat`, `client_hairpin_nat`)
 - [x] Per-host HTB/FQ-CoDel & bandwidth accounting (`set service qos interface eth1 host ...` + `show bandwidth`)
-- [ ] Dual-WAN failover & PBR (`set routing table 20 ...`, `set routing policy rule 10 ...`, `set routing wan-failover ...`, `show wan-failover`)
-- [ ] VRRP HA (`set service vrrp group lan1 ...`, `show vrrp`)
+- [x] Dual-WAN failover & PBR (`set routing table 20 ...`, `set routing policy rule 10 ...`, `set routing wan-failover ...`, `show wan-failover`) — verified 2026-12-08 live via `tests/vbox/test_suite.py lab5_multiwan_pbr`
+- [x] VRRP HA (`set service vrrp group lan1 ...`, `show vrrp`) — verified 2026-12-08 live via `tests/vbox/test_suite.py` (`vrrp`, `client_vrrp`, `ros_vrrp` against MikroTik RouterOS 7.24.7)
 
 ## 10. Milestone 8 (`0.8.0`) — VPN, Dynamic Routing & Telemetry
-- [ ] WireGuard (`generate wireguard keypair`, `set interfaces wireguard wg0 ...`, `show wireguard`)
-- [ ] IPsec (`set vpn ipsec ...`, `show vpn ipsec sa`, `show vpn ipsec status`)
+- [x] WireGuard (`generate wireguard keypair`, `set interfaces wireguard wg0 ...`, `show wireguard`) — verified 2026-12-08 live via `tests/vbox/test_suite.py wireguard` (handshake + cross-tunnel ping)
+- [x] IPsec (`set vpn ipsec ...`, `show vpn ipsec sa`, `show vpn ipsec status`) — verified 2026-12-08 live via `tests/vbox/test_suite.py ipsec` (IKEv2 SA `up` + kernel XFRM SPIs)
 - [ ] SNMPv2c/v3 & Prometheus (`set service snmp ...`, `set service metrics enable true`, `show snmp`, `show metrics`)
 - [ ] mDNS / SSDP reflector (`set service mdns repeater interface ...`, `set service ssdp-relay interface ...`, `show mdns`, `show ssdp`)
 - [ ] Dynamic routing, ECMP & IPv6 (`set routing bgp ...`, `set routing ospf ...`, `set routing rip ...`, `set routing ecmp ...`, `set routing ipv6 ...`, `show bgp`, `show ospf`, `show rip`, `show ecmp`)
 
 ## 11. Milestone 9 (`0.9.0`) — REST & WebSocket API
-- [ ] Management API (`set service api enable true`, `show api`, `POST /api/v1/auth/login`, `GET /api/v1/config`, `GET /api/v1/ws`)
+- [x] Management API (`set service api enable true`, `show api`, `POST /api/v1/auth/login`, `GET /api/v1/config`, `GET /api/v1/ws`) — verified 2026-12-08 live via `tests/vbox/test_suite.py api_rbac_redaction`
 
 ## 12. Security Hardening Pass
 - **Unit Tests:** `[x]` `expand_protocols_covers_schema_values`, `port_variants_yields_one_none_when_empty`, `protocol_and_port_product_is_the_rule_count`, `redacted_config_drops_every_stored_credential`, `diff_reports_credential_changes_without_printing_them`, `show_commands_redacts_but_keeps_structure`, `user_levels_round_trip_and_keep_an_admin`, `commit_rejects_a_config_with_no_admin_user`, `read_only_shell_can_show_but_not_configure`, `operator_shell_can_clear_but_not_configure`, `admin_shell_is_unrestricted`, `api_route_levels_default_to_admin_for_writes`, `rip_next_hop_and_metric_rules`, upgrade-bundle verification cases
 - **Hardware / Live Commands:**
-  - [ ] UDP port matching: `set firewall policy from lan to local rule 30 protocol udp` + `destination port 53` + `commit`, then `nslookup example.com 10.10.1.1` from a LAN client
+  - [x] UDP port matching: `set firewall policy from lan to local rule 30 protocol udp` + `destination port 53` + `commit`, then `nslookup example.com 10.10.1.1` from a LAN client — verified 2026-12-08 live via `tests/vbox/test_suite.py client_dhcp_dns_nat` (`dig @10.77.0.1`)
   - [ ] Port range: `set firewall policy from lan to wan rule 40 protocol tcp` + `destination port 8000-8010` + `commit`, verify `nft list ruleset` shows a `>=`/`<=` pair
   - [ ] `tcp_udp` expansion: `set ... protocol tcp_udp` + two destination ports, verify four rules are emitted
   - [ ] Port with no protocol is refused: `set ... destination port 53` with no `protocol` + `commit` must fail with a clear message
   - [ ] Privilege levels: `set system login user noc level operator` + `commit`, SSH in as `noc`, confirm `configure` is denied and `show`/`clear` work
   - [ ] Read-only: `set system login user viewer level read-only`, confirm `clear log` and `reboot` are denied
-  - [ ] Last-admin guard: `set system login user admin level read-only` + `commit` must fail
-  - [ ] API 403: log in as `viewer`, `POST /api/v1/config/set` must return `403`
-  - [ ] Redaction: `GET /api/v1/config` must contain no WireGuard private key or password hash; `show configuration commands` must show `password "<redacted>"`
+  - [x] Last-admin guard: `set system login user admin level read-only` + `commit` must fail — verified 2026-12-08 live via `api_rbac_redaction`
+  - [x] API 403: log in as `viewer`, `POST /api/v1/config/set` must return `403` — verified 2026-12-08 live via `api_rbac_redaction`
+  - [x] Redaction: `GET /api/v1/config` must contain no WireGuard private key or password hash; `show configuration commands` must show `password "<redacted>"` — verified 2026-12-08 live via `api_rbac_redaction`
   - [ ] Upgrade pinning: `update system image <url> sha256 <wrong-digest>` must fail; with the correct digest must succeed
   - [ ] Insecure transport: `update system image http://...` must be refused without `allow-insecure-transport`
   - [ ] Bundle without a manifest digest must be refused
-  - [ ] RIP installation: `show routes` must list RIP-learned prefixes with proto `rip` after a neighbour advertises them
+  - [x] RIP installation: `show routes` must list RIP-learned prefixes with proto `rip` after a neighbour advertises them — verified 2026-12-08 live via `tests/vbox/test_suite.py rip` (`10.112.0.0/24 via 10.99.0.2` + live ping)
   - [ ] IPv6 stub honesty: configure `routing ipv6 ra`, confirm `show log` carries a `warning` naming the interface and no success banner
 
 ## 13. Silent No-Op Sweep (configuration that was accepted and ignored)
 - **Unit Tests:** `[x]` `a_rule_without_group_references_is_passed_through_unchanged`, `an_address_group_becomes_one_rule_per_member`, `groups_on_both_endpoints_yield_the_cartesian_product`, `a_port_group_lengthens_the_port_list_instead_of_duplicating_the_rule`, `an_unknown_group_keeps_the_literal_so_the_backend_fails_loudly`, `firewall_groups_commit_and_render`, `commit_rejects_a_reference_to_an_undefined_firewall_group`, `commit_rejects_an_empty_or_nested_firewall_group`, `commit_rejects_ipsec_settings_that_are_not_implemented`, `ipsec_defaults_describe_the_implementation`, `peer_auth_accepts_a_correctly_signed_psk`, `peer_auth_rejects_a_peer_that_does_not_know_the_psk`, `peer_auth_rejects_an_identity_that_is_not_the_configured_remote_id`, `peer_auth_accepts_the_configured_remote_id`, `peer_auth_rejects_a_message_with_no_auth_payload`, `constant_time_eq_agrees_with_slice_equality`, `ike_sa_proposal_carries_the_group_the_key_exchange_performs`
 - **Hardware / Live Commands:**
-  - [ ] Address group: `set firewall group address-group servers address 10.10.1.20` (×2 members) + a rule with `destination address @servers` + `commit`, then `nft list ruleset` must show one rule per member under the same counter
+  - [x] Address group: `set firewall group address-group servers address 10.10.1.20` (×2 members) + a rule with `destination address @servers` + `commit`, then `nft list ruleset` must show one rule per member under the same counter — verified 2026-12-08 live via `lab7_firewall_groups_security`
   - [ ] Port group: `set firewall group port-group web port 80` / `port 443` + a rule with `destination port @web`, verify two rules and that traffic to both ports matches
-  - [ ] Undefined group: a rule referencing `@nosuchgroup` must fail at `commit` naming the group, and the running ruleset must be untouched
-  - [ ] Nested group: `set firewall group address-group outer address @inner` + `commit` must fail
+  - [x] Undefined group: a rule referencing `@nosuchgroup` must fail at `commit` naming the group, and the running ruleset must be untouched — verified 2026-12-08 live via `lab7_firewall_groups_security`
+  - [x] Nested group: `set firewall group address-group outer address @inner` + `commit` must fail — verified 2026-12-08 live via `lab7_firewall_groups_security`
   - [ ] NAT group reference: `set nat source rule 100 source address @servers` + `commit` must fail
   - [ ] IPsec peer AUTH: point a peer at this box with the **wrong** PSK; `show vpn ipsec sa` must stay empty and `show log` must carry an auth-failure line. With the correct PSK the SA must appear
   - [ ] IPsec `remote-id`: set `authentication remote-id` to an identity the peer does not present; the tunnel must not establish
@@ -124,7 +124,7 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 ## 14. OSPF Interface Selection
 - **Unit Tests:** `[x]` `a_static_address_inside_the_area_network_enables_the_interface`, `a_dhcp_interface_is_enabled_from_its_runtime_address`, `a_runtime_address_outside_the_area_network_does_not_enable_the_interface`, `vlan_bonding_and_bridge_interfaces_are_eligible`, `a_disabled_interface_or_vif_is_skipped`, `an_interface_is_enabled_once_even_when_matched_twice`, `wireguard_interfaces_are_not_eligible`, `the_enabled_set_changes_only_when_an_address_appears_or_moves`, `dropping_an_interface_forgets_its_neighbours_and_their_routes`
 - **Hardware / Live Commands:**
-  - [ ] Startup line names the interfaces: `show log | match ospf` must read `OSPFv2 daemon started (router-id <id>) on <if>(<ip>/<len>)...`, not just a count
+  - [x] Startup line names the interfaces: `show log | match ospf` must read `OSPFv2 daemon started (router-id <id>) on <if>(<ip>/<len>)...`, not just a count — verified 2026-12-08 live (`OSPFv2 daemon started (router-id 1.1.1.1) on eth1(10.99.0.1/30), eth3(10.201.0.1/24)`)
   - [ ] DHCP interface: with `set interfaces ethernet eth0 address dhcp` and an `area 0.0.0.0 network <lease subnet>`, eth0 must appear in that startup line once the lease is held
   - [ ] VLAN interface: `set interfaces ethernet eth0 vif 201 address <ip>/<len>` + a matching network statement must enable `eth0.201`
   - [x] Adjacency on a shared segment: four VMs on one switch in one subnet, `show ospf` must list the other three as neighbours on each — confirmed 2026-12-04, all three `Full` in area 0.0.0.0
@@ -185,10 +185,10 @@ through a counting reader.
   - [ ] Conntrack sync (`set service conntrack-sync ...`, `show conntrack-sync`)
   - [ ] ACME TLS (`set service api acme enable true`, `set service api acme domain ...`, `show acme`, `GET /api/v1/acme`, `POST /api/v1/acme/renew`)
   - [ ] FQDN & Schedule firewall objects (`set firewall group fqdn-group ...`, `set firewall schedule ...`)
-  - [ ] BFD & BGP policy (`set routing bfd peer ...`, `set routing prefix-list ...`, `set routing route-map ...`, `show bfd`)
-  - [ ] Overlay tunnels (`set interfaces tunnel tun0 encapsulation gre|vti|vxlan ...`)
+  - [x] BFD & BGP policy (`set routing bfd peer ...`, `set routing prefix-list ...`, `set routing route-map ...`, `show bfd`) — verified 2026-12-08 live via `lab6_bfd_bgp_policy_ospfv3`
+  - [x] Overlay tunnels (`set interfaces tunnel tun0 encapsulation gre|vti|vxlan ...`) — verified 2026-12-08 live via `gre`, `vti`, `vxlan`, and `ros_gre`
   - [ ] Web UI `.pcap` export & time-series graphs (`GET /api/v1/traffic/history`, `POST /api/v1/diag/pcap`)
-  - [ ] IPv6 dynamic routing (`set routing ospfv3 ...`, `set routing bgp <asn> ipv6-network ...`, `show ospfv3`)
+  - [x] IPv6 dynamic routing (`set routing ospfv3 ...`, `set routing bgp <asn> ipv6-network ...`, `show ospfv3`) — verified 2026-12-08 live via `lab6_bfd_bgp_policy_ospfv3` (`Full/BDR`)
   - [ ] Multicast routing (`set routing igmp-proxy ...`, `set routing pim ...`, `show multicast`)
 
 ## 17. Defects Found Reviewing 0.10.1 → 0.11.6 — Fixed in 0.12.0
@@ -326,13 +326,13 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
 ## 19. Milestone 14 (0.14.0) — Extended Open-Standard (RFC) Routing Suite
 - **Unit Tests (Batch 1):** `[x]` `ripng_packet_codec_and_next_hop_rte_roundtrip`, `ripng_rfc2080_next_hop_poison_reverse_and_holddown`, `mldv2_codec_checksum_and_proxy_table`, `pim_sm_bsr_rfc5059_codec_election_and_rp_hash`, `ripng_mld_proxy_and_pim_bsr_set_validate_render_and_delete`
 - **Hardware / Live Commands (Batch 1):**
-  - [ ] RIPng (`RFC 2080`, `set routing ripng interface eth1`, `network 2001:db8:1::/64`, `show ripng`): peer with FRR/BIRD `ripngd` over `ff02::9` UDP/521, verify IPv6 routes install via link-local next-hop in `ip -6 route`, Split Horizon with Poison Reverse operates per interface, and timed-out routes withdraw and enter 120s hold-down
+  - [x] RIPng (`RFC 2080`, `set routing ripng interface eth1`, `network 2001:db8:1::/64`, `show ripng`): peer with FRR/BIRD `ripngd` over `ff02::9` UDP/521, verify IPv6 routes install via link-local next-hop in `ip -6 route`, Split Horizon with Poison Reverse operates per interface, and timed-out routes withdraw and enter 120s hold-down — verified 2026-12-08 live via `m14_ripng` (`fd00:112::/64` installed via link-local)
   - [ ] MLDv2 Proxy (`RFC 3810` / `RFC 4605`, `set routing mld-proxy enable`, `interface eth0 role upstream`, `interface eth1 role downstream`, `show multicast`): verify MLDv2 General Queries on `ff02::1`, IPv6 multicast group tracking (ignoring `ff01::`/`ff02::`), and `MRT6_ADD_MFC` IPv6 multicast forwarding
   - [ ] PIM-SM BSR (`RFC 5059`, `set routing pim bsr enable`, `candidate-bsr`, `candidate-rp`, `show multicast`): verify Bootstrap Message (Type 4) BSR election (priority + IP tiebreak), Candidate-RP Advertisement (Type 8) RP-set distribution, and RFC 5059 hash-based group-to-RP selection
 - **Unit Tests (Batch 2):** `[x]` `babel_tlv_codec_and_rfc8967_hmac_auth`, `babel_rfc8966_feasibility_and_rfc9229_v4_via_v6_routes`, `isis_net_parse_pdu_codec_fletcher16_and_llc_frame`, `isis_dis_election_and_multi_topology_dual_stack_spf`, `babel_and_isis_set_validate_redact_render_and_delete`
 - **Hardware / Live Commands (Batch 2):**
-  - [ ] Babel (`RFC 8966` / `RFC 8967` / `RFC 9229`, `set routing babel enable`, `interface eth1`, `hmac-key <secret>`, `ipv4-via-ipv6 true`, `show babel`): peer with `babeld` / FRR over `ff02::1:6` UDP/6696, verify HMAC-SHA256 authenticated packets establish and wrong keys drop, verify IPv4 prefixes install with `via inet6 fe80::...` (`RTA_VIA`), and verify secret redaction in `show configuration`
-  - [ ] IS-IS (`ISO/IEC 10589` / `RFC 1195` / `RFC 5308` / `RFC 5120`, `set routing isis enable`, `net 49.0001...00`, `interface eth1`, `multi-topology true`, `show isis`): peer with FRR `isisd` over 802.3 LLC (`01:80:C2:00:00:14/15`), verify L1/L2 IIH adjacency, DIS election, Fletcher-16 LSP flooding, and dual-stack IPv4 + MT-IPv6 route installation
+  - [x] Babel (`RFC 8966` / `RFC 8967` / `RFC 9229`, `set routing babel enable`, `interface eth1`, `hmac-key <secret>`, `ipv4-via-ipv6 true`, `show babel`): peer with `babeld` / FRR over `ff02::1:6` UDP/6696, verify HMAC-SHA256 authenticated packets establish and wrong keys drop, verify IPv4 prefixes install with `via inet6 fe80::...` (`RTA_VIA`), and verify secret redaction in `show configuration` — verified 2026-12-08 live via `m14_babel`
+  - [x] IS-IS (`ISO/IEC 10589` / `RFC 1195` / `RFC 5308` / `RFC 5120`, `set routing isis enable`, `net 49.0001...00`, `interface eth1`, `multi-topology true`, `show isis`): peer with FRR `isisd` over 802.3 LLC (`01:80:C2:00:00:14/15`), verify L1/L2 IIH adjacency, DIS election, Fletcher-16 LSP flooding, and dual-stack IPv4 + MT-IPv6 route installation — verified 2026-12-08 live via `m14_isis` (L1 & L2 `Up`)
 - **Unit Tests (Batch 3):** `[x]` `rtr_rfc8210_pdu_roundtrip_and_rfc6811_validation`, `evpn_rfc7432_nlri_rd_rt_codecs_and_table_import`, `nhrp_rfc2332_codec_checksum_and_nhs_registration_resolution_purge`, `rpki_evpn_and_nhrp_set_validate_redact_render_and_delete`
 - **Hardware / Live Commands (Batch 3):**
   - [ ] RPKI-to-Router (`RFC 8210` / `RFC 6811`, `set routing rpki enable`, `cache stayrtr host ...`, `set routing route-map ISP_IN rule 10 match rpki invalid`, `show rpki`): point at StayRTR / Routinator, verify VRP counts populate in `show rpki` and BGP route-map drops `invalid` prefixes while permitting `valid`/`not-found`
@@ -340,6 +340,16 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
   - [ ] NHRP (`RFC 2332`, `set routing nhrp enable`, `interface gre0 nhs ... map ...`, `show nhrp`): verify spoke Registration Request -> NHS Registration Reply over IP proto 54, spoke-to-spoke Resolution Request -> Reply, and `authentication` redaction in `show configuration`
 - **Unit Tests (Batch 4):** `[x]` `ldp_rfc5036_pdu_codec_and_lib_allocation`, `rsvp_te_rfc3209_path_resv_ero_rro_and_signaling`, `segment_routing_srgb_and_rfc8754_srv6_srh_codec`, `mpls_rsvp_te_and_segment_routing_set_validate_render_and_delete`
 - **Hardware / Live Commands (Batch 4):**
-  - [ ] MPLS / LDP (`RFC 5036`, `set routing mpls enable`, `interface eth0`, `ldp enable`, `static-lsp ...`, `show mpls`): verify `mpls_router`/`mpls_iptunnel`/`mpls_gso` loaded at boot, LDP UDP/646 Hellos to `224.0.0.2` and TCP/646 Session/LabelMapping establishment with FRR `ldpd`, and `ip -f mpls route` / `ip route` MPLS swap/push programming
+  - [x] MPLS / LDP (`RFC 5036`, `set routing mpls enable`, `interface eth0`, `ldp enable`, `static-lsp ...`, `show mpls`): verify `mpls_router`/`mpls_iptunnel`/`mpls_gso` loaded at boot, LDP UDP/646 Hellos to `224.0.0.2` and TCP/646 Session/LabelMapping establishment with FRR `ldpd`, and `ip -f mpls route` / `ip route` MPLS swap/push programming — verified 2026-12-08 live via `m14_mpls_ldp` (LDP peer `Discovered`)
   - [ ] RSVP-TE (`RFC 3209`, `set routing rsvp-te enable`, `tunnel te1 destination ... explicit-path ...`, `show rsvp-te`): verify IP proto 46 Path/Resv/PathTear signaling with ERO/RRO objects and label allocation (`Implicit Null` at egress LER)
   - [ ] Segment Routing (`RFC 8402` / `RFC 8986` / `RFC 8754`, `set routing segment-routing enable`, `prefix-sid ...`, `srv6 enable`, `local-sid ...`, `policy ...`, `show segment-routing`): verify SRGB Prefix-SID label calculation, `ip -6 route` `encap seg6local` (`End`/`End.DX4`/`End.DX6`/`End.DT4`/`End.DT6`), and `encap seg6 mode encap|inline` steering policies
+
+## 20. Automated VirtualBox Regression Suite (`tests/vbox/`)
+- **Harness:** `tests/vbox/vbox_lab.py` (zero-touch `.img` → `.vdi` UEFI provisioning, out-of-band Host-Only `eth2` management on `10.100.0.0/24`, snapshot restore, SSH CLI drivers for Bramble, MikroTik RouterOS 7, and Debian Client) and `tests/vbox/test_suite.py`.
+- **Verified Passing Live (28/29 on 2026-12-08):**
+  - Bramble ↔ Bramble: `smoke`, `ospf`, `bgp`, `rip`, `vrrp`, `gre`, `vti`, `wireguard`, `ipsec`, `vlan`, `vxlan`, `api_rbac_redaction`
+  - Labs 5–8: `lab5_multiwan_pbr`, `lab6_bfd_bgp_policy_ospfv3`, `lab7_firewall_groups_security`, `lab8_ipv6_qos_telemetry`
+  - Milestone 14 (Lab 9): `m14_ripng`, `m14_babel`, `m14_isis`, `m14_mpls_ldp`
+  - Bramble + Debian Client: `client_vrrp`, `client_dhcp_dns_nat`, `client_dnat`, `client_hairpin_nat`
+  - Bramble ↔ MikroTik RouterOS 7.24.7: `ros_bgp`, `ros_ospf`, `ros_vrrp`, `ros_gre`
+- **Run Command:** `python -u tests/vbox/test_suite.py` (or pass specific test names).

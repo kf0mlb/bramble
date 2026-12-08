@@ -98,3 +98,20 @@ $VBox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 > - **`--firmware efi` is required** because `bramble-x86_64.img` uses a GPT + UEFI GRUB2 bootloader.
 > - **`--nicpromiscX allow-all`** is required for VRRP, bridges, bonding, and VLAN trunking.
 > - **On laptop Wi-Fi:** If Bridged mode drops ARP/DHCP on Wi-Fi, create a VirtualBox **NAT Network** (`& $VBox natnetwork add --netname bramble_wan --network "172.30.19.0/24" --enable --dhcp on`) and attach `--nic1 natnetwork --nat-network1 bramble_wan` to all lab routers.
+
+---
+
+### Automated VirtualBox Test Harness (`tests/vbox/`)
+
+Labs 1–4 (and MikroTik RouterOS 7 interop) are automated in [`tests/vbox/vbox_lab.py`](../../tests/vbox/vbox_lab.py) and [`tests/vbox/test_suite.py`](../../tests/vbox/test_suite.py):
+
+- **Out-of-band management:** Each Bramble VM uses `eth2` on the Host-Only adapter (`10.100.0.11`, `10.100.0.12`), RouterOS uses `ether3` (`10.100.0.13`, with a fast `baseline-live` snapshot), and `Debian Client` uses NAT port-forward `127.0.0.1:2221 -> 22` (`enp0s3`) with `enp0s8` on `bramble-lan`.
+- **Provision fresh Bramble VMs from `Downloads/bramble-x86_64.img`:**
+  ```powershell
+  python -u tests/vbox/vbox_lab.py provision bramble-r1 10.100.0.11 --eth1-intnet bramble-p2p --eth3-intnet bramble-lan --recreate
+  python -u tests/vbox/vbox_lab.py provision bramble-r2 10.100.0.12 --eth1-intnet bramble-p2p --eth3-intnet bramble-lan --recreate
+  ```
+- **Run the automated suite (restores clean `baseline` snapshots before every test):**
+  ```powershell
+  python -u tests/vbox/test_suite.py
+  ```

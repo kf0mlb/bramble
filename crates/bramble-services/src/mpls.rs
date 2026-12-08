@@ -9,7 +9,7 @@ use std::time::Duration;
 use bramble_config::Config;
 use bramble_config::schema::SyslogLevel;
 
-use crate::routing_proto::{DynamicRoutingStatus, LdpPeerStatus, MplsLabelStatus};
+use crate::routing_proto::{DynamicRoutingStatus, LdpPeerStatus, MplsLabelStatus, parse_v4_cidr};
 use crate::syslog::LogRingBuffer;
 
 pub const LDP_PORT: u16 = 646;
@@ -689,7 +689,32 @@ pub async fn run_mpls_ldp_daemon(
         logger.log(SyslogLevel::Warning, "mpls", "failed to bind LDP UDP/646");
         return;
     };
-    let _ = udp.join_multicast_v4(LDP_ALL_ROUTERS_V4, Ipv4Addr::UNSPECIFIED);
+    let _ = udp.set_multicast_loop_v4(false);
+
+    let mut mpls_if_ips: Vec<Ipv4Addr> = Vec::new();
+    for ifn in &mpls.interface {
+        if let Some(eth) = config.interfaces.ethernet.get(ifn) {
+            for addr in &eth.address {
+                if let Some((ip, _)) = parse_v4_cidr(addr)
+                    && !mpls_if_ips.contains(&ip)
+                {
+                    mpls_if_ips.push(ip);
+                }
+            }
+        }
+    }
+    if mpls_if_ips.is_empty()
+        && let Some(ta) = transport_addr
+    {
+        mpls_if_ips.push(ta);
+    }
+    if mpls_if_ips.is_empty() {
+        let _ = udp.join_multicast_v4(LDP_ALL_ROUTERS_V4, Ipv4Addr::UNSPECIFIED);
+    } else {
+        for &ip in &mpls_if_ips {
+            let _ = udp.join_multicast_v4(LDP_ALL_ROUTERS_V4, ip);
+        }
+    }
 
     let mut msg_id = 1u32;
     let mut buf = [0u8; 2048];
@@ -709,6 +734,15 @@ pub async fn run_mpls_ldp_daemon(
                     }],
                 });
                 msg_id = msg_id.wrapping_add(1).max(1);
+                #[cfg(target_os = "linux")]
+                if !mpls_if_ips.is_empty() {
+                    let sock_ref = socket2::SockRef::from(&udp);
+                    for &if_ip in &mpls_if_ips {
+                        let _ = sock_ref.set_multicast_if_v4(&if_ip);
+                        let _ = udp.send_to(&hello, (LDP_ALL_ROUTERS_V4, LDP_PORT)).await;
+                    }
+                    continue;
+                }
                 let _ = udp.send_to(&hello, (LDP_ALL_ROUTERS_V4, LDP_PORT)).await;
             }
             recv = udp.recv_from(&mut buf) => {

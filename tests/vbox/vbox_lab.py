@@ -202,7 +202,7 @@ class BrambleRouter:
             lines.append("commit")
         if save:
             lines.append("save")
-        lines.extend(["exit", "exit"])
+        lines.extend(["exit discard", "exit"])
         payload = "\n".join(lines) + "\n"
         cmd = [
             "ssh",

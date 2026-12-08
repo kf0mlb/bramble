@@ -268,12 +268,31 @@ fn build_ruleset_batch<'a>(
     if plan.wan_bogon_protection {
         add_wan_bogon_protection(&mut batch, &forward_chain, plan)?;
     }
+    for lan_iface in &plan.hairpin_lan_interfaces {
+        let mut r = Rule::new(&forward_chain);
+        r.add_expr(&nft_expr!(meta oifname));
+        r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(lan_iface)?.as_slice()));
+        r.add_expr(&nft_expr!(ct status));
+        r.add_expr(&Bitwise::new(
+            &ConntrackStatus::DST_NAT.bits().to_ne_bytes()[..],
+            &[0u8; 4][..],
+        ));
+        r.add_expr(&Cmp::new(CmpOp::Neq, &[0u8; 4][..]));
+        r.add_expr(&Verdict::Accept);
+        batch.add(&r, MsgType::Add);
+    }
+    let defined_chains: std::collections::HashSet<&str> = plan
+        .zone_chains
+        .iter()
+        .map(|zc| zc.chain_name.as_str())
+        .collect();
     for (iif, from_z) in &plan.iface_to_zone {
         for (oif, to_z) in &plan.iface_to_zone {
-            if from_z == to_z {
+            let cname = format!("zone_{from_z}_to_{to_z}");
+            if from_z == to_z && !defined_chains.contains(cname.as_str()) {
                 continue;
             }
-            let target = cstr(&format!("zone_{from_z}_to_{to_z}"))?;
+            let target = cstr(&cname)?;
             let mut r = Rule::new(&forward_chain);
             r.add_expr(&nft_expr!(meta iifname));
             r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(iif)?.as_slice()));
