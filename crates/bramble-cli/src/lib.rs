@@ -3,11 +3,13 @@
 pub mod api;
 pub mod backup;
 pub mod diag;
+pub(crate) mod highlight;
 pub mod speedtest;
 pub mod ssh;
 pub mod sysmon;
 pub mod traffic;
 
+use std::borrow::Cow;
 use std::fmt::Write;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -26,7 +28,7 @@ use chrono_tz::Tz;
 use rustyline::completion::Completer;
 use rustyline::config::CompletionType;
 use rustyline::error::ReadlineError;
-use rustyline::highlight::Highlighter;
+use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::Hinter;
 use rustyline::validate::Validator;
 use rustyline::{Config as RustyConfig, Context, Editor, Helper};
@@ -1904,13 +1906,43 @@ pub fn prompt(config: &Config, mode: Mode) -> String {
 #[derive(Clone)]
 struct BrambleHelper {
     state: Arc<Mutex<ShellState>>,
+    last_complete_prefix: Arc<Mutex<String>>,
 }
 
 impl Helper for BrambleHelper {}
 impl Hinter for BrambleHelper {
     type Hint = String;
 }
-impl Highlighter for BrambleHelper {}
+impl Highlighter for BrambleHelper {
+    fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
+        if !color_enabled() || line.is_empty() {
+            return Cow::Borrowed(line);
+        }
+        let guard = self.state.lock().expect("shell state lock");
+        Cow::Owned(highlight::highlight_line(&guard, line))
+    }
+
+    fn highlight_candidate<'c>(
+        &self,
+        candidate: &'c str,
+        _completion: CompletionType,
+    ) -> Cow<'c, str> {
+        if !color_enabled() || candidate.is_empty() {
+            return Cow::Borrowed(candidate);
+        }
+        let prefix = self
+            .last_complete_prefix
+            .lock()
+            .expect("complete prefix lock")
+            .clone();
+        let guard = self.state.lock().expect("shell state lock");
+        Cow::Owned(highlight::highlight_candidate(&guard, &prefix, candidate))
+    }
+
+    fn highlight_char(&self, _line: &str, _pos: usize, kind: CmdKind) -> bool {
+        color_enabled() && kind != CmdKind::MoveCursor
+    }
+}
 impl Validator for BrambleHelper {}
 
 impl Completer for BrambleHelper {
@@ -1923,6 +1955,9 @@ impl Completer for BrambleHelper {
         _ctx: &Context<'_>,
     ) -> rustyline::Result<(usize, Vec<String>)> {
         let before = &line[..pos];
+        if let Ok(mut last) = self.last_complete_prefix.lock() {
+            *last = before.to_owned();
+        }
         let ends_with_space = before.ends_with(char::is_whitespace);
         let mut parts: Vec<String> = before.split_whitespace().map(str::to_owned).collect();
         let current = if ends_with_space {
@@ -2293,6 +2328,7 @@ pub fn run_repl(
         let state = Arc::new(Mutex::new(shell));
         let helper = BrambleHelper {
             state: Arc::clone(&state),
+            last_complete_prefix: Arc::new(Mutex::new(String::new())),
         };
 
         let rl_cfg = RustyConfig::builder()
@@ -2470,6 +2506,8 @@ pub(crate) fn colorize_output(out: &str) -> String {
             colored.push_str("\x1b[31m");
             colored.push_str(body);
             colored.push_str("\x1b[0m");
+        } else if let Some(help_line) = highlight::colorize_help_line(body) {
+            colored.push_str(&help_line);
         } else {
             let line_colored = body
                 .replace(" up ", " \x1b[32mup\x1b[0m ")

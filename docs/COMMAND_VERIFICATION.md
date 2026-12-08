@@ -321,7 +321,7 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
   - [x] BGP TCP MD5 (`RFC 2385`) & TCP-AO (`RFC 5925`): verify authenticated sessions establish with matching keys and redact `password` / `tcp-ao-key` on all read paths — TCP MD5 + redaction verified 2026-12-08 live via `frr_bgp_rfc` (FRR 10.3 `bgpd`)
   - [x] IPv6 Policy-Based Routing (`set routing table <id> route <v6-cidr> next-hop ...`, `set routing policy rule <n> source <v6-cidr>`, `table <id>`) — verified 2026-12-08 live via `svc_telemetry_reflector_v6pbr`
   - [x] Cross-session `commit-confirm`: run `commit-confirm 2` in SSH session A, disconnect, confirm in SSH session B with `bramble> confirm` — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
-  - [ ] Web UI Bramble Orchid palette + Light/Dark theme switcher (header & login screen)
+  - [x] Web UI Bramble Orchid palette + Light/Dark theme switcher (header & login screen) — verified visually 2026-12-08 on live hardware (`zimabramble`)
 
 ## 19. Milestone 14 (0.14.0) — Extended Open-Standard (RFC) Routing Suite
 - **Unit Tests (Batch 1):** `[x]` `ripng_packet_codec_and_next_hop_rte_roundtrip`, `ripng_rfc2080_next_hop_poison_reverse_and_holddown`, `mldv2_codec_checksum_and_proxy_table`, `pim_sm_bsr_rfc5059_codec_election_and_rp_hash`, `ripng_mld_proxy_and_pim_bsr_set_validate_render_and_delete`
