@@ -1031,9 +1031,19 @@ fn step_ospf_dd(
             send_dd_ack = Some((0x00, dd.seq, db.headers()));
         } else {
             rfc_st.is_master = true;
+            if rfc_st.dd_seq == 0 {
+                rfc_st.dd_seq = 1;
+            }
+            if *state == OspfNbrState::TwoWay {
+                *state = OspfNbrState::ExStart;
+            }
             send_dd_ack = Some((0x07, rfc_st.dd_seq, Vec::new()));
         }
     } else {
+        let was_exstart = matches!(*state, OspfNbrState::TwoWay | OspfNbrState::ExStart);
+        if was_exstart && router_id > nbr_rid {
+            rfc_st.is_master = true;
+        }
         for h in &dd.headers {
             let need = db
                 .lsas
@@ -1044,7 +1054,7 @@ fn step_ospf_dd(
             }
         }
         let was_full = *state == OspfNbrState::Full;
-        if (dd.flags & 0x02) == 0 && need_lsr.is_empty() {
+        if !was_exstart && (dd.flags & 0x02) == 0 && need_lsr.is_empty() {
             *state = OspfNbrState::Full;
             reached_full = !was_full;
         } else if !need_lsr.is_empty() {
@@ -1058,6 +1068,11 @@ fn step_ospf_dd(
             // (including the final packet with M=0) by echoing dd.seq with I=0, M=0, MS=0.
             rfc_st.dd_seq = dd.seq;
             send_dd_ack = Some((0x00, dd.seq, Vec::new()));
+        } else if was_exstart {
+            // Per RFC 2328 §10.6, Master has just completed ExStart negotiation and must
+            // send its own DD summary (I=0, M=0, MS=1) with dd_seq + 1.
+            rfc_st.dd_seq = rfc_st.dd_seq.wrapping_add(1);
+            send_dd_ack = Some((0x01, rfc_st.dd_seq, db.headers()));
         } else if (dd.flags & 0x02) != 0 {
             rfc_st.dd_seq = rfc_st.dd_seq.wrapping_add(1);
             send_dd_ack = Some((0x01, rfc_st.dd_seq, Vec::new()));
@@ -2603,6 +2618,111 @@ mod tests {
         let out3 = step_ospf_dd(our_rid, master_rid, &final_dd, &db, &mut rfc_st, &mut state);
         assert!(!out3.reached_full);
         assert_eq!(out3.send_dd_ack, Some((0x00, 101, Vec::new())));
+    }
+
+    #[test]
+    fn dd_master_slave_both_reach_full() {
+        let r1_rid = Ipv4Addr::new(1, 1, 1, 1);
+        let r2_rid = Ipv4Addr::new(2, 2, 2, 2);
+        let db1 = OspfLsdb::default();
+        let db2 = OspfLsdb::default();
+        let mut st1 = OspfNbrRfcState {
+            dd_seq: 1,
+            ..Default::default()
+        };
+        let mut st2 = OspfNbrRfcState {
+            dd_seq: 10,
+            ..Default::default()
+        };
+        let mut state1 = OspfNbrState::ExStart;
+        let mut state2 = OspfNbrState::ExStart;
+
+        // 1. R2 (higher RID) sends ExStart (I=1, M=1, MS=1, seq=10) to R1.
+        let r2_exstart = OspfDdParsed {
+            flags: 0x07,
+            seq: 10,
+            headers: Vec::new(),
+        };
+        let out1 = step_ospf_dd(r1_rid, r2_rid, &r2_exstart, &db1, &mut st1, &mut state1);
+        assert!(!st1.is_master);
+        assert_eq!(state1, OspfNbrState::Exchange);
+        let (f1, s1, h1) = out1.send_dd_ack.expect("slave must reply to ExStart");
+        assert_eq!((f1, s1), (0x00, 10));
+
+        // 2. R2 (Master) receives R1's ExStart reply and must send its own DD (I=0, M=0, MS=1, seq=11).
+        let r1_reply = OspfDdParsed {
+            flags: f1,
+            seq: s1,
+            headers: h1,
+        };
+        let out2 = step_ospf_dd(r2_rid, r1_rid, &r1_reply, &db2, &mut st2, &mut state2);
+        assert!(st2.is_master);
+        assert_eq!(state2, OspfNbrState::Exchange);
+        let (f2, s2, h2) = out2.send_dd_ack.expect("master must send Exchange DD");
+        assert_eq!((f2, s2), (0x01, 11));
+
+        // 3. R1 (Slave) receives R2's DD, transitions to Full, and ACKs seq=11.
+        let r2_dd = OspfDdParsed {
+            flags: f2,
+            seq: s2,
+            headers: h2,
+        };
+        let out3 = step_ospf_dd(r1_rid, r2_rid, &r2_dd, &db1, &mut st1, &mut state1);
+        assert_eq!(state1, OspfNbrState::Full);
+        assert!(out3.reached_full);
+        let (f3, s3, h3) = out3.send_dd_ack.expect("slave must ACK final Master DD");
+        assert_eq!((f3, s3), (0x00, 11));
+
+        // 4. R2 (Master) receives R1's final ACK, transitions to Full, and sends nothing more.
+        let r1_ack = OspfDdParsed {
+            flags: f3,
+            seq: s3,
+            headers: h3,
+        };
+        let out4 = step_ospf_dd(r2_rid, r1_rid, &r1_ack, &db2, &mut st2, &mut state2);
+        assert_eq!(state2, OspfNbrState::Full);
+        assert!(out4.reached_full);
+        assert!(out4.send_dd_ack.is_none());
+    }
+
+    #[test]
+    fn dd_master_in_twoway_receives_slave_exstart_reaches_full() {
+        // Reproduces staggered WaitTimer: R1 (1.1.1.1) enters ExStart first and sends 0x07
+        // while R2 (2.2.2.2) is still in TwoWay.
+        let r1_rid = Ipv4Addr::new(1, 1, 1, 1);
+        let r2_rid = Ipv4Addr::new(2, 2, 2, 2);
+        let db1 = OspfLsdb::default();
+        let db2 = OspfLsdb::default();
+        let mut st1 = OspfNbrRfcState {
+            dd_seq: 1,
+            ..Default::default()
+        };
+        let mut st2 = OspfNbrRfcState::default();
+        let mut state1 = OspfNbrState::ExStart;
+        let mut state2 = OspfNbrState::TwoWay;
+
+        let r1_exstart = OspfDdParsed { flags: 0x07, seq: 1, headers: Vec::new() };
+        let o_r2_1 = step_ospf_dd(r2_rid, r1_rid, &r1_exstart, &db2, &mut st2, &mut state2);
+        assert!(st2.is_master);
+        assert_eq!(state2, OspfNbrState::ExStart);
+        let (f, s, h) = o_r2_1.send_dd_ack.expect("R2 must send Master ExStart");
+        assert_eq!(f, 0x07);
+
+        let o_r1_1 = step_ospf_dd(r1_rid, r2_rid, &OspfDdParsed { flags: f, seq: s, headers: h }, &db1, &mut st1, &mut state1);
+        assert_eq!(state1, OspfNbrState::Exchange);
+        let (f, s, h) = o_r1_1.send_dd_ack.expect("R1 must reply as Slave");
+
+        let o_r2_2 = step_ospf_dd(r2_rid, r1_rid, &OspfDdParsed { flags: f, seq: s, headers: h }, &db2, &mut st2, &mut state2);
+        let (f, s, h) = o_r2_2.send_dd_ack.expect("R2 must send Master Exchange DD");
+        assert_eq!(f, 0x01);
+
+        let o_r1_2 = step_ospf_dd(r1_rid, r2_rid, &OspfDdParsed { flags: f, seq: s, headers: h }, &db1, &mut st1, &mut state1);
+        assert_eq!(state1, OspfNbrState::Full);
+        let (f, s, h) = o_r1_2.send_dd_ack.expect("R1 must ACK final Master DD");
+
+        let o_r2_3 = step_ospf_dd(r2_rid, r1_rid, &OspfDdParsed { flags: f, seq: s, headers: h }, &db2, &mut st2, &mut state2);
+        assert_eq!(state2, OspfNbrState::Full);
+        assert!(o_r2_3.send_dd_ack.is_none());
     }
 
     /// Build a config with one OSPF area covering `network`, and the given interface addresses.
