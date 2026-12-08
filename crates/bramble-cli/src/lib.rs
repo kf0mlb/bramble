@@ -2716,7 +2716,7 @@ fn show_conntrack() -> Result<String, String> {
     }
 }
 
-fn exec_power(restart: bool) -> Result<String, String> {
+pub(crate) fn exec_power(restart: bool) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
         unsafe {

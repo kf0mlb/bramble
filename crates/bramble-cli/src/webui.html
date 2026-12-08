@@ -1694,8 +1694,12 @@ async function renderTab() {
       const syslogHosts = Object.entries((sys.syslog || {}).host || {});
       const apiCfg = ((cfg && cfg.service) || {}).api || {};
       const acmeSt = await api('/api/v1/acme').catch(() => null);
-      window._sysCfg = sys; window._apiCfg = apiCfg; window._acmeSt = acmeSt; window._syslogHosts = Object.fromEntries(syslogHosts);
-      c.innerHTML = pageDesc('Manage router hostname, NTP/timezone, SSH, Web API & ACME TLS certificates, login users, banners, and remote syslog.')
+      const imgSt = await api('/api/v1/system/image').catch(() => null);
+      window._sysCfg = sys; window._apiCfg = apiCfg; window._acmeSt = acmeSt; window._imgSt = imgSt; window._syslogHosts = Object.fromEntries(syslogHosts);
+      const pendingHtml = imgSt && imgSt.pending
+        ? `<div style="margin-top:8px;padding:8px 10px;border-radius:6px;background:var(--accent-bg,rgba(206,129,248,0.12));border:1px solid var(--accent);display:flex;align-items:center;justify-content:space-between;gap:10px"><span><b>Pending Upgrade:</b> ${esc(imgSt.pending.version || 'staged')} flashed to <b>Slot ${esc(imgSt.pending.target_slot)}</b> — reboot to activate.</span><button class="sm danger" onclick="openRebootModal()">Reboot Now</button></div>`
+        : '';
+      c.innerHTML = pageDesc('Manage router hostname, NTP/timezone, SSH, Web API & ACME TLS certificates, A/B firmware updates, system power, login users, banners, and remote syslog.')
         + `<div class="card">
           ${cardHdr('System Identity, NTP, SSH &amp; Web API', `<button class="icon-btn" title="System Global Settings" onclick="openSysModal()">&#x270E;</button><button class="sm primary" onclick="openBannerModal()">Banners</button><button class="sm primary" onclick="openApiModal()">Web API</button><button class="sm primary" onclick="openAcmeModal()">ACME TLS</button>`)}
           <div style="color:var(--muted);line-height:1.8">
@@ -1703,6 +1707,13 @@ async function renderTab() {
             <b>NTP Servers:</b> ${esc((sys.ntp?.servers||[]).join(', ')||'none')} | <b>SSH Port:</b> ${sys.ssh?.port||22}<br/>
             <b>Web API:</b> ${apiCfg.enable?'enabled':'disabled'} on ${esc(apiCfg.listen_address||'0.0.0.0')}:${apiCfg.port||8443}<br/>
             <b>ACME TLS:</b> ${apiCfg.acme?.enable ? `enabled (${esc((apiCfg.acme.domain||[]).join(', ')||'-')}) — ${acmeSt?.has_certificate ? '<span style="color:var(--ok)">cert active</span>' : 'pending'}${acmeSt?.last_error ? ` (${esc(acmeSt.last_error)})` : ''}` : 'disabled'}
+          </div>
+        </div>
+        <div class="card">
+          ${cardHdr('Firmware Update (A/B) &amp; System Power', `<button class="sm primary" onclick="openUpgradeModal()">Upload A/B Update (.tar.gz)</button><button class="sm danger" onclick="openRebootModal()">Reboot Router</button>`)}
+          <div style="color:var(--muted);line-height:1.8">
+            <b>Running Version:</b> ${esc(imgSt?.version || '-')} | <b>Active Slot:</b> Slot ${esc(imgSt?.active_slot || '-')} | <b>Inactive Target Slot:</b> Slot ${esc(imgSt?.inactive_slot || '-')}
+            ${pendingHtml}
           </div>
         </div>
         <div class="card">
@@ -3512,6 +3523,144 @@ function openSyslogModal(hostKey = '') {
     toast(`Staged syslog host ${h}`);
     await renderTab();
   });
+}
+
+function openUpgradeModal() {
+  const img = window._imgSt || {};
+  document.getElementById('modal-title').textContent = 'Upload A/B Firmware Update (.tar.gz)';
+  document.getElementById('modal-body').innerHTML = `
+    <div style="color:var(--muted);font-size:12px;margin-bottom:10px">
+      Flashes a Bramble <code>.tar.gz</code> update bundle to the inactive slot (<b>Slot ${esc(img.inactive_slot || '?')}</b>) with SHA-256 manifest verification. Active <b>Slot ${esc(img.active_slot || '?')}</b> remains untouched for automatic fallback.
+    </div>
+    <div class="modal-grid">
+      <div class="modal-field full">
+        <label for="m-upg-file">Update Bundle (.tar.gz)</label>
+        <input id="m-upg-file" type="file" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" />
+      </div>
+      <div class="modal-field full">
+        <label for="m-upg-sha">Expected Bundle SHA-256 (optional, 64 hex chars)</label>
+        <input id="m-upg-sha" placeholder="Leave blank to verify via embedded manifest.json only" />
+      </div>
+    </div>
+    <div id="m-upg-prog-wrap" style="display:none;margin-top:12px">
+      <div style="height:8px;background:var(--border);border-radius:4px;overflow:hidden">
+        <div id="m-upg-bar" style="height:100%;width:0%;background:var(--accent);transition:width 0.15s"></div>
+      </div>
+      <div id="m-upg-status" style="color:var(--muted);font-size:12px;margin-top:6px"></div>
+    </div>
+    <div id="modal-err" style="color:var(--err);font-size:12px;margin-top:8px"></div>`;
+  document.getElementById('modal-foot').innerHTML =
+    `<button id="m-upg-cancel" onclick="closeModal()">Cancel</button><button id="m-upg-go" class="primary" onclick="startFirmwareUpload()">Upload &amp; Flash</button>`;
+  _modalSave = null;
+  document.getElementById('modal-overlay').classList.remove('hidden');
+}
+
+function startFirmwareUpload() {
+  const fileInput = document.getElementById('m-upg-file');
+  const errEl = document.getElementById('modal-err');
+  const progWrap = document.getElementById('m-upg-prog-wrap');
+  const bar = document.getElementById('m-upg-bar');
+  const statusEl = document.getElementById('m-upg-status');
+  const goBtn = document.getElementById('m-upg-go');
+  const cancelBtn = document.getElementById('m-upg-cancel');
+  if (errEl) errEl.textContent = '';
+  const file = fileInput && fileInput.files && fileInput.files[0];
+  if (!file) {
+    if (errEl) errEl.textContent = 'Error: Select a .tar.gz update bundle first.';
+    return;
+  }
+  const sha = val('m-upg-sha');
+  let url = '/api/v1/system/upgrade';
+  if (sha) url += '?sha256=' + encodeURIComponent(sha);
+
+  progWrap.style.display = 'block';
+  bar.style.width = '0%';
+  statusEl.textContent = `Uploading ${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MB)...`;
+  if (goBtn) goBtn.disabled = true;
+  if (cancelBtn) cancelBtn.disabled = true;
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', url, true);
+  if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.upload.onprogress = (ev) => {
+    if (ev.lengthComputable && ev.total > 0) {
+      const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+      bar.style.width = pct + '%';
+      statusEl.textContent = pct < 100
+        ? `Uploading ${file.name}: ${pct}% (${(ev.loaded / (1024 * 1024)).toFixed(1)} / ${(ev.total / (1024 * 1024)).toFixed(1)} MB)`
+        : 'Upload complete — verifying SHA-256 & flashing inactive A/B slot...';
+    }
+  };
+  xhr.onload = async () => {
+    if (cancelBtn) cancelBtn.disabled = false;
+    let data = {};
+    try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+    if (xhr.status >= 200 && xhr.status < 300) {
+      bar.style.width = '100%';
+      const ver = data.version || 'update';
+      const vml = ((data.vmlinuz_bytes || 0) / (1024 * 1024)).toFixed(1);
+      const init = ((data.initramfs_bytes || 0) / (1024 * 1024)).toFixed(1);
+      statusEl.innerHTML = `<span style="color:var(--ok)">Flashed <b>${esc(ver)}</b> to <b>Slot ${esc(data.target_slot || '?')}</b> (vmlinuz ${vml} MB, initramfs ${init} MB). Reboot to activate.</span>`;
+      document.getElementById('modal-foot').innerHTML =
+        `<button onclick="closeModal()">Later</button><button class="danger" onclick="openRebootModal()">Reboot Now</button>`;
+      toast(`Flashed ${ver} to Slot ${data.target_slot || '?'}`);
+      await renderTab();
+    } else {
+      if (goBtn) goBtn.disabled = false;
+      const msg = data.error || xhr.statusText || `HTTP ${xhr.status}`;
+      statusEl.textContent = 'Upgrade failed.';
+      if (errEl) errEl.textContent = 'Error: ' + msg;
+      toast('Upgrade error: ' + msg);
+    }
+  };
+  xhr.onerror = () => {
+    if (goBtn) goBtn.disabled = false;
+    if (cancelBtn) cancelBtn.disabled = false;
+    statusEl.textContent = 'Upload failed.';
+    if (errEl) errEl.textContent = 'Error: Network error while uploading firmware bundle.';
+  };
+  xhr.send(file);
+}
+
+function openRebootModal() {
+  document.getElementById('modal-title').textContent = 'Reboot Router';
+  document.getElementById('modal-body').innerHTML = `
+    <div style="color:var(--muted);line-height:1.6">
+      Are you sure you want to reboot this router now? Active network traffic, SSH sessions, and Web UI connections will be interrupted until the router finishes restarting.
+    </div>
+    <div id="modal-err" style="color:var(--err);font-size:12px;margin-top:8px"></div>`;
+  document.getElementById('modal-foot').innerHTML =
+    `<button onclick="closeModal()">Cancel</button><button class="danger" onclick="triggerReboot()">Confirm Reboot</button>`;
+  _modalSave = null;
+  document.getElementById('modal-overlay').classList.remove('hidden');
+}
+
+async function triggerReboot() {
+  const errEl = document.getElementById('modal-err');
+  if (errEl) errEl.textContent = '';
+  try {
+    await api('/api/v1/system/reboot', { method: 'POST', body: '{}' });
+    document.getElementById('modal-title').textContent = 'Rebooting Router...';
+    document.getElementById('modal-body').innerHTML =
+      `<div style="color:var(--muted);line-height:1.6">Reboot initiated. Waiting for Bramble to come back online...</div>`;
+    document.getElementById('modal-foot').innerHTML = `<button onclick="closeModal()">Close</button>`;
+    toast('Router is rebooting...');
+    const poll = setInterval(async () => {
+      try {
+        const res = await fetch('/api/v1/system/image', {
+          headers: token ? { Authorization: 'Bearer ' + token } : {},
+        });
+        if (res.ok || res.status === 401) {
+          clearInterval(poll);
+          location.reload();
+        }
+      } catch (_) {}
+    }, 3000);
+  } catch (e) {
+    if (errEl) errEl.textContent = 'Error: ' + e.message;
+    toast('Reboot error: ' + e.message);
+  }
 }
 
 async function runDiag(tool) {
