@@ -346,6 +346,8 @@ pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<()
     let _ = std::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n");
     let _ = std::fs::write("/proc/sys/net/ipv6/conf/all/forwarding", b"1\n");
     let _ = std::fs::write("/proc/sys/net/netfilter/nf_conntrack_acct", b"1\n");
+    let _ = std::fs::write("/proc/sys/net/bridge/bridge-nf-call-iptables", b"0\n");
+    let _ = std::fs::write("/proc/sys/net/bridge/bridge-nf-call-ip6tables", b"0\n");
 
     let bond_members: HashSet<&str> = config
         .interfaces

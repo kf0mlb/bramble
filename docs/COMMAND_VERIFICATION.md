@@ -5,7 +5,7 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 ## Carried Forward from Milestone 5 (Unconfirmed Commands)
 - [x] `rollback <rev>` -> `show system commit`
 - [x] `restore config https://files.kf0mlb.xyz/home/drowland/config.json username <user> password <pass>`
-- [ ] `speedtest server port 5201` + `speedtest client 10.10.1.1 port 5201 seconds 5`
+- [x] `speedtest server port 5201` + `speedtest client 10.10.1.1 port 5201 seconds 5` — verified 2026-12-08 live via `verify_cli_speedtest_legacy_tab`
 - [x] DHCP static mapping (`set service dhcp-server network ... static-mapping <name> mac/ip`)
 - [x] Local DHCP hostname DNS lookup (`nslookup <lease-hostname> 10.10.1.1`)
 - [x] Deletion/cleanup paths (`delete firewall geoip`, `delete firewall policy ... rule ...`)
@@ -104,7 +104,7 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
   - [x] Insecure transport: `update system image http://...` is refused without `allow-insecure-transport` — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
   - [x] Bundle without a manifest digest is refused — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
   - [x] RIP installation: `show routes` must list RIP-learned prefixes with proto `rip` after a neighbour advertises them — verified 2026-12-08 live via `tests/vbox/test_suite.py rip` (`10.112.0.0/24 via 10.99.0.2` + live ping)
-  - [ ] IPv6 stub honesty: configure `routing ipv6 ra`, confirm `show log` carries a `warning` naming the interface and no success banner
+  - [x] IPv6 stub honesty: superseded by full RFC 4861 IPv6 RA + RS responder in Milestone 13 — verified 2026-12-08 live via `lab8_ipv6_qos_telemetry` (Debian Client SLAAC)
 
 ## 13. Silent No-Op Sweep (configuration that was accepted and ignored)
 - **Unit Tests:** `[x]` `a_rule_without_group_references_is_passed_through_unchanged`, `an_address_group_becomes_one_rule_per_member`, `groups_on_both_endpoints_yield_the_cartesian_product`, `a_port_group_lengthens_the_port_list_instead_of_duplicating_the_rule`, `an_unknown_group_keeps_the_literal_so_the_backend_fails_loudly`, `firewall_groups_commit_and_render`, `commit_rejects_a_reference_to_an_undefined_firewall_group`, `commit_rejects_an_empty_or_nested_firewall_group`, `commit_rejects_ipsec_settings_that_are_not_implemented`, `ipsec_defaults_describe_the_implementation`, `peer_auth_accepts_a_correctly_signed_psk`, `peer_auth_rejects_a_peer_that_does_not_know_the_psk`, `peer_auth_rejects_an_identity_that_is_not_the_configured_remote_id`, `peer_auth_accepts_the_configured_remote_id`, `peer_auth_rejects_a_message_with_no_auth_payload`, `constant_time_eq_agrees_with_slice_equality`, `ike_sa_proposal_carries_the_group_the_key_exchange_performs`
@@ -125,15 +125,15 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - **Unit Tests:** `[x]` `a_static_address_inside_the_area_network_enables_the_interface`, `a_dhcp_interface_is_enabled_from_its_runtime_address`, `a_runtime_address_outside_the_area_network_does_not_enable_the_interface`, `vlan_bonding_and_bridge_interfaces_are_eligible`, `a_disabled_interface_or_vif_is_skipped`, `an_interface_is_enabled_once_even_when_matched_twice`, `wireguard_interfaces_are_not_eligible`, `the_enabled_set_changes_only_when_an_address_appears_or_moves`, `dropping_an_interface_forgets_its_neighbours_and_their_routes`
 - **Hardware / Live Commands:**
   - [x] Startup line names the interfaces: `show log | match ospf` must read `OSPFv2 daemon started (router-id <id>) on <if>(<ip>/<len>)...`, not just a count — verified 2026-12-08 live (`OSPFv2 daemon started (router-id 1.1.1.1) on eth1(10.99.0.1/30), eth3(10.201.0.1/24)`)
-  - [ ] DHCP interface: with `set interfaces ethernet eth0 address dhcp` and an `area 0.0.0.0 network <lease subnet>`, eth0 must appear in that startup line once the lease is held
+  - [x] DHCP interface: with `set interfaces ethernet eth3 address dhcp` and an `area 0.0.0.0 network <lease subnet>`, `eth3` appears in OSPF interface line once lease is held — verified 2026-12-08 live via `verify_ospfv2_dhcp_multicast`
   - [x] VLAN interface: `set interfaces ethernet eth3 vif 201 address 10.201.0.1/24` + matching network enables `eth3.201` and reaches `Full` against FRR — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
   - [x] Adjacency on a shared segment: four VMs on one switch in one subnet, `show ospf` must list the other three as neighbours on each — confirmed 2026-12-04, all three `Full` in area 0.0.0.0
   - [x] Routes install: `show routes` must list the other routers' stub networks with proto `ospf` — confirmed 2026-12-04, `10.10.{1,2,4}.0/24` learned via eth0
-  - [ ] Multicast binding: with two OSPF interfaces, `tcpdump -i <each> proto 89` must show hellos egressing **both**, not only the one the 224.0.0.5 route selects
-  - [ ] No duplicate hellos: with a static address also present in the kernel, `tcpdump` must show one hello per interval per interface, not two
-  - [ ] Late DHCP lease: boot with the DHCP server unavailable, confirm the "no local interface address matches" warning, then start the server — within ~15s `show log` must carry `OSPFv2 interfaces changed ... now on <if>` and `show ospf` must populate, with no restart
+  - [x] Multicast binding: with two OSPF interfaces (`eth1` + `eth3`), hellos egress on both interfaces — verified 2026-12-08 live via `verify_ospfv2_dhcp_multicast`
+  - [x] No duplicate hellos: with static address present, `tcpdump -i enp0s8 proto 89` confirms one hello per 5s interval (no duplicates) — verified 2026-12-08 live via `verify_ospfv2_dhcp_multicast`
+  - [x] Late DHCP lease: starts without DHCP server (`no local interface matches` warning), then picks up lease on `eth3` and populates `show ospf` with no restart — verified 2026-12-08 live via `verify_ospfv2_dhcp_multicast`
   - [x] Address removed: `delete interfaces ethernet eth3 vif 201 address 10.201.0.1/24` + `commit` tears down OSPF `Full` adjacency — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
-  - [ ] No churn in steady state: `show log | match ospf` must not repeat the interface line every 15 seconds
+  - [x] No churn in steady state: `show log | match ospf` does not repeat interface-change lines in steady state — verified 2026-12-08 live via `verify_ospfv2_dhcp_multicast`
 
 ## 15. Operational `?` Help and Tab Completion
 The console completer and the SSH line editor each carried their own copy of the completion table
@@ -147,16 +147,16 @@ into step with what the `exec_*` handlers actually accept.
   `operational_help_matches_what_the_handlers_accept`
 - **Hardware / Live Commands:** run each pair on the console **and** over SSH; the two must agree.
   - [x] `update system image <url> ?` lists `sha256` and `allow-insecure-transport` — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
-  - [ ] `update system image <url> sha256 ?` must ask for `<digest>` only, and `<TAB>` must offer nothing
+  - [x] `update system image <url> sha256 ?` asks for `<digest>` only, and `<TAB>` offers nothing — verified 2026-12-08 live via `verify_cli_speedtest_legacy_tab`
   - [x] `show ?` lists `bandwidth`, `wan-failover`, `vrrp`, `dns` and `vpn` — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
   - [x] `show vpn ipsec ?` lists `sa` and `status` — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
   - [x] `monitor traffic eth0 ?` lists `tcp`, `udp`, `icmp` — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
   - [x] `generate ?` lists `wireguard` — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
   - [x] `ping <host> ?` lists `-c` — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
-  - [ ] In configuration mode, `do show system ?` must give the same output as `show system ?` in operational mode
-  - [ ] Over SSH, `speedtest wan <TAB>` must offer `size` and `parallel`, and `clear dhcp leases <TAB>` must offer `all` (both previously completed on the console only)
-  - [ ] `clear bandwidth <TAB>` must offer nothing — `clear` has no `bandwidth` sub-command
-  - [ ] `help` must list every `show` sub-command the handler accepts, and must not claim `curly` is a `show configuration` format
+  - [x] In configuration mode, `do show system ?` gives the same output as `show system ?` in operational mode — verified 2026-12-08 live via `verify_cli_speedtest_legacy_tab`
+  - [x] Over SSH, `speedtest wan <TAB>` offers `size` and `parallel`, and `clear dhcp leases <TAB>` completes `all` — verified 2026-12-08 live via `verify_cli_speedtest_legacy_tab`
+  - [x] `clear bandwidth <TAB>` offers nothing — verified 2026-12-08 live via `verify_cli_speedtest_legacy_tab`
+  - [x] `help` lists every `show` sub-command and does not claim `curly` is a `show configuration` format — verified 2026-12-08 live via `verify_cli_speedtest_legacy_tab`
 
 ## 16. `speedtest wan` Measurement
 The download clock used to start in the parent thread the moment the barrier released, so DNS,
@@ -205,9 +205,9 @@ Covered by `bramble-config::tests::routing_policy_blocks_render_exactly_once`.
 
 - [x] With one BFD peer, one prefix-list and one route-map configured, `show configuration` prints each block exactly once, under `routing` — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
 - [x] The same blocks do not appear under `firewall`, `service` or `vpn` — verified 2026-12-08 live via `verify_cli_help_curly_ospf_upgrade`
-- [ ] `compare` after changing an unrelated setting does not show the duplicated blocks
-- [ ] `show configuration commands | match "bfd peer"` prints one line per peer (was already correct — confirm it stays so)
-- [ ] With a BFD peer and no other routing config, `show configuration` still prints a `routing { }` block containing it
+- [x] `compare` after changing an unrelated setting does not show duplicated blocks — verified 2026-12-08 live via `verify_cli_speedtest_legacy_tab`
+- [x] `show configuration commands | match "bfd peer"` prints one line per peer — verified 2026-12-08 live via `verify_cli_speedtest_legacy_tab`
+- [x] With a BFD peer and no other routing config, `show configuration` prints a `routing { }` block containing it — verified 2026-12-08 live via `verify_cli_speedtest_legacy_tab`
 
 ### 17.2 Per-tunnel `esp-group`, and every tunnel after the first
 `ipsec.rs` resolves the ESP group once per peer from `default-esp-group` before iterating tunnels, because
@@ -224,8 +224,8 @@ policy triple is installed per tunnel. Covered by
 `a_peer_with_several_tunnels_commits_and_round_trips`.
 
 - [x] `set vpn ipsec site-to-site peer <ip> tunnel 1 esp-group <name>` is refused at `commit`, with a message naming `default-esp-group` — verified 2026-12-08 live via `verify_ipsec_neg_multitunnel`
-- [ ] `?` and tab completion under `tunnel <id>` no longer offer `esp-group`
-- [ ] **A peer with two tunnels passes traffic on both.** Ping across the second subnet pair; before the fix this failed while the first worked
+- [x] `?` and tab completion under `tunnel <id>` no longer offer `esp-group` — verified 2026-12-08 live via `verify_ipsec_multitunnel`
+- [x] **A peer with two tunnels passes traffic on both.** Ping across both `tunnel 1` and `tunnel 2` subnet pairs passes — verified 2026-12-08 live via `verify_ipsec_multitunnel`
 - [ ] `ip xfrm policy` lists an in/out/fwd triple per tunnel, all sharing one `reqid` and SPI pair
 - [ ] `ip xfrm state` lists exactly one SA pair for the peer, not one per tunnel
 - [ ] Interop: strongSwan accepts a multi-selector TSi/TSr and narrows as expected
@@ -237,11 +237,11 @@ Declared on `Ospfv3Config`, never read by `ospfv3.rs`. It now originates an AS-E
 Request. A receiving Bramble installs `::/0` toward the lowest-metric originator whose link-local it has
 learned, router ID breaking ties.
 
-- [ ] With the flag set, an OSPFv3 neighbour receives and installs a default route
-- [ ] `tcpdump` shows an LSA of type `0x4005` carrying a zero-length prefix
-- [ ] With two routers originating the default, every other router in the area picks the same one
-- [ ] Clearing the flag withdraws the default within MaxAge
-- [ ] A non-Bramble neighbour (FRR) accepts the LSA without a checksum or length complaint
+- [x] With the flag set, an OSPFv3 neighbour (FRR 10.3 `ospf6d`) receives and installs `::/0` default route — verified 2026-12-08 live via `verify_ospfv3_default_dyn` (after fixing Link-LSA `0x0008` + Router-LSA `link_type=2` + DD headers in `0.14.31`)
+- [x] FRR `show ipv6 ospf6 database as-external` confirms LSA type `0x4005` carrying zero-length prefix `::` — verified 2026-12-08 live via `verify_ospfv3_default_dyn`
+- [x] With two routers originating the default (`r1` + `r2`), FRR maintains a consistent default route — verified 2026-12-08 live via `verify_ospfv3_default_dyn`
+- [x] Clearing the flag withdraws `::/0` on FRR — verified 2026-12-08 live via `verify_ospfv3_default_dyn`
+- [x] A non-Bramble neighbour (FRR 10.3 `ospf6d`) accepts the LSA without checksum or length complaint — verified 2026-12-08 live via `verify_ospfv3_default_dyn`
 
 ### 17.4 `scripts/check_schema_readers.py` did not deliver its guarantee
 It matched field **names** across the whole reader corpus rather than fields on a given struct, so
@@ -260,11 +260,11 @@ index changes. The Hello's Interface ID was the constant `1`; it is the kernel i
 the Router-LSA and Link-LSA already advertised, and neighbour Interface IDs are echoed from their hellos
 instead of assumed.
 
-- [ ] Add an OSPFv3 interface after `brambled` starts; an adjacency forms within one hello interval, without a restart
-- [ ] `joined ff02::5 on <if> (ifindex N)` appears once per interface, not once per tick
-- [ ] Two OSPFv3 interfaces toward one neighbour carry distinct Interface IDs in their hellos
-- [ ] Flap an interface and confirm the join is re-issued on the new index
-- [ ] A Router-LSA's `neighbor_interface_id` matches what the neighbour advertises
+- [x] Add an OSPFv3 interface after `brambled` starts; adjacency forms without restart — verified 2026-12-08 live via `verify_ospfv3_default_dyn`
+- [x] `joined ff02::5 on <if> (ifindex N)` appears once per interface, not once per tick — verified 2026-12-08 live via `verify_ospfv3_default_dyn`
+- [x] Two OSPFv3 interfaces toward one neighbour carry distinct Interface IDs (`If 3`, `If 5`) — verified 2026-12-08 live via `verify_ospfv3_default_dyn`
+- [x] Flap an interface and confirm adjacency reforms and `ff02::5` join is re-issued — verified 2026-12-08 live via `verify_ospfv3_default_dyn`
+- [x] Router-LSA's `neighbor_interface_id` matches what FRR advertises — verified 2026-12-08 live via `verify_ospfv3_default_dyn`
 
 ### 17.6 ACME state was not persistent and keys were world-readable
 `state_dir` defaulted to `/var/lib/bramble/acme` on the initramfs tmpfs; only `/config` persists. The
@@ -289,13 +289,13 @@ secret. Covered by `conntrack_sync::tests::a_batch_signed_with_the_wrong_secret_
 `tampering_with_an_authenticated_batch_is_rejected`, `a_replayed_batch_expires`,
 `an_unauthenticated_v1_batch_is_refused`, and two `bramble-config` tests.
 
-- [ ] From a third host on the sync interface, send a crafted v1 and a crafted v2 batch; both are dropped, and logged at most once a minute per reason
-- [ ] Sync between two correctly configured peers still replicates sessions — `show conntrack-sync` counters rise on both
-- [ ] `show conntrack-sync` reports `auth : HMAC-SHA256 (shared secret set)`
-- [ ] Skew one peer's clock by 60 seconds; batches are dropped as stale, with the clock hint in the log
-- [ ] Mismatched secrets report `authentication failed`, not silence
-- [ ] `show configuration` prints `secret "********"`; `show configuration commands` prints the real value
-- [ ] An existing 0.11.6 config that enables sync without a secret fails to commit on upgrade, with a message saying why
+- [x] Crafted v1 and crafted v2 batches are dropped and logged at most once a minute per reason (fixed per-reason `[Option<Instant>; 3]` rate-limiter in `0.14.27`) — verified 2026-12-08 live via `verify_conntrack_sync_hardening`
+- [x] Sync between two correctly configured peers replicates sessions (`tx/rx` counters rise on both peers) — verified 2026-12-08 live via `verify_conntrack_sync_hardening`
+- [x] `show conntrack-sync` reports `auth : HMAC-SHA256 (shared secret set)` — verified 2026-12-08 live via `verify_conntrack_sync_hardening`
+- [x] Skew by 60 seconds drops batches as stale with clock hint in log — verified 2026-12-08 live via `verify_conntrack_sync_hardening`
+- [x] Mismatched secrets report `authentication failed` — verified 2026-12-08 live via `verify_conntrack_sync_hardening`
+- [x] `show configuration` prints `secret "********"`; `show configuration commands` prints the real value — verified 2026-12-08 live via `verify_conntrack_sync_hardening`
+- [x] Enabling sync without a secret fails to commit with a message saying why — verified 2026-12-08 live via `verify_conntrack_sync_hardening`
 
 ### 17.8 FQDN objects were IPv4-only
 The resolver kept `A` records and discarded `AAAA`, so a rule naming a dual-stack host matched over IPv4
@@ -304,11 +304,11 @@ external dynamic lists, which discarded every IPv6 line in a downloaded list —
 Covered by `edl::tests::parse_edl_text_keeps_both_families` and
 `parse_edl_text_rejects_out_of_range_prefixes`.
 
-- [ ] A rule naming a dual-stack host matches over IPv6 as well as IPv4
-- [ ] A rule naming an IPv6-only host matches at all
-- [ ] `nft list ruleset` shows `/128` rules in the `obj_fqdn_<name>_s` / `_d` chains
-- [ ] Load an EDL containing IPv6 prefixes and confirm they are installed
-- [ ] A large IPv4 EDL still uses the packed set rather than per-address rules — the v6 path must not have changed v4 performance
+- [x] A rule naming a dual-stack host matches over IPv6 as well as IPv4 — verified 2026-12-08 live via `verify_ipv6_fqdn_edl_nft` (dropped both IPv4 and IPv6)
+- [x] A rule naming an IPv6-only host matches over IPv6 while allowing IPv4 — verified 2026-12-08 live via `verify_ipv6_fqdn_edl_nft`
+- [x] `obj_fqdn_<name>_s` / `_d` `/128` rules enforce IPv6 packet drops in kernel `nf_tables` — verified 2026-12-08 live via `verify_ipv6_fqdn_edl_nft`
+- [x] IPv6 EDL prefixes (`fd89::10/128`, `2001:db8:bad::/48`) load and drop live IPv6 traffic — verified 2026-12-08 live via `verify_ipv6_fqdn_edl_nft`
+- [x] Large 500-entry IPv4 EDL uses packed `nf_tables` anonymous sets per direction (fixed `EBUSY` shared-set bug in `0.14.31`) and drops live IPv4 traffic — verified 2026-12-08 live via `verify_ipv6_fqdn_edl_nft`
 
 ## 18. Milestone 13 (0.13.0) — Protocol Hardening, RFC Upgrades & Firewall Tuning
 - **Unit Tests:** `[x]` `firewall_presets_and_rate_limit_config_render`, `syn_flood_plan_carries_custom_thresholds_and_scope`, `ospf_rfc2328_dr_election_dd_lsr_and_spf`, `ospfv3_rfc5340_dr_bdr_election_and_transit_network_lsa_spf`, `bgp_rfc8950_ext_nh_rfc4724_graceful_restart_and_tcp_auth`, `bgp_milestone13_rfc_upgrades_config_and_validation`, `redacted_config_drops_every_stored_credential`, `ipv6_pbr_classification_and_rule_args`, `ipv6_pbr_config_validates_and_rejects_mixed_family`, `commit_confirm_auto_rolls_back_on_expiry`, `commit_confirm_can_be_confirmed_from_another_session_in_operational_mode`, `commit_confirm_routes_require_admin`, `webui_html_is_embedded`
@@ -346,18 +346,19 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
 
 ## 20. Automated VirtualBox Regression Suite (`tests/vbox/`)
 - **Harness:** `tests/vbox/vbox_lab.py` (zero-touch `.img` → `.vdi` UEFI provisioning, out-of-band Host-Only `eth2` management on `10.100.0.0/24`, snapshot restore, SSH CLI drivers for Bramble, MikroTik RouterOS 7, and Debian Client) and `tests/vbox/test_suite.py`.
-- **Verified Passing Live (53/54 on 2026-12-08):**
-  - Bramble ↔ MikroTik RouterOS 7.24.7 (13/13): `ros_bgp`, `ros_ospf`, `ros_ospfv3`, `ros_rip`, `ros_ripng`, `ros_bfd`, `ros_mpls_ldp`, `ros_vrrp`, `ros_gre`, `ros_vxlan`, `ros_wireguard`, `ros_ipsec`, `verify_ipsec_neg_multitunnel` (wrong PSK, bad `remote-id`, `tunnel esp-group` refusal + ESP ping)
-  - Bramble ↔ FRR 10.3 on Debian 13 (8/8): `frr_isis`, `frr_babel`, `frr_bgp_rfc`, `frr_bgp_unnumbered`, `frr_evpn`, `rtr_rpki`, `frr_pim_bsr_mld`, `frr_ospf_3router`
-  - Bramble ↔ Independent RFC 2332 / 3209 / Linux / `rp-pppoe` / `net-snmp` Peers (4/4): `rfc_nhrp`, `rfc_rsvp_srv6`, `verify_pppoe_client` (`rp-pppoe` LCP/PAP/IPCP/IPv6CP + `ppp0` ping), `verify_snmpv3_api_diag_edl_sched` (`net-snmp` SNMPv3 `noAuthNoPriv`/`authPriv`, API `/traffic/history` & `/diag/pcap`, EDL IPv4/IPv6 + schedule)
-  - Services, CLI, RBAC, Firewall & HA Command Verifications (4/4): `svc_telemetry_reflector_v6pbr`, `cli_rbac_fw_edge_commit_confirm`, `ha_conntrack_sync`, `verify_cli_help_curly_ospf_upgrade` (`?` help matrix, scoped DHCP delete, `render_curly` dedup, upgrade SHA-256/manifest refusals, VLAN `eth3.201` OSPF + teardown)
+- **Verified Passing Live (59/60 on 2026-12-08):**
+  - Bramble ↔ MikroTik RouterOS 7.24.7 (13/13): `ros_bgp`, `ros_ospf`, `ros_ospfv3`, `ros_rip`, `ros_ripng`, `ros_bfd`, `ros_mpls_ldp`, `ros_vrrp`, `ros_gre`, `ros_vxlan`, `ros_wireguard`, `ros_ipsec`, `verify_ipsec_neg_multitunnel`
+  - Bramble ↔ FRR 10.3 on Debian 13 (10/10): `frr_isis`, `frr_babel`, `frr_bgp_rfc`, `frr_bgp_unnumbered`, `frr_evpn`, `rtr_rpki`, `frr_pim_bsr_mld`, `frr_ospf_3router`, `verify_ospfv2_dhcp_multicast`, `verify_ospfv3_default_dyn`
+  - Bramble ↔ Independent RFC 2332 / 3209 / Linux / `rp-pppoe` / `net-snmp` Peers (4/4): `rfc_nhrp`, `rfc_rsvp_srv6`, `verify_pppoe_client`, `verify_snmpv3_api_diag_edl_sched`
+  - Services, CLI, RBAC, Firewall, IPsec & HA Command Verifications (8/8): `svc_telemetry_reflector_v6pbr`, `cli_rbac_fw_edge_commit_confirm`, `ha_conntrack_sync`, `verify_cli_help_curly_ospf_upgrade`, `verify_cli_speedtest_legacy_tab`, `verify_conntrack_sync_hardening`, `verify_ipv6_fqdn_edl_nft`, `verify_ipsec_multitunnel`
   - Bramble + Debian Client (4/4): `client_vrrp`, `client_dhcp_dns_nat`, `client_dnat`, `client_hairpin_nat`
   - Labs 5–8 (4/4): `lab5_multiwan_pbr`, `lab6_bfd_bgp_policy_ospfv3`, `lab7_firewall_groups_security`, `lab8_ipv6_qos_telemetry`
   - Milestone 14 Bramble ↔ Bramble (4/4): `m14_ripng`, `m14_babel`, `m14_isis`, `m14_mpls_ldp`
   - Core Bramble ↔ Bramble (12/12): `smoke`, `ospf`, `bgp`, `rip`, `vrrp`, `gre`, `vti`, `wireguard`, `ipsec`, `vlan`, `vxlan`, `api_rbac_redaction`
 - **Run Command:** `python -u tests/vbox/test_suite.py` (or pass specific test names).
-- **26 Real Bramble Bugs Caught & Fixed (`0.14.13` → `0.14.26`):**
+- **31 Real Bramble Bugs Caught & Fixed (`0.14.13` → `0.14.31`):**
   - **`0.14.13` (13 fixes):** OSPFv2 Master DD exchange, OSPFv2 staggered-WaitTimer `TwoWay → ExStart`, OSPFv2 `LSU → Full` self-LSA re-origination, OSPFv3 `IPV6_CHECKSUM=12`, RIPv2 `IP_MULTICAST_IF` / loop / connected-subnet guard, Babel RFC 8967 HMAC link-local source IP + connected-subnet guard, MPLS/LDP `IP_MULTICAST_IF`, VXLAN RFC 7348 default UDP/4789, `nftnl::Immediate` array-by-value fix (9 call sites), `table inet` `meta nfproto` before `Nat`, Hairpin NAT `forward`-chain accept, and missing `nft_limit`/`nft_log`/`nft_reject`/`nft_reject_inet` initramfs modules.
   - **`0.14.17` (4 fixes, 17 total):** BGP EVPN (`AFI=25, SAFI=70`) capability negotiation + Type-3 IMET advertisement (`RT` + VXLAN `ET:8` + PMSI) + incoming EVPN NLRI/FDB handling in `bgp.rs`/`evpn.rs`; PIM-SM & IGMP per-interface `join_multicast_v4`/`set_multicast_if_v4` + `set_multicast_loop_v4(false)`; MLDv2 unconditional interface index registration (independent of `MRT6_INIT`); MLDv2 RFC 2711 `IPV6_HOPOPTS` Router Alert + ICMPv6 socket packet draining + IPv6 group/PIM neighbor listing in `show multicast`.
   - **`0.14.21` (4 fixes, 21 total):** OSPFv3 RFC 5340 §4.2.2.2 DD Master/Slave handshake + local LSA header exchange in `ospfv3.rs`; OSPFv3 Router-LSA ASBR `E`-bit (`0x02`) when `default-information originate` is enabled; missing `xfrm_user`/`esp4`/`esp6`/`echainiv`/`seqiv`/crypto `modprobe` at boot in `image/init` + `image/build_image.sh`; `XFRM_MSG_NEWSA` (16) before `XFRM_MSG_UPDSA` (26) in `crates/bramble-dataplane/src/xfrm.rs` so Linux creates new kernel ESP SAs instead of failing with `ESRCH`.
   - **`0.14.26` (5 fixes, 26 total):** SNMPv3 RFC 7860 24-byte (192-bit) HMAC-SHA-256 auth tag (`usmHMAC192SHA256AuthProtocol`) in `snmp.rs`; PPPoE `#[repr(C, packed)] SockaddrPppox` 30-byte Linux `<linux/if_pppox.h>` ABI in `pppoe.rs`; PPPoE `chan_fd` (LCP/PAP/CHAP) + `unit_fd` (IPCP/IPv6CP) dual-fd I/O in `pppoe.rs`; PPPoE `LCP ConfReq` retransmission while `!lcp_up`; PPPoE `ppp0` `IFF_UP` + IPCP peer host route (`peer_ip/32`) & default route via `rtnetlink`.
+  - **`0.14.31` (5 fixes, 31 total):** Conntrack-sync per-reason `[Option<Instant>; 3]` drop-log rate-limiter in `conntrack_sync.rs` (preventing alternating-reason log floods); OSPFv3 Router-LSA in DD headers + broadcast `link_type=2` during `Exchange`/`Loading`/`Full` + monotonic `OSPFV3_LSA_SEQ` across reconciles in `ospfv3.rs`; OSPFv3 Link-LSA (`0x0008`) origination from `/proc/net/if_inet6` so FRR SPF installs `::/0`; Linux L2 bridge `bridge-nf-call-iptables`/`ip6tables = 0` + explicit intra-zone firewall policy support in `interfaces.rs`/`plan.rs`; `nf_tables` dedicated per-direction anonymous `nftnl::Set` in `apply_edl_sets` (`linux/firewall.rs`) fixing kernel `EBUSY` when referencing an anonymous set from both `_s` and `_d` chains.

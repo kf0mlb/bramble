@@ -27,6 +27,44 @@ pub const MAX_LSA_AGE: u16 = 3600;
 /// originates the default with metric 1.
 pub const DEFAULT_ORIGINATE_METRIC: u32 = 1;
 
+#[cfg(target_os = "linux")]
+static OSPFV3_LSA_SEQ: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x8000_0001);
+
+#[cfg(target_os = "linux")]
+fn local_link_local_for_ifidx(target_ifidx: u32) -> Option<Ipv6Addr> {
+    let text = std::fs::read_to_string("/proc/net/if_inet6").ok()?;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let hex_addr = parts.next()?;
+        let hex_idx = parts.next()?;
+        if u32::from_str_radix(hex_idx, 16).ok() != Some(target_ifidx) {
+            continue;
+        }
+        if hex_addr.len() != 32 {
+            continue;
+        }
+        let mut octets = [0u8; 16];
+        let mut ok = true;
+        for (i, slot) in octets.iter_mut().enumerate() {
+            if let Ok(b) = u8::from_str_radix(&hex_addr[i * 2..i * 2 + 2], 16) {
+                *slot = b;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let ip = Ipv6Addr::from(octets);
+        if (ip.segments()[0] & 0xffc0) == 0xfe80 {
+            return Some(ip);
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Ospfv3PktType {
@@ -1014,6 +1052,7 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
         // (area, advertising router) so a withdrawal by one of them does not drop the others.
         let mut ext_defaults: BTreeMap<(u32, Ipv4Addr), u32> = BTreeMap::new();
         let mut dd_seq_counter = 100u32;
+        let run_seq = OSPFV3_LSA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         let send_v6 = |pkt: &[u8], dst_v6: Ipv6Addr, scope_id: u32| {
             let mut addr: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
@@ -1439,16 +1478,49 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                             }
                             let build_my_dd_headers = || -> Vec<Ospfv3LsaHeader> {
                                 let mut hdrs = Vec::new();
-                                if let Some(rlsa) = lsdb.router_lsas.get(&(hdr.area_id, rid))
-                                    && let Some(h) = decode_lsa_header(&encode_router_lsa(rlsa))
-                                {
+                                let self_rlsa = Ospfv3RouterLsa {
+                                    header: Ospfv3LsaHeader {
+                                        ls_age: 1,
+                                        ls_type: LSA_ROUTER,
+                                        link_state_id: 0,
+                                        adv_router: rid,
+                                        ls_seq: run_seq,
+                                        checksum: 0,
+                                        length: 0,
+                                    },
+                                    flags: if o3.default_information_originate { 0x02 } else { 0 },
+                                    options: [0x00, 0x00, 0x13],
+                                    links: Vec::new(),
+                                };
+                                if let Some(h) = decode_lsa_header(&encode_router_lsa(&self_rlsa)) {
                                     hdrs.push(h);
                                 }
+                                if let Some(my_ll) = local_link_local_for_ifidx(scope_id) {
+                                    let link_lsa = Ospfv3LinkLsa {
+                                        header: Ospfv3LsaHeader {
+                                            ls_age: 1,
+                                            ls_type: LSA_LINK,
+                                            link_state_id: scope_id,
+                                            adv_router: rid,
+                                            ls_seq: run_seq,
+                                            checksum: 0,
+                                            length: 0,
+                                        },
+                                        rtr_priority: 1,
+                                        options: [0x00, 0x00, 0x13],
+                                        link_local: my_ll,
+                                        prefixes: Vec::new(),
+                                    };
+                                    if let Some(h) = decode_lsa_header(&encode_link_lsa(&link_lsa))
+                                    {
+                                        hdrs.push(h);
+                                    }
+                                }
                                 if o3.default_information_originate {
-                                    let ext = encode_as_external_lsa(&default_origination_lsa(
-                                        rid,
-                                        DEFAULT_ORIGINATE_METRIC,
-                                    ));
+                                    let mut ext_lsa =
+                                        default_origination_lsa(rid, DEFAULT_ORIGINATE_METRIC);
+                                    ext_lsa.header.ls_seq = run_seq;
+                                    let ext = encode_as_external_lsa(&ext_lsa);
                                     if let Some(h) = decode_lsa_header(&ext) {
                                         hdrs.push(h);
                                     }
@@ -1552,8 +1624,10 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                         let mut links: Vec<Ospfv3RouterLink> = Vec::new();
                         let mut lsas: Vec<Vec<u8>> = Vec::new();
                         for (&ifidx, ifst) in &ifaces {
-                            let has_full = ifst.neighbors.values().any(|n| n.state == "Full");
-                            if !ifst.dr.is_unspecified() && has_full {
+                            let has_adj = ifst.neighbors.values().any(|n| {
+                                matches!(n.state, "Exchange" | "Loading" | "Full")
+                            });
+                            if !ifst.dr.is_unspecified() && has_adj {
                                 let dr_if_id = if ifst.dr == rid {
                                     ifidx
                                 } else {
@@ -1572,7 +1646,11 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 if ifst.dr == rid {
                                     let mut attached = vec![rid];
                                     for (&n_rid, n_info) in &ifst.neighbors {
-                                        if n_info.state == "Full" && !attached.contains(&n_rid) {
+                                        if matches!(
+                                            n_info.state,
+                                            "Exchange" | "Loading" | "Full"
+                                        ) && !attached.contains(&n_rid)
+                                        {
                                             attached.push(n_rid);
                                         }
                                     }
@@ -1582,7 +1660,7 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                             ls_type: LSA_NETWORK,
                                             link_state_id: ifidx,
                                             adv_router: rid,
-                                            ls_seq: 0x8000_0001,
+                                            ls_seq: run_seq,
                                             checksum: 0,
                                             length: 0,
                                         },
@@ -1610,7 +1688,7 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                                 ls_type: LSA_ROUTER,
                                 link_state_id: 0,
                                 adv_router: rid,
-                                ls_seq: 0x8000_0001,
+                                ls_seq: run_seq,
                                 checksum: 0,
                                 length: 0,
                             },
@@ -1619,14 +1697,30 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
                             links,
                         });
                         lsas.insert(0, rlsa);
+                        if let Some(my_ll) = local_link_local_for_ifidx(scope_id) {
+                            lsas.push(encode_link_lsa(&Ospfv3LinkLsa {
+                                header: Ospfv3LsaHeader {
+                                    ls_age: 1,
+                                    ls_type: LSA_LINK,
+                                    link_state_id: scope_id,
+                                    adv_router: rid,
+                                    ls_seq: run_seq,
+                                    checksum: 0,
+                                    length: 0,
+                                },
+                                rtr_priority: 1,
+                                options: [0x00, 0x00, 0x13],
+                                link_local: my_ll,
+                                prefixes: Vec::new(),
+                            }));
+                        }
                         // `routing ospfv3 default-information originate` was accepted,
                         // rendered and tab-completed while nothing ever read it. Flood the
                         // default alongside the Router-LSA that the request asked for.
                         if o3.default_information_originate {
-                            lsas.push(encode_as_external_lsa(&default_origination_lsa(
-                                rid,
-                                DEFAULT_ORIGINATE_METRIC,
-                            )));
+                            let mut ext = default_origination_lsa(rid, DEFAULT_ORIGINATE_METRIC);
+                            ext.header.ls_seq = run_seq;
+                            lsas.push(encode_as_external_lsa(&ext));
                         }
                         let lsu_hdr = Ospfv3Header {
                             pkt_type: Ospfv3PktType::Lsu as u8,

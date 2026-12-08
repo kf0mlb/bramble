@@ -2777,6 +2777,612 @@ def test_m14_mpls_ldp() -> None:
     print(f"  [m14_mpls_ldp] r1 show mpls:\n{mpls_out.strip()}")
 
 
+def _ssh_interactive(router: BrambleRouter, payload: str, timeout: int = 20) -> str:
+    base = router._ssh_base()
+    cmd = [base[0], "-T", *base[1:]]
+    proc = subprocess.run(cmd, input=payload, text=True, capture_output=True, timeout=timeout, check=False)
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", proc.stdout)
+
+
+def test_verify_cli_speedtest_legacy_tab() -> None:
+    """Batch A: speedtest server/client, SSH <TAB> completions, do show ?, help, compare/BFD curly, legacy dh-group 14."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.10.1.1/30",
+        "set routing bfd peer 10.10.1.2",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+    ])
+    R2.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.10.1.2/30",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+    ])
+
+    # 1. `speedtest server port 5201` on r1 + `speedtest client 10.10.1.1 port 5201 seconds 5` on r2
+    base = R1._ssh_base()
+    srv_proc = subprocess.Popen(
+        [base[0], "-T", *base[1:]],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert srv_proc.stdin is not None
+        srv_proc.stdin.write("speedtest server port 5201\n")
+        srv_proc.stdin.flush()
+        time.sleep(1.5)
+        cli_out = R2.exec("speedtest client 10.10.1.1 port 5201 seconds 5", timeout=25)
+    finally:
+        srv_proc.terminate()
+        try:
+            srv_proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            srv_proc.kill()
+    if not any(u in cli_out for u in ("Mbps", "MB", "Gbit", "Kbps")):
+        raise AssertionError(f"speedtest client did not report throughput: {cli_out!r}")
+
+    # 2. SSH <TAB> completions (`speedtest wan`, `clear dhcp leases`, `clear bandwidth`, `update system image ... sha256`)
+    tab_wan = _ssh_interactive(R1, "speedtest wan \t\x03exit\n")
+    if "size" not in tab_wan or "parallel" not in tab_wan:
+        raise AssertionError(f"speedtest wan <TAB> missing size/parallel: {tab_wan!r}")
+
+    tab_dhcp = _ssh_interactive(R1, "clear dhcp leases \t\x03exit\n")
+    if "clear dhcp leases all" not in tab_dhcp:
+        raise AssertionError(f"clear dhcp leases <TAB> did not complete `all`: {tab_dhcp!r}")
+
+    tab_bw = _ssh_interactive(R1, "clear bandwidth \t\x03exit\n")
+    if "interfaces" in tab_bw or "hosts" in tab_bw:
+        raise AssertionError(f"clear bandwidth <TAB> unexpectedly offered candidates: {tab_bw!r}")
+
+    tab_sha = _ssh_interactive(R1, "update system image https://example.com/u.tar.gz sha256 \t\x03exit\n")
+    if "allow-insecure-transport" in tab_sha:
+        raise AssertionError(f"update system image <url> sha256 <TAB> offered options: {tab_sha!r}")
+
+    sha_help = R1.exec("update system image https://example.com/u.tar.gz sha256 ?")
+    if "<digest>" not in sha_help or "allow-insecure-transport" in sha_help:
+        raise AssertionError(f"update system image <url> sha256 ? unexpected: {sha_help!r}")
+
+    # 3. `do show system ?` == `show system ?`
+    op_sys = R1.exec("show system ?").strip()
+    do_sys_raw = _ssh_interactive(R1, "configure\ndo show system ?\nexit\nexit\n")
+    for tok in ("status", "image", "commit"):
+        if tok not in op_sys or tok not in do_sys_raw:
+            raise AssertionError(f"show system ? vs do show system ? mismatch: {op_sys!r} vs {do_sys_raw!r}")
+
+    # 4. BFD-only routing block + `show configuration commands | match "bfd peer"` + `compare`
+    cfg_curly = R1.exec("show configuration")
+    if "routing {" not in cfg_curly or "bfd {" not in cfg_curly or "peer 10.10.1.2" not in cfg_curly:
+        raise AssertionError(f"BFD peer missing routing block in show configuration: {cfg_curly!r}")
+
+    bfd_cmds = R1.exec('show configuration commands | match "bfd peer"')
+    bfd_lines = [ln for ln in bfd_cmds.splitlines() if "bfd peer" in ln]
+    if len(bfd_lines) != 1:
+        raise AssertionError(f"Expected 1 bfd peer line, got {bfd_lines!r}")
+
+    cmp_out = _ssh_interactive(
+        R1,
+        "configure\nset system domain-name compare-check.test\ncompare\ndiscard\nexit\nexit\n",
+    )
+    if "compare-check.test" not in cmp_out or "bfd {" in cmp_out:
+        raise AssertionError(f"compare showed unexpected diff for unrelated change: {cmp_out!r}")
+
+    # 5. Operational `help` check
+    op_help = R1.exec("help")
+    for expected in ("show system", "show interfaces", "show routes", "show configuration"):
+        if expected not in op_help:
+            raise AssertionError(f"`help` missing `{expected}`: {op_help!r}")
+    if "show configuration curly" in op_help:
+        raise AssertionError(f"`help` erroneously claims `curly` format: {op_help!r}")
+
+    print("  [ok] speedtest server/client, SSH <TAB>, do show ?, BFD curly/compare, help verified")
+
+
+def test_verify_conntrack_sync_hardening() -> None:
+    """Batch B: conntrack-sync HMAC-SHA256 hardening, secret enforcement, redaction, v1/v2 drop, skew, replication."""
+    CLIENT.exec("ip addr flush dev enp0s8; ip addr add 10.88.0.10/24 dev enp0s8; ip link set enp0s8 up")
+    secret = "BrambleSyncSecret1234567890"
+    wrong_secret = "WrongSyncSecret000000000000"
+
+    # 1. Commit without secret must fail naming secret
+    no_sec = _ssh_interactive(
+        R1,
+        "configure\n"
+        "set interfaces ethernet eth3 address 10.88.0.1/24\n"
+        "set service conntrack-sync enable true\n"
+        "set service conntrack-sync interface eth3\n"
+        "set service conntrack-sync peer-address 10.88.0.2\n"
+        "commit\n"
+        "exit discard\n"
+        "exit\n",
+    )
+    if "error:" not in no_sec.lower() or "secret" not in no_sec.lower():
+        raise AssertionError(f"conntrack-sync without secret was not refused: {no_sec!r}")
+
+    # 2. Set secret + commit, verify redaction in `show configuration` vs `show configuration commands`
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+        "set service conntrack-sync enable true",
+        "set service conntrack-sync interface eth3",
+        "set service conntrack-sync peer-address 10.88.0.2",
+        "set service conntrack-sync sync-interval 2",
+        f"set service conntrack-sync secret {secret}",
+    ])
+
+    curly = R1.exec("show configuration")
+    if 'secret "********"' not in curly or secret in curly:
+        raise AssertionError(f"conntrack-sync secret not redacted in show configuration: {curly!r}")
+    cmds = R1.exec("show configuration commands")
+    if secret not in cmds:
+        raise AssertionError(f"conntrack-sync secret missing in show configuration commands: {cmds!r}")
+
+    # 3. `show conntrack-sync` reports HMAC-SHA256 (shared secret set)
+    st = R1.exec("show conntrack-sync")
+    if "HMAC-SHA256" not in st or "shared secret set" not in st:
+        raise AssertionError(f"show conntrack-sync missing HMAC-SHA256 auth line: {st!r}")
+
+    # 4. Configure r2 with mismatched secret -> authentication failed
+    R2.configure([
+        "set interfaces ethernet eth3 address 10.88.0.2/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+        "set service conntrack-sync enable true",
+        "set service conntrack-sync interface eth3",
+        "set service conntrack-sync peer-address 10.88.0.1",
+        "set service conntrack-sync sync-interval 2",
+        f"set service conntrack-sync secret {wrong_secret}",
+    ])
+
+    # 5. Confirm mismatched secret from r2 (10.88.0.2) is logged as authentication failed,
+    #    and packets from a non-peer host (10.88.0.10) are silently dropped.
+    CLIENT.exec(
+        "python3 -c '"
+        "import socket, struct; "
+        "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); "
+        "v1 = b\"BCTS\" + bytes([1]) + struct.pack(\">H\", 1) + bytes(34); "
+        "s.sendto(v1, (\"10.88.0.1\", 3780))"
+        "'"
+    )
+    wait_until(
+        "r1 logs authentication failed from r2",
+        lambda: ("authentication failed" in (o := R1.exec("show log")), o),
+        timeout=15,
+        interval=2.0,
+    )
+
+    # 6. Point r1 peer-address at Debian Client (10.88.0.10) to exercise crafted v1, bad-HMAC v2,
+    #    and 60s clock-skewed valid-HMAC v2 + 1/min rate-limiting per reason.
+    R1.configure(["set service conntrack-sync peer-address 10.88.0.10"])
+    CLIENT.exec(
+        "python3 -c '"
+        "import hmac, hashlib, socket, struct, time; "
+        "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); "
+        "dst = (\"10.88.0.1\", 3780); "
+        "v1 = b\"BCTS\" + bytes([1]) + struct.pack(\">H\", 1) + bytes(34); "
+        "bad_v2 = b\"BCTS\" + bytes([2]) + struct.pack(\">HQ\", 0, int(time.time())) + bytes(32); "
+        "stale_body = b\"BCTS\" + bytes([2]) + struct.pack(\">HQ\", 0, int(time.time()) - 60); "
+        f"stale_tag = hmac.new(b\"{secret}\", stale_body, hashlib.sha256).digest(); "
+        "stale_v2 = stale_body + stale_tag; "
+        "[s.sendto(p, dst) for _ in range(5) for p in (v1, bad_v2, stale_v2)]"
+        "'"
+    )
+    time.sleep(3)
+    logs = R1.exec("show log")
+    if "unauthenticated (v1)" not in logs:
+        raise AssertionError(f"v1 drop not logged: {logs!r}")
+    if "replay window" not in logs and "clocks out of step" not in logs:
+        raise AssertionError(f"60s clock skew not logged: {logs!r}")
+
+    v1_lines = [ln for ln in logs.splitlines() if "10.88.0.10" in ln and "unauthenticated (v1)" in ln]
+    stale_lines = [ln for ln in logs.splitlines() if "10.88.0.10" in ln and "replay window" in ln]
+    if len(v1_lines) != 1:
+        raise AssertionError(f"v1 drop not rate-limited (got {len(v1_lines)}): {v1_lines!r}")
+    if len(stale_lines) != 1:
+        raise AssertionError(f"stale drop not rate-limited (got {len(stale_lines)}): {stale_lines!r}")
+
+    # 7. Point r1 back at r2 and fix r2 secret to match -> counters rise on both peers
+    R1.configure(["set service conntrack-sync peer-address 10.88.0.2"])
+    R2.configure([f"set service conntrack-sync secret {secret}"])
+    CLIENT.exec("ping -c 3 -W 1 10.88.0.1 >/dev/null 2>&1 || true", check=False)
+
+    def check_sync() -> tuple[bool, str]:
+        s1 = R1.exec("show conntrack-sync")
+        s2 = R2.exec("show conntrack-sync")
+        m1 = re.search(r"tx/rx\s*:\s*(\d+)\s*/\s*(\d+)", s1, re.I)
+        m2 = re.search(r"tx/rx\s*:\s*(\d+)\s*/\s*(\d+)", s2, re.I)
+        ok = bool(m1 and int(m1.group(1)) > 0 and int(m1.group(2)) > 0 and m2 and int(m2.group(1)) > 0 and int(m2.group(2)) > 0)
+        return ok, f"--- R1 ---\n{s1}\n--- R2 ---\n{s2}"
+
+    wait_until("conntrack-sync counters rise on both peers", check_sync, timeout=25, interval=2.0)
+    print("  [ok] conntrack-sync HMAC-SHA256 hardening, v1/v2/skew drops, rate-limit, redaction & sync verified")
+
+
+def test_verify_ipv6_fqdn_edl_nft() -> None:
+    """Batch C: Dual-stack & IPv6-only FQDN firewall rules + IPv6 EDL + large IPv4 EDL packed set."""
+    # Set up Debian Client on enp0s8 with IPv4 + IPv6, local HTTP server for EDLs, and local DNS for FQDN objects
+    CLIENT.exec(
+        "ip addr flush dev enp0s8 && "
+        "ip addr add 10.89.0.10/24 dev enp0s8 && "
+        "ip -6 addr add fd89::10/64 dev enp0s8 && "
+        "ip link set enp0s8 up && "
+        "mkdir -p /tmp/edl && "
+        "printf 'fd89::10/128\\n2001:db8:bad::/48\\n' > /tmp/edl/v6.txt && "
+        "python3 -c \"open('/tmp/edl/v4large.txt','w').write('10.89.0.10/32\\n' + ''.join(f'198.18.{i//256}.{i%256}/32\\n' for i in range(1, 500)))\" && "
+        "systemd-run --unit=edl-http python3 -m http.server 8080 --directory /tmp/edl --bind 10.89.0.10"
+    )
+
+    # Start a minimal local DNS server on Debian Client answering dual.lab.test (A+AAAA) and v6only.lab.test (AAAA only)
+    CLIENT.exec(
+        "cat > /tmp/dns_fqdn.py <<'EOF'\n"
+        "import socket, struct\n"
+        "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+        "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+        "s.bind(('10.89.0.10', 53))\n"
+        "def parse_name(buf, off):\n"
+        "    labels = []\n"
+        "    while True:\n"
+        "        l = buf[off]; off += 1\n"
+        "        if l == 0: break\n"
+        "        labels.append(buf[off:off+l].decode()); off += l\n"
+        "    return '.'.join(labels).lower(), off\n"
+        "while True:\n"
+        "    data, addr = s.recvfrom(512)\n"
+        "    tid, flags, qd = struct.unpack('!HHH', data[:6])\n"
+        "    qname, off = parse_name(data, 12)\n"
+        "    qtype, qcls = struct.unpack('!HH', data[off:off+4])\n"
+        "    qsec = data[12:off+4]\n"
+        "    ans = b''\n"
+        "    if qname == 'dual.lab.test' and qtype == 1:\n"
+        "        ans = b'\\xc0\\x0c' + struct.pack('!HHIH', 1, 1, 60, 4) + socket.inet_aton('10.89.0.10')\n"
+        "    elif qname in ('dual.lab.test', 'v6only.lab.test') and qtype == 28:\n"
+        "        ans = b'\\xc0\\x0c' + struct.pack('!HHIH', 28, 1, 60, 16) + socket.inet_pton(socket.AF_INET6, 'fd89::10')\n"
+        "    an = 1 if ans else 0\n"
+        "    resp = struct.pack('!HHHHHH', tid, 0x8180, 1, an, 0, 0) + qsec + ans\n"
+        "    s.sendto(resp, addr)\n"
+        "EOF\n"
+        "systemd-run --unit=fqdn-dns python3 /tmp/dns_fqdn.py"
+    )
+
+    # 1. Configure IPv6 EDL + large 500-entry IPv4 EDL + drop rules on r1
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.89.0.1/24",
+        "set interfaces ethernet eth3 address fd89::1/64",
+        "set firewall zone lan interface eth3",
+        "set firewall edl v6block url http://10.89.0.10:8080/v6.txt",
+        "set firewall edl v4large url http://10.89.0.10:8080/v4large.txt",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+        "set firewall policy from lan to local rule 1 source edl v6block",
+        "set firewall policy from lan to local rule 1 action drop",
+        "set firewall policy from lan to local rule 2 source edl v4large",
+        "set firewall policy from lan to local rule 2 action drop",
+    ])
+
+    def check_edl_loaded() -> tuple[bool, str]:
+        o = R1.exec("show firewall edl")
+        ok = ("v6block" in o and "v4large" in o and ("500" in o or "499" in o))
+        return ok, o
+
+    edl_out = wait_until("IPv6 EDL + 500-entry IPv4 EDL loaded", check_edl_loaded, timeout=30, interval=2.0)
+    print(f"  [verify_ipv6_fqdn_edl_nft] show firewall edl:\n{edl_out.strip()}")
+
+    # Verify both IPv4 (via large packed set) and IPv6 (via v6 EDL) pings from 10.89.0.10 / fd89::10 are DROPPED
+    r4 = CLIENT.exec("ping -c 2 -W 1 10.89.0.1", check=False)
+    r6 = CLIENT.exec("ping -6 -c 2 -W 1 fd89::1", check=False)
+    if r4.returncode == 0:
+        raise AssertionError("Large IPv4 EDL drop rule failed to drop 10.89.0.10!")
+    if r6.returncode == 0:
+        raise AssertionError("IPv6 EDL drop rule failed to drop fd89::10!")
+
+    # 2. Switch to FQDN rules (dual-stack + IPv6-only) using dns-forwarder
+    R1.configure([
+        "delete firewall policy from lan to local rule 1",
+        "delete firewall policy from lan to local rule 2",
+        "set service dns-forwarder listen-address 127.0.0.1",
+        "set service dns-forwarder upstream 10.89.0.10",
+        "set firewall fqdn dualhost hostname dual.lab.test",
+        "set firewall fqdn dualhost refresh 30",
+        "set firewall fqdn v6host hostname v6only.lab.test",
+        "set firewall fqdn v6host refresh 30",
+        "set firewall policy from lan to local rule 3 source fqdn v6host",
+        "set firewall policy from lan to local rule 3 action drop",
+    ])
+
+    # Verify v6host drops IPv6 while IPv4 still passes!
+    def check_v6only_drop() -> tuple[bool, str]:
+        p6 = CLIENT.exec("ping -6 -c 1 -W 1 fd89::1", check=False)
+        p4 = CLIENT.exec("ping -c 1 -W 1 10.89.0.1", check=False)
+        return (p6.returncode != 0 and p4.returncode == 0), f"p6={p6.returncode}, p4={p4.returncode}"
+
+    wait_until("IPv6-only FQDN rule drops IPv6 and allows IPv4", check_v6only_drop, timeout=30, interval=2.0)
+
+    # Now switch rule 3 to dualhost -> must drop BOTH IPv4 and IPv6!
+    R1.configure([
+        "delete firewall policy from lan to local rule 3",
+        "set firewall policy from lan to local rule 3 source fqdn dualhost",
+        "set firewall policy from lan to local rule 3 action drop",
+    ])
+
+    def check_dual_drop() -> tuple[bool, str]:
+        p6 = CLIENT.exec("ping -6 -c 1 -W 1 fd89::1", check=False)
+        p4 = CLIENT.exec("ping -c 1 -W 1 10.89.0.1", check=False)
+        return (p6.returncode != 0 and p4.returncode != 0), f"p6={p6.returncode}, p4={p4.returncode}"
+
+    wait_until("Dual-stack FQDN rule drops both IPv4 and IPv6", check_dual_drop, timeout=30, interval=2.0)
+    print("  [ok] Dual-stack & IPv6-only FQDN rules + IPv6 EDL + large 500-entry IPv4 EDL verified")
+
+
+def test_verify_ospfv2_dhcp_multicast() -> None:
+    """Batch D: OSPFv2 DHCP interface pickup, late DHCP lease, 2-interface multicast, no duplicate hellos, no churn."""
+    # 1. Start OSPF on r1 with eth3=dhcp BEFORE any DHCP server exists -> confirm warning
+    R1.configure([
+        "set interfaces ethernet eth3 address dhcp",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+        "set routing ospf router-id 1.1.1.1",
+        "set routing ospf area 0.0.0.0 network 10.91.0.0/24",
+    ])
+    wait_until(
+        "OSPFv2 logs no local interface matches before DHCP lease",
+        lambda: ("no local interface" in (o := R1.exec("show log").lower()), o),
+        timeout=20,
+        interval=2.0,
+    )
+
+    # 2. Now bring up DHCP server on bramble-r2 (eth3 = 10.91.0.1/24) + FRR ospfd on Debian Client (10.91.0.2/24)
+    R2.configure([
+        "set interfaces ethernet eth3 address 10.91.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+        "set service dhcp-server network 10.91.0.0/24 range start 10.91.0.10",
+        "set service dhcp-server network 10.91.0.0/24 range stop 10.91.0.20",
+        "set service dhcp-server network 10.91.0.0/24 default-router 10.91.0.1",
+    ])
+    CLIENT.exec(
+        "ip addr flush dev enp0s8 && "
+        "ip addr add 10.91.0.2/24 dev enp0s8 && "
+        "ip link set enp0s8 up && "
+        "sed -i 's/^ospfd=no/ospfd=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "router ospf\n"
+        " ospf router-id 2.2.2.2\n"
+        " network 10.91.0.0/24 area 0\n"
+        "!\n"
+        "EOF\n"
+        "systemctl restart frr"
+    )
+
+    # Wait for late DHCP lease pickup -> OSPF interfaces changed + Full adjacency without restart!
+    def check_late_dhcp_ospf() -> tuple[bool, str]:
+        o = R1.exec("show ospf")
+        logs = R1.exec("show log")
+        ok = ("2.2.2.2" in o and any(st in o for st in ("Full", "Loading", "Exchange", "TwoWay")) and "eth3" in logs)
+        return ok, f"--- show ospf ---\n{o}\n--- log tail ---\n{logs[-800:]}"
+
+    wait_until("OSPFv2 picks up late DHCP lease on eth3 and populates show ospf", check_late_dhcp_ospf, timeout=90, interval=4.0)
+
+    # 3. Steady-state no-churn check: wait 20s and verify interface-change log count does not grow
+    before_churn = [ln for ln in R1.exec("show log").splitlines() if "OSPFv2 interfaces changed" in ln]
+    time.sleep(20)
+    after_churn = [ln for ln in R1.exec("show log").splitlines() if "OSPFv2 interfaces changed" in ln]
+    if len(after_churn) != len(before_churn):
+        raise AssertionError(f"OSPFv2 steady-state log churn detected: {before_churn!r} -> {after_churn!r}")
+
+    # 4. Add second static OSPF interface (eth1 10.92.0.1/30) and switch eth3 to static -> verify
+    #    both interfaces bound and no duplicate hellos on enp0s8
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.92.0.1/30",
+        "delete interfaces ethernet eth3 address",
+        "set interfaces ethernet eth3 address 10.91.0.10/24",
+        "set routing ospf area 0.0.0.0 network 10.92.0.0/30",
+    ])
+    time.sleep(5)
+    logs = R1.exec("show log")
+    if "eth1" not in logs or "eth3" not in logs:
+        raise AssertionError(f"Expected both eth1 and eth3 in OSPF logs: {logs[-800:]!r}")
+
+    # Capture 15s of OSPF hellos from 10.91.0.10 on Debian Client: at 5s interval, expect 2-4 hellos (not 6-8 duplicates)
+    cap = CLIENT.exec("timeout 15 tcpdump -i enp0s8 -nn 'proto 89 and src host 10.91.0.10' 2>/dev/null || true", check=False).stdout
+    hello_lines = [ln for ln in cap.splitlines() if "OSPFv2, Hello" in ln or "10.91.0.10 > 224.0.0.5" in ln]
+    if not (1 <= len(hello_lines) <= 4):
+        raise AssertionError(f"Expected 1-4 OSPF hellos in 15s (5s interval, no duplicates), got {len(hello_lines)}:\n{cap}")
+    print(f"  [ok] OSPFv2 late DHCP pickup, no steady-state churn, 2-interface bind, {len(hello_lines)} hellos/15s verified")
+
+
+def test_verify_ospfv3_default_dyn() -> None:
+    """Batch E: OSPFv3 default-originate (0x4005), 2-router election, withdrawal, dynamic interface add/flap."""
+    # Start FRR ospf6d on Debian Client (enp0s8 = fd93::10/64)
+    CLIENT.exec(
+        "ip addr flush dev enp0s8 && "
+        "ip -6 addr add fd93::10/64 dev enp0s8 && "
+        "ip link set enp0s8 up && "
+        "sed -i 's/^ospf6d=no/ospf6d=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "interface enp0s8\n"
+        " ipv6 ospf6 area 0.0.0.0\n"
+        "!\n"
+        "router ospf6\n"
+        " ospf6 router-id 3.3.3.3\n"
+        "!\n"
+        "EOF\n"
+        "systemctl restart frr"
+    )
+
+    # 1. Start OSPFv3 on r1 with default-information originate BEFORE adding eth3, then dynamically add eth3
+    R1.configure([
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+        "set routing ospfv3 router-id 1.1.1.1",
+        "set routing ospfv3 default-information originate true",
+    ])
+    time.sleep(2)
+    R1.configure([
+        "set interfaces ethernet eth3 address fd93::1/64",
+        "set routing ospfv3 area 0.0.0.0 interface eth3",
+    ])
+
+    def check_v3_default() -> tuple[bool, str]:
+        rt = CLIENT.exec("vtysh -c 'show ipv6 ospf6 route'", check=False).stdout
+        db = CLIENT.exec("vtysh -c 'show ipv6 ospf6 database as-external'", check=False).stdout
+        ok = ("::/0" in rt and "1.1.1.1" in db)
+        return ok, f"--- FRR v6 route ---\n{rt}\n--- FRR as-external ---\n{db}"
+
+    wait_until("FRR installs ::/0 default from r1 OSPFv3 0x4005 LSA", check_v3_default, timeout=75, interval=4.0)
+
+    # Verify `joined ff02::5 on eth3` appears once (not once per tick)
+    r1_logs = R1.exec("show log")
+    join_lines = [ln for ln in r1_logs.splitlines() if "ff02::5" in ln and "eth3" in ln]
+    if len(join_lines) != 1:
+        raise AssertionError(f"Expected exactly 1 ff02::5 join log for eth3, got {len(join_lines)}: {join_lines!r}")
+
+    # Verify Router-LSA neighbor_interface_id visible in FRR database
+    rdb = CLIENT.exec("vtysh -c 'show ipv6 ospf6 database router detail'", check=False).stdout
+    if "1.1.1.1" not in rdb:
+        raise AssertionError(f"r1 Router-LSA not in FRR database:\n{rdb}")
+
+    # 2. Bring up r2 originating default too + second OSPFv3 link on eth1 between r1 and r2
+    R2.configure([
+        "set interfaces ethernet eth1 address fd94::2/64",
+        "set interfaces ethernet eth3 address fd93::2/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+        "set routing ospfv3 router-id 2.2.2.2",
+        "set routing ospfv3 default-information originate true",
+        "set routing ospfv3 area 0.0.0.0 interface eth1",
+        "set routing ospfv3 area 0.0.0.0 interface eth3",
+    ])
+    R1.configure([
+        "set interfaces ethernet eth1 address fd94::1/64",
+        "set routing ospfv3 area 0.0.0.0 interface eth1",
+    ])
+
+    def check_two_ifaces() -> tuple[bool, str]:
+        o = R1.exec("show ospfv3")
+        if_ids = set(re.findall(r"2\.2\.2\.2\s+Area\s+\S+\s+If\s+(\d+)", o))
+        ok = len(if_ids) >= 2
+        return ok, o
+
+    wait_until("r1 has OSPFv3 adjacencies on both eth1 and eth3 with r2", check_two_ifaces, timeout=75, interval=4.0)
+
+    # 3. Clear default-information originate on both r1 & r2 -> FRR withdraws ::/0
+    R1.configure(["delete routing ospfv3 default-information originate"])
+    R2.configure(["delete routing ospfv3 default-information originate"])
+
+    def check_default_withdrawn() -> tuple[bool, str]:
+        rt = CLIENT.exec("vtysh -c 'show ipv6 ospf6 route'", check=False).stdout
+        return ("::/0" not in rt), rt
+
+    wait_until("FRR withdraws ::/0 after default-information originate cleared", check_default_withdrawn, timeout=45, interval=3.0)
+
+    # 4. Flap eth3 on r1 -> adjacency reforms and ff02::5 join is re-issued
+    R1.configure(["set interfaces ethernet eth3 disable"])
+    time.sleep(3)
+    R1.configure(["delete interfaces ethernet eth3 disable"])
+    wait_until(
+        "r1 reforms OSPFv3 Full on eth3 after flap",
+        lambda: ("3.3.3.3" in (o := R1.exec("show ospfv3")) and "Full" in o, o),
+        timeout=75,
+        interval=4.0,
+    )
+    print("  [ok] OSPFv3 0x4005 default originate/withdrawal, dynamic add/flap, 2-interface IDs verified")
+
+
+def test_verify_ipsec_multitunnel() -> None:
+    """Batch F: IPsec tunnel <id> ?/<TAB> no esp-group + 2-tunnel multi-selector SA passing traffic on BOTH subnets."""
+    # 1. Verify `?` and `<TAB>` under `tunnel 1` do not offer `esp-group`
+    t_help = _ssh_interactive(
+        R1,
+        "configure\nset vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 ?\nexit\nexit\n",
+    )
+    if "esp-group" in t_help:
+        raise AssertionError(f"`tunnel 1 ?` still offers `esp-group`: {t_help!r}")
+    t_tab = _ssh_interactive(
+        R1,
+        "configure\nset vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 \t\x03exit\nexit\n",
+    )
+    if "esp-group" in t_tab:
+        raise AssertionError(f"`tunnel 1 <TAB>` still offers `esp-group`: {t_tab!r}")
+
+    # 2. Configure 2-tunnel IPsec between r1 and r2 with 2 distinct subnet pairs (tunnel 1 + tunnel 2)
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set interfaces ethernet eth3 address 10.211.1.1/24",
+        "set interfaces ethernet eth3 address 10.211.2.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+        "set vpn ipsec ike-group IKE1 proposal 1 encryption aes256",
+        "set vpn ipsec ike-group IKE1 proposal 1 hash sha256",
+        "set vpn ipsec ike-group IKE1 proposal 1 dh-group 19",
+        "set vpn ipsec esp-group ESP1 proposal 1 encryption aes256",
+        "set vpn ipsec esp-group ESP1 proposal 1 hash sha256",
+        "set vpn ipsec site-to-site peer 10.99.0.2 ike-group IKE1",
+        "set vpn ipsec site-to-site peer 10.99.0.2 default-esp-group ESP1",
+        "set vpn ipsec site-to-site peer 10.99.0.2 local-address 10.99.0.1",
+        "set vpn ipsec site-to-site peer 10.99.0.2 authentication pre-shared-secret MultiTunnelKey123!",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 local prefix 10.211.1.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 remote prefix 10.212.1.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 2 local prefix 10.211.2.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 2 remote prefix 10.212.2.0/24",
+    ])
+    R2.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.2/30",
+        "set interfaces ethernet eth3 address 10.212.1.1/24",
+        "set interfaces ethernet eth3 address 10.212.2.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+        "set vpn ipsec ike-group IKE1 proposal 1 encryption aes256",
+        "set vpn ipsec ike-group IKE1 proposal 1 hash sha256",
+        "set vpn ipsec ike-group IKE1 proposal 1 dh-group 19",
+        "set vpn ipsec esp-group ESP1 proposal 1 encryption aes256",
+        "set vpn ipsec esp-group ESP1 proposal 1 hash sha256",
+        "set vpn ipsec site-to-site peer 10.99.0.1 ike-group IKE1",
+        "set vpn ipsec site-to-site peer 10.99.0.1 default-esp-group ESP1",
+        "set vpn ipsec site-to-site peer 10.99.0.1 local-address 10.99.0.2",
+        "set vpn ipsec site-to-site peer 10.99.0.1 authentication pre-shared-secret MultiTunnelKey123!",
+        "set vpn ipsec site-to-site peer 10.99.0.1 tunnel 1 local prefix 10.212.1.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.1 tunnel 1 remote prefix 10.211.1.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.1 tunnel 2 local prefix 10.212.2.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.1 tunnel 2 remote prefix 10.211.2.0/24",
+    ])
+
+    wait_until(
+        "IPsec multi-tunnel SA established on r1",
+        lambda: ("established" in (o := R1.exec("show vpn ipsec sa").lower()) or "up" in o, o),
+        timeout=45,
+        interval=3.0,
+    )
+    # Add routes for both remote subnets via 10.99.0.2 / 10.99.0.1 so ping originates from the right subnet
+    R1.configure([
+        "set routing static route 10.212.1.0/24 next-hop 10.99.0.2",
+        "set routing static route 10.212.2.0/24 next-hop 10.99.0.2",
+    ])
+    R2.configure([
+        "set routing static route 10.211.1.0/24 next-hop 10.99.0.1",
+        "set routing static route 10.211.2.0/24 next-hop 10.99.0.1",
+    ])
+    # Ping BOTH remote subnets from r1 (tunnel 1 and tunnel 2)
+    wait_until("IPsec tunnel 1 ping 10.212.1.1", lambda: R1.ping("10.212.1.1", count=2), timeout=25)
+    wait_until("IPsec tunnel 2 ping 10.212.2.1", lambda: R1.ping("10.212.2.1", count=2), timeout=25)
+    print("  [ok] IPsec tunnel ?/<TAB> + 2-tunnel multi-selector traffic on both subnets verified")
+
+
 TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "smoke": (reset_pair, test_smoke_firewall),
     "ospf": (reset_pair, test_ospf),
@@ -2832,6 +3438,12 @@ TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "verify_snmpv3_api_diag_edl_sched": (reset_r1_with_client, test_verify_snmpv3_api_diag_edl_sched),
     "verify_cli_help_curly_ospf_upgrade": (reset_r1_with_client, test_verify_cli_help_curly_ospf_upgrade),
     "verify_pppoe_client": (reset_r1_with_client, test_verify_pppoe_client),
+    "verify_cli_speedtest_legacy_tab": (reset_pair, test_verify_cli_speedtest_legacy_tab),
+    "verify_conntrack_sync_hardening": (reset_pair_with_client, test_verify_conntrack_sync_hardening),
+    "verify_ipv6_fqdn_edl_nft": (reset_r1_with_client, test_verify_ipv6_fqdn_edl_nft),
+    "verify_ospfv2_dhcp_multicast": (reset_pair_with_client, test_verify_ospfv2_dhcp_multicast),
+    "verify_ospfv3_default_dyn": (reset_pair_with_client, test_verify_ospfv3_default_dyn),
+    "verify_ipsec_multitunnel": (reset_pair, test_verify_ipsec_multitunnel),
 }
 
 

@@ -1289,17 +1289,27 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
         let dst_chain = Chain::new(&chain_names[i * 2 + 1], &table);
 
         for (chunk_idx, ip_chunk) in entry.host_ips.chunks(EDL_SET_CHUNK_SIZE).enumerate() {
-            let sname = cstr(&format!("set_{}_{chunk_idx}", entry.name))?;
-            let mut set = Set::new(&sname, (chunk_idx + 1) as u32, &table, ProtoFamily::Inet);
-            for ip in ip_chunk {
-                set.add(ip);
-            }
-            let mut set_batch = Batch::new();
-            set_batch.add(&set, MsgType::Add);
-            for elem in set.elems_iter() {
-                set_batch.add(&elem, MsgType::Add);
-            }
-            for (chain, is_src) in [(&src_chain, true), (&dst_chain, false)] {
+            // Linux nf_tables rejects referencing a single NFT_SET_ANONYMOUS set from
+            // multiple rules with EBUSY, so emit a dedicated anonymous set for each of
+            // the `_s` (source) and `_d` (destination) object chains.
+            for (dir_idx, (chain, is_src, dir_tag)) in [
+                (&src_chain, true, "s"),
+                (&dst_chain, false, "d"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let sname = cstr(&format!("set_{}_{dir_tag}_{chunk_idx}", entry.name))?;
+                let set_id = ((chunk_idx * 2 + dir_idx) + 1) as u32;
+                let mut set = Set::new(&sname, set_id, &table, ProtoFamily::Inet);
+                for ip in ip_chunk {
+                    set.add(ip);
+                }
+                let mut set_batch = Batch::new();
+                set_batch.add(&set, MsgType::Add);
+                for elem in set.elems_iter() {
+                    set_batch.add(&elem, MsgType::Add);
+                }
                 let mut rule = Rule::new(chain);
                 rule.add_expr(&nft_expr!(meta nfproto));
                 rule.add_expr(&Cmp::new(CmpOp::Eq, &[libc::NFPROTO_IPV4 as u8][..]));
@@ -1313,8 +1323,8 @@ pub fn apply_edl_sets(entries: &[crate::EdlDataplaneEntry]) -> Result<(), Datapl
                 rule.add_expr(&nft_expr!(meta mark set));
                 rule.add_expr(&Verdict::Return);
                 set_batch.add(&rule, MsgType::Add);
+                send_batch(set_batch.finalize())?;
             }
-            send_batch(set_batch.finalize())?;
         }
 
         for cidr in &entry.cidrs {
