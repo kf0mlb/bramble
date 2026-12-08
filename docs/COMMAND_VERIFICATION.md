@@ -346,10 +346,11 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
 
 ## 20. Automated VirtualBox Regression Suite (`tests/vbox/`)
 - **Harness:** `tests/vbox/vbox_lab.py` (zero-touch `.img` → `.vdi` UEFI provisioning, out-of-band Host-Only `eth2` management on `10.100.0.0/24`, snapshot restore, SSH CLI drivers for Bramble, MikroTik RouterOS 7, and Debian Client) and `tests/vbox/test_suite.py`.
-- **Verified Passing Live (28/29 on 2026-12-08):**
-  - Bramble ↔ Bramble: `smoke`, `ospf`, `bgp`, `rip`, `vrrp`, `gre`, `vti`, `wireguard`, `ipsec`, `vlan`, `vxlan`, `api_rbac_redaction`
-  - Labs 5–8: `lab5_multiwan_pbr`, `lab6_bfd_bgp_policy_ospfv3`, `lab7_firewall_groups_security`, `lab8_ipv6_qos_telemetry`
-  - Milestone 14 (Lab 9): `m14_ripng`, `m14_babel`, `m14_isis`, `m14_mpls_ldp`
-  - Bramble + Debian Client: `client_vrrp`, `client_dhcp_dns_nat`, `client_dnat`, `client_hairpin_nat`
-  - Bramble ↔ MikroTik RouterOS 7.24.7: `ros_bgp`, `ros_ospf`, `ros_vrrp`, `ros_gre`
+- **Verified Passing Live (36/37 on 2026-12-08):**
+  - Bramble ↔ MikroTik RouterOS 7.24.7 (10/10): `ros_bgp`, `ros_ospf`, `ros_ospfv3`, `ros_ripng`, `ros_bfd`, `ros_mpls_ldp`, `ros_vrrp`, `ros_gre`, `ros_vxlan`, `ros_wireguard`
+  - Bramble ↔ FRR 10.3 on Debian 13 (2/2): `frr_isis` (L1/L2 `Up`), `frr_babel` (`10.188.0.0/24` learned)
+  - Bramble + Debian Client (4/4): `client_vrrp`, `client_dhcp_dns_nat`, `client_dnat`, `client_hairpin_nat`
+  - Labs 5–8 (4/4): `lab5_multiwan_pbr`, `lab6_bfd_bgp_policy_ospfv3`, `lab7_firewall_groups_security`, `lab8_ipv6_qos_telemetry`
+  - Milestone 14 Bramble ↔ Bramble (4/4): `m14_ripng`, `m14_babel`, `m14_isis`, `m14_mpls_ldp`
+  - Core Bramble ↔ Bramble (12/12): `smoke`, `ospf`, `bgp`, `rip`, `vrrp`, `gre`, `vti`, `wireguard`, `ipsec`, `vlan`, `vxlan`, `api_rbac_redaction`
 - **Run Command:** `python -u tests/vbox/test_suite.py` (or pass specific test names).

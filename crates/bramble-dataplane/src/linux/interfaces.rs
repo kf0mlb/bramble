@@ -1456,9 +1456,7 @@ fn build_tunnel_link_info(
             if let Some(ttl) = tun.ttl {
                 nlas.push(InfoVxlan::Ttl(ttl));
             }
-            if let Some(port) = tun.port {
-                nlas.push(InfoVxlan::Port(port));
-            }
+            nlas.push(InfoVxlan::Port(tun.port.unwrap_or(4789)));
             Ok((InfoKind::Vxlan, InfoData::Vxlan(nlas)))
         }
     }

@@ -15,8 +15,12 @@ flowchart LR
 ```
 
 #### Automated Runner
-All four Milestone 14 scenarios below are automated in [`tests/vbox/test_suite.py`](../../tests/vbox/test_suite.py):
+All four Milestone 14 scenarios below are automated in [`tests/vbox/test_suite.py`](../../tests/vbox/test_suite.py) — both Bramble↔Bramble and against third-party peers (**MikroTik RouterOS 7.24.7** and **FRR 10.3** on Debian 13):
 ```powershell
+# Third-party interop (RouterOS 7.24.7 + FRR 10.3)
+python -u tests/vbox/test_suite.py ros_ripng ros_mpls_ldp ros_ospfv3 ros_bfd ros_vxlan ros_wireguard frr_isis frr_babel
+
+# Bramble <-> Bramble
 python -u tests/vbox/test_suite.py m14_ripng m14_babel m14_isis m14_mpls_ldp
 ```
 

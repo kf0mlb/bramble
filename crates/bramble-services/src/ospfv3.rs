@@ -961,6 +961,19 @@ pub async fn run_ospfv3_daemon(config: Config, status: Ospfv3Status, logger: Log
         };
         let _ = sock.set_nonblocking(true);
         let _ = sock.set_multicast_hops_v6(1);
+        let _ = sock.set_multicast_loop_v6(false);
+        // RFC 5340 §A.3.1: instruct the kernel to compute & verify the IPv6 pseudo-header
+        // checksum at byte offset 12 using the real outgoing link-local source address.
+        let csum_offset: libc::c_int = 12;
+        unsafe {
+            libc::setsockopt(
+                sock.as_raw_fd(),
+                libc::IPPROTO_IPV6,
+                libc::IPV6_CHECKSUM,
+                &csum_offset as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
 
         // Joining ff02::5 once at start would bind only the interfaces that already existed.
         // A PPPoE link coming up, a DHCP lease arriving, or a VLAN created after boot would

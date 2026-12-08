@@ -413,6 +413,291 @@ def test_ros_gre() -> None:
     wait_until("GRE ping r1 -> RouterOS 172.16.99.2", lambda: R1.ping("172.16.99.2", count=3), timeout=25)
 
 
+def test_ros_ripng() -> None:
+    """Verify RIPng (RFC 2080) IPv6 interop between Bramble and MikroTik RouterOS 7."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address fd00:99::1/64",
+        "set interfaces ethernet eth3 address fd00:111::1/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing ripng interface eth1",
+        "set routing ripng network fd00:111::/64",
+        "set routing ripng passive-interface eth3",
+        "set routing ripng timers update 5",
+    ])
+    ROS.exec(
+        "/routing rip interface-template remove [find]; "
+        "/routing rip instance remove [find]; "
+        "/interface bridge remove [find name=br-rip6]; "
+        "/interface bridge add name=br-rip6; "
+        "/ipv6 address add address=fd00:99::2/64 interface=ether2 advertise=no; "
+        "/ipv6 address add address=fd00:112::1/64 interface=br-rip6 advertise=no; "
+        "/routing rip instance add name=rip6 afi=ipv6 redistribute=connected; "
+        "/routing rip interface-template add instance=rip6 interfaces=ether2"
+    )
+
+    def check_ripng() -> tuple[bool, str]:
+        o = R1.exec("show ripng")
+        return ("fd00:112::/64" in o), o
+
+    out = wait_until("Bramble <-> RouterOS RIPng route fd00:112::/64", check_ripng, timeout=45, interval=3.0)
+    print(f"  [ros_ripng] r1 show ripng:\n{out.strip()}")
+    wait_until("IPv6 route fd00:112::/64 in r1 FIB", lambda: ("fd00:112::/64" in (o := R1.exec("show routes")), o), timeout=20)
+
+
+def test_ros_mpls_ldp() -> None:
+    """Verify MPLS / LDP (RFC 5036) discovery interop between Bramble and MikroTik RouterOS 7."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set firewall policy from lan to local default-action accept",
+        "set routing mpls enable true",
+        "set routing mpls interface eth1",
+        "set routing mpls ldp enable true",
+        "set routing mpls ldp router-id 1.1.1.1",
+        "set routing mpls ldp transport-address 10.99.0.1",
+    ])
+    ROS.exec(
+        "/mpls ldp interface remove [find]; "
+        "/mpls ldp remove [find]; "
+        "/ip address add address=10.99.0.2/30 interface=ether2; "
+        "/mpls ldp add lsr-id=2.2.2.2 transport-addresses=10.99.0.2 disabled=no; "
+        "/mpls ldp interface add interface=ether2 transport-addresses=10.99.0.2 disabled=no"
+    )
+
+    def check_ldp() -> tuple[bool, str]:
+        o1 = R1.exec("show mpls")
+        o2 = ROS.exec("/mpls ldp neighbor print", check=False)
+        ok = ("2.2.2.2" in o1)
+        return ok, f"--- R1 ---\n{o1}\n--- ROS ---\n{o2}"
+
+    out = wait_until("Bramble <-> RouterOS LDP peer 2.2.2.2 discovered", check_ldp, timeout=40, interval=3.0)
+    print(f"  [ros_mpls_ldp]\n{out.strip()}")
+
+
+def test_ros_ospfv3() -> None:
+    """Verify OSPFv3 (RFC 5340) IPv6 interop between Bramble and MikroTik RouterOS 7."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address fd00:99::1/64",
+        "set interfaces ethernet eth3 address fd00:101::1/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing ospfv3 router-id 1.1.1.1",
+        "set routing ospfv3 area 0.0.0.0 interface eth1",
+        "set routing ospfv3 passive-interface eth3",
+    ])
+    ROS.exec(
+        "/routing ospf interface-template remove [find]; "
+        "/routing ospf area remove [find]; "
+        "/routing ospf instance remove [find]; "
+        "/interface bridge remove [find name=br-v6]; "
+        "/interface bridge add name=br-v6; "
+        "/ipv6 address add address=fd00:99::2/64 interface=ether2 advertise=no; "
+        "/ipv6 address add address=fd00:102::1/64 interface=br-v6 advertise=no; "
+        "/routing ospf instance add name=ospf-v3 version=3 router-id=2.2.2.2; "
+        "/routing ospf area add name=backbone-v3 area-id=0.0.0.0 instance=ospf-v3; "
+        "/routing ospf interface-template add area=backbone-v3 interfaces=ether2 type=broadcast; "
+        "/routing ospf interface-template add area=backbone-v3 interfaces=br-v6 passive"
+    )
+
+    def check_v3() -> tuple[bool, str]:
+        o1 = R1.exec("show ospfv3")
+        o2 = ROS.exec("/routing ospf neighbor print", check=False)
+        return ("2.2.2.2" in o1 and "Full" in o1), f"--- R1 ---\n{o1}\n--- ROS ---\n{o2}"
+
+    out = wait_until("Bramble <-> RouterOS OSPFv3 Full adjacency", check_v3, timeout=70, interval=3.0)
+    print(f"  [ros_ospfv3]\n{out.strip()}")
+
+
+def test_ros_bfd() -> None:
+    """Verify BFD (RFC 5880) + eBGP interop between Bramble and MikroTik RouterOS 7."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set firewall policy from lan to local default-action accept",
+        "set routing bfd peer 10.99.0.2 min-tx 300",
+        "set routing bfd peer 10.99.0.2 min-rx 300",
+        "set routing bfd peer 10.99.0.2 multiplier 3",
+        "set routing bgp 65001 router-id 1.1.1.1",
+        "set routing bgp 65001 neighbor 10.99.0.2 remote-as 65002",
+        "set routing bgp 65001 neighbor 10.99.0.2 bfd enable",
+    ])
+    ROS.exec(
+        "/routing bfd configuration remove [find]; "
+        "/routing bgp connection remove [find]; "
+        "/ip address add address=10.99.0.2/30 interface=ether2; "
+        "/routing bfd configuration add interfaces=ether2 min-rx=300ms min-tx=300ms multiplier=3; "
+        "/routing bgp instance set [find name=bgp-default] as=65002 router-id=2.2.2.2; "
+        "/routing bgp connection add name=to-bramble instance=bgp-default "
+        "local.role=ebgp local.address=10.99.0.2 remote.address=10.99.0.1 remote.as=65001 "
+        "use-bfd=yes connect=yes listen=yes"
+    )
+
+    def check_bfd() -> tuple[bool, str]:
+        o1 = R1.exec("show bfd")
+        o2 = ROS.exec("/routing bfd session print", check=False)
+        ok = any("10.99.0.2" in l and "up" in l.lower() for l in o1.splitlines())
+        return ok, f"--- R1 ---\n{o1}\n--- ROS ---\n{o2}"
+
+    out = wait_until("Bramble <-> RouterOS BFD Up", check_bfd, timeout=45, interval=3.0)
+    print(f"  [ros_bfd]\n{out.strip()}")
+
+
+def test_ros_vxlan() -> None:
+    """Verify VXLAN (RFC 7348, VNI 100) overlay tunnel between Bramble and MikroTik RouterOS 7."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set firewall policy from lan to local default-action accept",
+        "set interfaces tunnel tun1 encapsulation vxlan",
+        "set interfaces tunnel tun1 local-ip 10.99.0.1",
+        "set interfaces tunnel tun1 remote-ip 10.99.0.2",
+        "set interfaces tunnel tun1 vni 100",
+        "set interfaces tunnel tun1 address 172.16.100.1/30",
+        "set firewall zone lan interface tun1",
+    ])
+    ROS.exec(
+        "/interface vxlan vteps remove [find]; "
+        "/interface vxlan remove [find]; "
+        "/ip address add address=10.99.0.2/30 interface=ether2; "
+        "/interface vxlan add name=vxlan100 vni=100 port=4789 vteps-ip-version=ipv4; "
+        "/interface vxlan vteps add interface=vxlan100 remote-ip=10.99.0.1; "
+        "/ip address add address=172.16.100.2/30 interface=vxlan100"
+    )
+
+    wait_until("VXLAN underlay ping r1 -> RouterOS 10.99.0.2", lambda: R1.ping("10.99.0.2", count=2), timeout=20)
+    wait_until("VXLAN overlay ping r1 -> RouterOS 172.16.100.2", lambda: R1.ping("172.16.100.2", count=3), timeout=25)
+
+
+def test_ros_wireguard() -> None:
+    """Verify WireGuard site-to-site interop between Bramble and MikroTik RouterOS 7."""
+    r1_priv, r1_pub = _gen_wg_keys(R1)
+    ROS.exec(
+        "/interface wireguard peers remove [find]; "
+        "/interface wireguard remove [find]; "
+        "/ip address add address=10.99.0.2/30 interface=ether2; "
+        "/interface wireguard add name=wg0 listen-port=51820; "
+        "/ip address add address=172.16.88.2/30 interface=wg0; "
+        f'/interface wireguard peers add interface=wg0 public-key="{r1_pub}" '
+        "endpoint-address=10.99.0.1 endpoint-port=51820 allowed-address=172.16.88.1/32"
+    )
+    ros_wg_info = ROS.exec("/interface wireguard print detail")
+    m = re.search(r'public-key="([A-Za-z0-9+/=]{40,})"', ros_wg_info)
+    if not m:
+        raise RuntimeError(f"Could not parse RouterOS WireGuard public key:\n{ros_wg_info}")
+    ros_pub = m.group(1)
+
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set firewall policy from lan to local default-action accept",
+        f"set interfaces wireguard wg0 private-key {r1_priv}",
+        "set interfaces wireguard wg0 listen-port 51820",
+        "set interfaces wireguard wg0 address 172.16.88.1/30",
+        f"set interfaces wireguard wg0 peer ros public-key {ros_pub}",
+        "set interfaces wireguard wg0 peer ros endpoint 10.99.0.2:51820",
+        "set interfaces wireguard wg0 peer ros allowed-ips 172.16.88.2/32",
+        "set firewall zone lan interface wg0",
+    ])
+
+    wait_until("WireGuard underlay ping r1 -> RouterOS 10.99.0.2", lambda: R1.ping("10.99.0.2", count=2), timeout=20)
+    wait_until("WireGuard tunnel ping r1 -> RouterOS 172.16.88.2", lambda: R1.ping("172.16.88.2", count=3), timeout=25)
+    print(f"  [ros_wireguard] r1 show wireguard:\n{R1.exec('show wireguard').strip()}")
+
+
+def test_frr_isis() -> None:
+    """Verify IS-IS (ISO/IEC 10589) third-party interop between Bramble (eth3) and FRR isisd (enp0s8)."""
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing isis enable true",
+        "set routing isis net 49.0001.0000.0000.0001.00",
+        "set routing isis level level-1-2",
+        "set routing isis multi-topology true",
+        "set routing isis interface eth3 metric 10",
+    ])
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "ip addr replace 10.188.0.1/24 dev lo && "
+        "sed -i 's/^isisd=no/isisd=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "hostname frr-lab\n"
+        "interface enp0s8\n"
+        " ip router isis LAB\n"
+        " isis circuit-type level-1-2\n"
+        "!\n"
+        "interface lo\n"
+        " ip router isis LAB\n"
+        " isis passive\n"
+        "!\n"
+        "router isis LAB\n"
+        " net 49.0001.0000.0000.0002.00\n"
+        " is-type level-1-2\n"
+        " metric-style wide\n"
+        "!\n"
+        "EOF\n"
+        "chown frr:frr /etc/frr/frr.conf && systemctl restart frr"
+    )
+
+    def check_isis() -> tuple[bool, str]:
+        o1 = R1.exec("show isis")
+        o2 = CLIENT.exec('vtysh -c "show isis neighbor"', check=False).stdout
+        ok = ("0000.0000.0002" in o1 and "up" in o1.lower()) and ("Up" in o2)
+        return ok, f"--- BRAMBLE ---\n{o1}\n--- FRR ---\n{o2}"
+
+    out = wait_until("Bramble <-> FRR IS-IS adjacency Up on both sides", check_isis, timeout=50, interval=3.0)
+    print(f"  [frr_isis]\n{out.strip()}")
+
+
+def test_frr_babel() -> None:
+    """Verify Babel (RFC 8966) third-party interop between Bramble (eth3) and FRR babeld (enp0s8)."""
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set interfaces ethernet eth3 address fd00:88::1/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing babel enable true",
+        "set routing babel redistribute-connected true",
+        "set routing babel ipv4-via-ipv6 true",
+        "set routing babel interface eth3 wired true",
+        "set routing babel interface eth3 hello-interval-ms 1000",
+        "set routing babel interface eth3 update-interval-ms 4000",
+    ])
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "ip -6 addr replace fd00:88::2/64 dev enp0s8 && "
+        "ip addr replace 10.188.0.1/24 dev lo && "
+        "sed -i 's/^babeld=no/babeld=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "hostname frr-lab\n"
+        "interface enp0s8\n"
+        " babel wired\n"
+        " babel hello-interval 1000\n"
+        " babel update-interval 4000\n"
+        "!\n"
+        "router babel\n"
+        " network enp0s8\n"
+        " redistribute ipv4 connected\n"
+        "!\n"
+        "EOF\n"
+        "chown frr:frr /etc/frr/frr.conf && systemctl restart frr"
+    )
+
+    def check_babel() -> tuple[bool, str]:
+        o1 = R1.exec("show babel")
+        o2 = CLIENT.exec('vtysh -c "show babel neighbor"', check=False).stdout
+        ok = ("fe80::" in o1) and ("fe80::" in o2)
+        return ok, f"--- BRAMBLE ---\n{o1}\n--- FRR ---\n{o2}"
+
+    out = wait_until("Bramble <-> FRR Babel neighbors on both sides", check_babel, timeout=45, interval=3.0)
+    print(f"  [frr_babel]\n{out.strip()}")
+
+
 def test_client_vrrp() -> None:
     """Verify real LAN client connectivity to VRRP VIP before and after MASTER failover."""
     R1.configure([
@@ -1329,8 +1614,16 @@ TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "m14_mpls_ldp": (reset_pair, test_m14_mpls_ldp),
     "ros_bgp": (reset_bramble_ros, test_ros_bgp),
     "ros_ospf": (reset_bramble_ros, test_ros_ospf),
+    "ros_ospfv3": (reset_bramble_ros, test_ros_ospfv3),
+    "ros_ripng": (reset_bramble_ros, test_ros_ripng),
+    "ros_bfd": (reset_bramble_ros, test_ros_bfd),
+    "ros_mpls_ldp": (reset_bramble_ros, test_ros_mpls_ldp),
     "ros_vrrp": (reset_bramble_ros, test_ros_vrrp),
     "ros_gre": (reset_bramble_ros, test_ros_gre),
+    "ros_vxlan": (reset_bramble_ros, test_ros_vxlan),
+    "ros_wireguard": (reset_bramble_ros, test_ros_wireguard),
+    "frr_isis": (reset_r1_with_client, test_frr_isis),
+    "frr_babel": (reset_r1_with_client, test_frr_babel),
 }
 
 
