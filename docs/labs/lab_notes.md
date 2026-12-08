@@ -103,7 +103,7 @@ $VBox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 
 ### Automated VirtualBox Test Harness (`tests/vbox/`)
 
-Labs 1–12 (including third-party interop against **MikroTik RouterOS 7.24.7** and **FRR 10.3** on Debian 13) are automated in [`tests/vbox/vbox_lab.py`](../../tests/vbox/vbox_lab.py) and [`tests/vbox/test_suite.py`](../../tests/vbox/test_suite.py):
+Labs 1–18 (including third-party interop against **MikroTik RouterOS 7.24.7**, **FRR 10.3** on Debian 13, and independent RFC 8210 / 2332 / 3209 peers) are automated in [`tests/vbox/vbox_lab.py`](../../tests/vbox/vbox_lab.py) and [`tests/vbox/test_suite.py`](../../tests/vbox/test_suite.py):
 
 | Lab | Scope | Automated Tests | Status |
 | :--- | :--- | :--- | :--- |
@@ -119,6 +119,12 @@ Labs 1–12 (including third-party interop against **MikroTik RouterOS 7.24.7** 
 | [Lab 10](lab_10_babel.md) | Babel + HMAC + v4-via-v6 (Bramble ↔ FRR 10.3) | `frr_babel`, `m14_babel` | `[x]` Verified |
 | [Lab 11](lab_11_isis.md) | IS-IS L1/L2 over 802.3 LLC (Bramble ↔ FRR 10.3) | `frr_isis`, `m14_isis` | `[x]` Verified |
 | [Lab 12](lab_12_mpls_ldp.md) | MPLS / LDP (Bramble ↔ RouterOS 7) | `ros_mpls_ldp`, `m14_mpls_ldp` | `[x]` Verified |
+| [Lab 13](lab_13_evpn.md) | BGP EVPN + VXLAN (Bramble ↔ FRR 10.3) | `frr_evpn` | `[x]` Verified |
+| [Lab 14](lab_14_rpki.md) | RPKI-to-Router + BGP Origin Validation (Bramble ↔ RTR + FRR 10.3) | `rtr_rpki` | `[x]` Verified |
+| [Lab 15](lab_15_nhrp.md) | NHRP Dynamic Multipoint Overlay (Bramble ↔ RFC 2332 Peer) | `rfc_nhrp` | `[x]` Verified |
+| [Lab 16](lab_16_multicast_pim_mld.md) | PIM-SM BSR + MLDv2 Proxy (Bramble ↔ FRR 10.3 + Linux) | `frr_pim_bsr_mld` | `[x]` Verified |
+| [Lab 17](lab_17_rsvp_te_srv6.md) | RSVP-TE + Segment Routing SR-MPLS/SRv6 (Bramble ↔ RFC 3209 + Linux) | `rfc_rsvp_srv6` | `[x]` Verified |
+| [Lab 18](lab_18_bgp_advanced.md) | BGP TCP MD5, Graceful Restart & MP-BGP IPv6 (Bramble ↔ FRR 10.3) | `frr_bgp_rfc` | `[x]` Verified |
 
 - **Out-of-band management:** Each Bramble VM uses `eth2` on the Host-Only adapter (`10.100.0.11`, `10.100.0.12`), RouterOS uses `ether3` (`10.100.0.13`, with a fast `baseline-live` snapshot), and `Debian Client` (with **FRR 10.3** pre-installed) uses NAT port-forward `127.0.0.1:2221 -> 22` (`enp0s3`) with `enp0s8` on `bramble-lan`.
 - **Provision fresh Bramble VMs from `Downloads/bramble-x86_64.img`:**

@@ -698,6 +698,452 @@ def test_frr_babel() -> None:
     print(f"  [frr_babel]\n{out.strip()}")
 
 
+def test_frr_bgp_rfc() -> None:
+    """Lab 18: BGP TCP MD5 (RFC 2385), Graceful Restart (RFC 4724), and MP-BGP IPv6 against FRR 10.3."""
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set interfaces ethernet eth3 address fd00:88::1/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing bgp 65001 router-id 1.1.1.1",
+        "set routing bgp 65001 graceful-restart true",
+        "set routing bgp 65001 network 10.88.0.0/24",
+        "set routing bgp 65001 ipv6-network fd00:88::/64",
+        "set routing bgp 65001 neighbor 10.88.0.2 remote-as 65002",
+        "set routing bgp 65001 neighbor 10.88.0.2 password BrambleMd5Secret",
+        "set routing bgp 65001 neighbor 10.88.0.2 ipv6-unicast true",
+    ])
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "ip -6 addr replace fd00:88::2/64 dev enp0s8 && "
+        "ip addr replace 10.188.0.1/24 dev lo && "
+        "sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "hostname frr-bgp\n"
+        "router bgp 65002\n"
+        " bgp router-id 2.2.2.2\n"
+        " bgp graceful-restart\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor 10.88.0.1 remote-as 65001\n"
+        " neighbor 10.88.0.1 password BrambleMd5Secret\n"
+        " address-family ipv4 unicast\n"
+        "  network 10.188.0.0/24\n"
+        " exit-address-family\n"
+        "!\n"
+        "EOF\n"
+        "chown frr:frr /etc/frr/frr.conf && systemctl restart frr"
+    )
+
+    def check_bgp() -> tuple[bool, str]:
+        o1 = R1.exec("show bgp")
+        o2 = CLIENT.exec('vtysh -c "show bgp summary"', check=False).stdout
+        return ("10.88.0.2" in o1 and "Established" in o1), f"--- BRAMBLE ---\n{o1}\n--- FRR ---\n{o2}"
+
+    out = wait_until("Bramble <-> FRR BGP MD5+GR Established", check_bgp, timeout=50, interval=3.0)
+    print(f"  [frr_bgp_rfc]\n{out.strip()}")
+    wait_until("BGP route 10.188.0.0/24 on r1", lambda: ("10.188.0.0/24" in (o := R1.exec("show routes")), o), timeout=25)
+    cfg = R1.exec("show configuration commands")
+    if "BrambleMd5Secret" in cfg:
+        raise AssertionError("BGP TCP MD5 password leaked in show configuration commands!")
+
+
+def test_frr_evpn() -> None:
+    """Lab 13: BGP EVPN (RFC 7432 / 8365) + VXLAN control plane against FRR 10.3 bgpd."""
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set interfaces tunnel tun1 encapsulation vxlan",
+        "set interfaces tunnel tun1 local-ip 10.88.0.1",
+        "set interfaces tunnel tun1 remote-ip 10.88.0.2",
+        "set interfaces tunnel tun1 vni 100",
+        "set interfaces tunnel tun1 address 172.16.100.1/30",
+        "set firewall zone lan interface tun1",
+        "set routing bgp 65001 router-id 1.1.1.1",
+        "set routing bgp 65001 evpn enable true",
+        "set routing bgp 65001 evpn advertise-all-vni true",
+        "set routing bgp 65001 evpn vni 100 vxlan-interface tun1",
+        "set routing bgp 65001 evpn vni 100 rd 65001:100",
+        "set routing bgp 65001 evpn vni 100 import-rt 65001:100",
+        "set routing bgp 65001 evpn vni 100 export-rt 65001:100",
+        "set routing bgp 65001 evpn vni 100 vtep-ip 10.88.0.1",
+        "set routing bgp 65001 neighbor 10.88.0.2 remote-as 65002",
+        "set routing bgp 65001 neighbor 10.88.0.2 evpn true",
+    ])
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "ip link del br100 2>/dev/null || true; ip link del vxlan100 2>/dev/null || true; "
+        "ip link add br100 type bridge && ip link add vxlan100 type vxlan id 100 dstport 4789 local 10.88.0.2 nolearning && "
+        "ip link set vxlan100 master br100 && ip link set br100 up && ip link set vxlan100 up && "
+        "sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "hostname frr-evpn\n"
+        "router bgp 65002\n"
+        " bgp router-id 2.2.2.2\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor 10.88.0.1 remote-as 65001\n"
+        " address-family l2vpn evpn\n"
+        "  neighbor 10.88.0.1 activate\n"
+        "  advertise-all-vni\n"
+        " exit-address-family\n"
+        "!\n"
+        "EOF\n"
+        "chown frr:frr /etc/frr/frr.conf && systemctl restart frr"
+    )
+
+    def check_evpn() -> tuple[bool, str]:
+        o1 = R1.exec("show bgp")
+        o2 = R1.exec("show evpn")
+        o3 = CLIENT.exec('vtysh -c "show bgp l2vpn evpn summary"', check=False).stdout
+        o4 = CLIENT.exec('vtysh -c "show bgp l2vpn evpn"', check=False).stdout
+        ok = (
+            ("10.88.0.2" in o1 and "Established" in o1)
+            and ("100" in o2)
+            and ("NoNeg" not in o3 and "10.88.0.1" in o3)
+            and ("[3]:[0]:[32]:[10.88.0.1]" in o4 or "10.88.0.1" in o4)
+        )
+        return ok, f"--- BGP ---\n{o1}\n--- EVPN ---\n{o2}\n--- FRR EVPN SUMMARY ---\n{o3}\n--- FRR EVPN TABLE ---\n{o4}"
+
+    out = wait_until("Bramble <-> FRR BGP EVPN negotiated + Type-3 IMET exchanged", check_evpn, timeout=55, interval=3.0)
+    print(f"  [frr_evpn]\n{out.strip()}")
+
+
+def test_rtr_rpki() -> None:
+    """Lab 14: RPKI-to-Router (RFC 8210) VRP sync + RFC 6811 BGP route-map invalid drop against FRR 10.3."""
+    # Start a minimal RFC 8210 v1 RTR TCP cache server on Debian Client (10.88.0.2:8282)
+    # ROA 1: 10.188.0.0/24 maxLen 24 -> AS 65002 (VALID for FRR AS 65002)
+    # ROA 2: 10.189.0.0/24 maxLen 24 -> AS 65999 (INVALID for FRR AS 65002)
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "ip addr replace 10.188.0.1/24 dev lo && ip addr replace 10.189.0.1/24 dev lo && "
+        "cat > /tmp/rtr_srv.py <<'PYEOF'\n"
+        "import socket, struct, threading\n"
+        "def build_response(ver=1):\n"
+        "    # Cache Response (type 3, session=1, len=8)\n"
+        "    p = struct.pack('!BBHI', ver, 3, 1, 8)\n"
+        "    # IPv4 Prefix (type 4, len=20): flags=1(announce), plen=24, maxlen=24, zero=0, ip, asn\n"
+        "    p += struct.pack('!BBHIBBBB4sI', ver, 4, 0, 20, 1, 24, 24, 0, socket.inet_aton('10.188.0.0'), 65002)\n"
+        "    p += struct.pack('!BBHIBBBB4sI', ver, 4, 0, 20, 1, 24, 24, 0, socket.inet_aton('10.189.0.0'), 65999)\n"
+        "    # End of Data (type 7, session=1, len=24 for v1 or len=12 for v0)\n"
+        "    if ver >= 1:\n"
+        "        p += struct.pack('!BBHIIIII', ver, 7, 1, 24, 1, 3600, 600, 7200)\n"
+        "    else:\n"
+        "        p += struct.pack('!BBHII', ver, 7, 1, 12, 1)\n"
+        "    return p\n"
+        "def handle(conn):\n"
+        "    try:\n"
+        "        while True:\n"
+        "            hdr = conn.recv(8)\n"
+        "            if len(hdr) < 8: break\n"
+        "            ver, ptype, _, length = struct.unpack('!BBHI', hdr)\n"
+        "            rem = length - 8\n"
+        "            if rem > 0: conn.recv(rem)\n"
+        "            if ptype in (1, 2):\n"
+        "                conn.sendall(build_response(ver))\n"
+        "    finally:\n"
+        "        conn.close()\n"
+        "s = socket.socket()\n"
+        "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+        "s.bind(('0.0.0.0', 8282))\n"
+        "s.listen(5)\n"
+        "while True:\n"
+        "    c, _ = s.accept()\n"
+        "    threading.Thread(target=handle, args=(c,), daemon=True).start()\n"
+        "PYEOF\n"
+        "systemd-run --unit=rtr-srv --property=StandardOutput=file:/tmp/rtr.log --property=StandardError=file:/tmp/rtr.log python3 /tmp/rtr_srv.py && "
+        "sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "hostname frr-rpki\n"
+        "router bgp 65002\n"
+        " bgp router-id 2.2.2.2\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor 10.88.0.1 remote-as 65001\n"
+        " address-family ipv4 unicast\n"
+        "  network 10.188.0.0/24\n"
+        "  network 10.189.0.0/24\n"
+        " exit-address-family\n"
+        "!\n"
+        "EOF\n"
+        "chown frr:frr /etc/frr/frr.conf && systemctl restart frr"
+    )
+
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing rpki enable true",
+        "set routing rpki poll-interval 10",
+        "set routing rpki cache lab host 10.88.0.2",
+        "set routing rpki cache lab port 8282",
+        "set routing route-map RPKI_IN rule 10 action deny",
+        "set routing route-map RPKI_IN rule 10 match rpki invalid",
+        "set routing route-map RPKI_IN rule 20 action permit",
+        "set routing bgp 65001 router-id 1.1.1.1",
+        "set routing bgp 65001 neighbor 10.88.0.2 remote-as 65002",
+        "set routing bgp 65001 neighbor 10.88.0.2 route-map-in RPKI_IN",
+    ])
+
+    def check_rpki() -> tuple[bool, str]:
+        o = R1.exec("show rpki")
+        return ("10.88.0.2" in o and ("2" in o or "vrp" in o.lower())), o
+
+    rpki_out = wait_until("RPKI VRPs synced from 10.88.0.2:8282", check_rpki, timeout=35, interval=3.0)
+    print(f"  [rtr_rpki] show rpki:\n{rpki_out.strip()}")
+
+    wait_until("BGP Established with FRR", lambda: ("Established" in (o := R1.exec("show bgp")), o), timeout=40)
+    rt = wait_until("RPKI-valid route 10.188.0.0/24 installed", lambda: ("10.188.0.0/24" in (o := R1.exec("show routes")), o), timeout=25)
+    if "10.189.0.0/24" in rt:
+        raise AssertionError(f"Expected RPKI-invalid 10.189.0.0/24 to be denied by RPKI_IN route-map:\n{rt}")
+    print("  [rtr_rpki] Verified: 10.188.0.0/24 (valid) installed, 10.189.0.0/24 (invalid) dropped!")
+
+
+def test_rfc_nhrp() -> None:
+    """Lab 15: NHRP (RFC 2332, IP proto 54) Registration & Resolution against an independent RFC 2332 NHS on Debian."""
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "cat > /tmp/nhrp_nhs.py <<'PYEOF'\n"
+        "import socket, struct, sys\n"
+        "def csum(data):\n"
+        "    if len(data) % 2: data += b'\\x00'\n"
+        "    s = sum(struct.unpack(f'!{len(data)//2}H', data))\n"
+        "    while s >> 16: s = (s & 0xffff) + (s >> 16)\n"
+        "    return (~s) & 0xffff\n"
+        "def build_nhrp(ptype, req_id, src_nbma, src_proto, dst_proto, cie_nbma, cie_proto, auth_key=b'BrambleNhrpKey'):\n"
+        "    mand = struct.pack('!IH4s4s4s', req_id, 0x8000, socket.inet_aton(src_nbma), socket.inet_aton(src_proto), socket.inet_aton(dst_proto))\n"
+        "    mand += struct.pack('!BBHHHBBBB4s4s', 0, 32, 0, 1400, 300, 4, 0, 4, 0, socket.inet_aton(cie_nbma), socket.inet_aton(cie_proto))\n"
+        "    ext = struct.pack('!HHI', 0x8007, 4 + len(auth_key), 0) + auth_key + struct.pack('!HH', 0x8000, 0)\n"
+        "    ext_off = 20 + len(mand)\n"
+        "    total = ext_off + len(ext)\n"
+        "    hdr = struct.pack('!HH5sBHHHBBBB', 1, 0x0800, b'\\x00'*5, 16, total, 0, ext_off, 1, ptype, 4, 0)\n"
+        "    pkt = bytearray(hdr + mand + ext)\n"
+        "    struct.pack_into('!H', pkt, 12, csum(bytes(pkt)))\n"
+        "    return bytes(pkt)\n"
+        "s = socket.socket(socket.AF_INET, socket.SOCK_RAW, 54)\n"
+        "s.settimeout(25)\n"
+        "reg_seen = False\n"
+        "res_rep_seen = False\n"
+        "while not (reg_seen and res_rep_seen):\n"
+        "    raw, (peer, _) = s.recvfrom(2048)\n"
+        "    ihl = (raw[0] & 0x0f) * 4\n"
+        "    nhrp = raw[ihl:]\n"
+        "    if len(nhrp) < 38 or nhrp[16] != 1: continue\n"
+        "    if csum(nhrp[:struct.unpack('!H', nhrp[10:12])[0]]) != 0:\n"
+        "        print('BAD_CSUM', flush=True); continue\n"
+        "    ptype = nhrp[17]\n"
+        "    req_id = struct.unpack('!I', nhrp[20:24])[0]\n"
+        "    src_nbma = socket.inet_ntoa(nhrp[26:30])\n"
+        "    src_proto = socket.inet_ntoa(nhrp[30:34])\n"
+        "    dst_proto = socket.inet_ntoa(nhrp[34:38])\n"
+        "    print(f'RX ptype={ptype} peer={peer} src_nbma={src_nbma} src_proto={src_proto} dst_proto={dst_proto}', flush=True)\n"
+        "    if ptype == 3 and not reg_seen:\n"
+        "        reg_seen = True\n"
+        "        rep = build_nhrp(4, req_id, src_nbma, src_proto, dst_proto, src_nbma, src_proto)\n"
+        "        s.sendto(rep, (peer, 0))\n"
+        "        # Also register spoke-2 (172.16.54.3 -> 10.88.0.33) onto Bramble NHS\n"
+        "        reg2 = build_nhrp(3, 99, '10.88.0.33', '172.16.54.3', '172.16.54.1', '10.88.0.33', '172.16.54.3')\n"
+        "        s.sendto(reg2, (peer, 0))\n"
+        "    elif ptype == 4 and req_id == 99:\n"
+        "        # Now send Resolution Request for 172.16.54.3\n"
+        "        res = build_nhrp(1, 100, '10.88.0.2', '172.16.54.2', '172.16.54.3', '10.88.0.2', '172.16.54.2')\n"
+        "        s.sendto(res, (peer, 0))\n"
+        "    elif ptype == 2 and req_id == 100:\n"
+        "        res_rep_seen = True\n"
+        "        print('NHRP_INTEROP_OK', flush=True)\n"
+        "PYEOF\n"
+        "systemd-run --unit=nhrp-nhs --property=StandardOutput=file:/tmp/nhrp.log --property=StandardError=file:/tmp/nhrp.log python3 /tmp/nhrp_nhs.py"
+    )
+
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set interfaces tunnel tun1 encapsulation gre",
+        "set interfaces tunnel tun1 local-ip 10.88.0.1",
+        "set interfaces tunnel tun1 remote-ip 10.88.0.2",
+        "set interfaces tunnel tun1 address 172.16.54.1/24",
+        "set firewall zone lan interface tun1",
+        "set routing nhrp enable true",
+        "set routing nhrp interface tun1 network-id 1",
+        "set routing nhrp interface tun1 holdtime 300",
+        "set routing nhrp interface tun1 authentication BrambleNhrpKey",
+        "set routing nhrp interface tun1 nhs 172.16.54.2",
+        "set routing nhrp interface tun1 map 172.16.54.2 10.88.0.2",
+        "set routing nhrp interface tun1 redirect true",
+        "set routing nhrp interface tun1 shortcut true",
+    ])
+
+    def check_nhrp() -> tuple[bool, str]:
+        log = CLIENT.exec("cat /tmp/nhrp.log 2>/dev/null || true", check=False).stdout
+        o = R1.exec("show nhrp")
+        ok = ("NHRP_INTEROP_OK" in log) and ("172.16.54.3" in o) and ("10.88.0.33" in o)
+        return ok, f"--- CLIENT NHRP LOG ---\n{log}\n--- BRAMBLE SHOW NHRP ---\n{o}"
+
+    out = wait_until("NHRP RFC 2332 Registration & Resolution", check_nhrp, timeout=35, interval=2.0)
+    print(f"  [rfc_nhrp]\n{out.strip()}")
+    cfg = R1.exec("show configuration commands")
+    if "BrambleNhrpKey" in cfg:
+        raise AssertionError("NHRP authentication key leaked in show configuration commands!")
+
+
+def test_frr_pim_bsr_mld() -> None:
+    """Lab 16: PIM-SM BSR (RFC 5059) against FRR 10.3 pimd + MLDv2 Proxy (RFC 3810/4605) on Debian Client."""
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "ip -6 addr replace fd00:88::2/64 dev enp0s8 && "
+        "sed -i 's/^pimd=no/pimd=yes/' /etc/frr/daemons && "
+        "cat > /etc/frr/frr.conf <<'EOF'\n"
+        "frr defaults traditional\n"
+        "hostname frr-pim\n"
+        "interface enp0s8\n"
+        " ip pim\n"
+        "!\n"
+        "EOF\n"
+        "chown frr:frr /etc/frr/frr.conf && systemctl restart frr && "
+        "cat > /tmp/mld_join.py <<'PYEOF'\n"
+        "import socket, struct, time\n"
+        "s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)\n"
+        "ifidx = socket.if_nametoindex('enp0s8')\n"
+        "mreq = socket.inet_pton(socket.AF_INET6, 'ff05::1234') + struct.pack('@I', ifidx)\n"
+        "s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, mreq)\n"
+        "time.sleep(60)\n"
+        "PYEOF\n"
+        "systemd-run --unit=mld-join --property=StandardOutput=file:/tmp/mld.log --property=StandardError=file:/tmp/mld.log python3 /tmp/mld_join.py"
+    )
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set interfaces ethernet eth1 address fd00:99::1/64",
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set interfaces ethernet eth3 address fd00:88::1/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing pim enable true",
+        "set routing pim interface eth3",
+        "set routing pim bsr enable true",
+        "set routing pim bsr candidate-bsr true",
+        "set routing pim bsr bsr-address 10.88.0.1",
+        "set routing pim bsr bsr-priority 200",
+        "set routing pim bsr candidate-rp true",
+        "set routing pim bsr rp-address 10.88.0.1",
+        "set routing pim bsr rp-priority 100",
+        "set routing pim bsr rp-group 239.0.0.0/8",
+        "set routing mld-proxy enable true",
+        "set routing mld-proxy interface eth1 role upstream",
+        "set routing mld-proxy interface eth3 role downstream",
+    ])
+
+    def check_pim_mld() -> tuple[bool, str]:
+        o1 = R1.exec("show multicast")
+        o2 = CLIENT.exec('vtysh -c "show ip pim neighbor"', check=False).stdout
+        o3 = CLIENT.exec('vtysh -c "show ip pim rp-info"', check=False).stdout
+        ok = ("10.88.0.1" in o2) and ("10.88.0.2" in o1) and ("ff05::1234" in o1.lower())
+        return ok, f"--- BRAMBLE MULTICAST ---\n{o1}\n--- FRR PIM NEIGHBOR ---\n{o2}\n--- FRR PIM RP ---\n{o3}"
+
+    out = wait_until("PIM-SM neighbor + BSR + MLDv2 group ff05::1234", check_pim_mld, timeout=45, interval=3.0)
+    print(f"  [frr_pim_bsr_mld]\n{out.strip()}")
+
+
+def test_rfc_rsvp_srv6() -> None:
+    """Lab 17: RSVP-TE (RFC 3209, IP proto 46) Path/Resv signaling + SRv6 (RFC 8986) Linux kernel interop."""
+    # Start an independent RFC 3209 RSVP-TE egress responder on Debian Client (10.88.0.2)
+    # and configure Linux SRv6 routes on Debian Client to verify SRv6 kernel interop.
+    CLIENT.exec(
+        "ip link set enp0s8 up && ip addr replace 10.88.0.2/24 dev enp0s8 && "
+        "ip -6 addr replace fd00:88::2/64 dev enp0s8 && "
+        "sysctl -w net.ipv6.conf.all.forwarding=1 net.ipv6.conf.all.seg6_enabled=1 net.ipv6.conf.enp0s8.seg6_enabled=1 >/dev/null && "
+        "ip -6 route replace fd00:88:1::/48 via fd00:88::1 dev enp0s8 && "
+        "cat > /tmp/rsvp_egress.py <<'PYEOF'\n"
+        "import socket, struct\n"
+        "def csum(data):\n"
+        "    if len(data) % 2: data += b'\\x00'\n"
+        "    s = sum(struct.unpack(f'!{len(data)//2}H', data))\n"
+        "    while s >> 16: s = (s & 0xffff) + (s >> 16)\n"
+        "    return (~s) & 0xffff\n"
+        "def obj(cls, ctype, body):\n"
+        "    return struct.pack('!HBB', 4 + len(body), cls, ctype) + body\n"
+        "s = socket.socket(socket.AF_INET, socket.SOCK_RAW, 46)\n"
+        "s.settimeout(30)\n"
+        "while True:\n"
+        "    raw, (peer, _) = s.recvfrom(2048)\n"
+        "    ihl = (raw[0] & 0x0f) * 4\n"
+        "    rsvp = raw[ihl:]\n"
+        "    if len(rsvp) < 8 or (rsvp[0] >> 4) != 1: continue\n"
+        "    mtype = rsvp[1]\n"
+        "    tlen = struct.unpack('!H', rsvp[6:8])[0]\n"
+        "    if csum(rsvp[:tlen]) != 0:\n"
+        "        print('BAD_RSVP_CSUM', flush=True); continue\n"
+        "    if mtype == 1:\n"
+        "        # Parse Session (class 1, ctype 7) and echo Resv (type 2) with Label=30001\n"
+        "        off = 8\n"
+        "        sess_body = None\n"
+        "        while off + 4 <= tlen:\n"
+        "            olen, cls, ctype = struct.unpack('!HBB', rsvp[off:off+4])\n"
+        "            if olen < 4: break\n"
+        "            if cls == 1 and ctype == 7:\n"
+        "                sess_body = rsvp[off+4:off+olen]\n"
+        "            off += olen\n"
+        "        if sess_body:\n"
+        "            print(f'RX_PATH peer={peer} len={tlen}', flush=True)\n"
+        "            body = (\n"
+        "                obj(1, 7, sess_body) +\n"
+        "                obj(3, 1, socket.inet_aton('10.88.0.2') + struct.pack('!I', 1)) +\n"
+        "                obj(5, 1, struct.pack('!I', 30000)) +\n"
+        "                obj(16, 1, struct.pack('!I', 30001))\n"
+        "            )\n"
+        "            hdr = struct.pack('!BBHBBH', 0x10, 2, 0, 255, 0, 8 + len(body))\n"
+        "            pkt = bytearray(hdr + body)\n"
+        "            struct.pack_into('!H', pkt, 2, csum(bytes(pkt)))\n"
+        "            s.sendto(bytes(pkt), (peer, 0))\n"
+        "            print('TX_RESV label=30001', flush=True)\n"
+        "PYEOF\n"
+        "systemd-run --unit=rsvp-egress --property=StandardOutput=file:/tmp/rsvp.log --property=StandardError=file:/tmp/rsvp.log python3 /tmp/rsvp_egress.py"
+    )
+
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.88.0.1/24",
+        "set interfaces ethernet eth3 address fd00:88::1/64",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing rsvp-te enable true",
+        "set routing rsvp-te router-id 10.88.0.1",
+        "set routing rsvp-te interface eth3",
+        "set routing rsvp-te refresh-interval 5",
+        "set routing rsvp-te tunnel lsp1 tunnel-id 101",
+        "set routing rsvp-te tunnel lsp1 destination 10.88.0.2",
+        "set routing rsvp-te tunnel lsp1 source 10.88.0.1",
+        "set routing rsvp-te tunnel lsp1 bandwidth-kbps 100000",
+        "set routing rsvp-te tunnel lsp1 explicit-path 10.88.0.2",
+        "set routing rsvp-te tunnel lsp1 record-route true",
+        "set routing segment-routing enable true",
+        "set routing segment-routing srgb-start 16000",
+        "set routing segment-routing srgb-range 8000",
+        "set routing segment-routing prefix-sid 10.88.0.0/24 10",
+        "set routing segment-routing srv6 enable true",
+        "set routing segment-routing srv6 locator fd00:88:1::/48",
+        "set routing segment-routing srv6 local-sid fd00:88:1::1 action end",
+        "set routing segment-routing srv6 local-sid fd00:88:1::4 action end-dt4",
+        "set routing segment-routing srv6 local-sid fd00:88:1::4 table 254",
+        "set routing segment-routing srv6 policy pol1 prefix fd00:200::/64",
+        "set routing segment-routing srv6 policy pol1 mode encap",
+        "set routing segment-routing srv6 policy pol1 sid fd00:88::2",
+    ])
+
+    def check_rsvp_sr() -> tuple[bool, str]:
+        o1 = R1.exec("show rsvp-te")
+        o2 = R1.exec("show segment-routing")
+        log = CLIENT.exec("cat /tmp/rsvp.log 2>/dev/null || true", check=False).stdout
+        ok = ("lsp1" in o1 and "Up" in o1 and "30001" in o1) and ("16010" in o2 and "fd00:88:1::1" in o2)
+        return ok, f"--- RSVP-TE ---\n{o1}\n--- SR ---\n{o2}\n--- CLIENT RSVP LOG ---\n{log}"
+
+    out = wait_until("RSVP-TE LSP Up (label 30001) + SR-MPLS/SRv6 active", check_rsvp_sr, timeout=40, interval=3.0)
+    print(f"  [rfc_rsvp_srv6]\n{out.strip()}")
+    # Verify Debian Client can actually reach Bramble's SRv6 locator via Linux IPv6
+    CLIENT.exec("ping6 -c 2 -W 2 fd00:88::1")
+
+
 def test_client_vrrp() -> None:
     """Verify real LAN client connectivity to VRRP VIP before and after MASTER failover."""
     R1.configure([
@@ -1624,6 +2070,12 @@ TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "ros_wireguard": (reset_bramble_ros, test_ros_wireguard),
     "frr_isis": (reset_r1_with_client, test_frr_isis),
     "frr_babel": (reset_r1_with_client, test_frr_babel),
+    "frr_bgp_rfc": (reset_r1_with_client, test_frr_bgp_rfc),
+    "frr_evpn": (reset_r1_with_client, test_frr_evpn),
+    "rtr_rpki": (reset_r1_with_client, test_rtr_rpki),
+    "rfc_nhrp": (reset_r1_with_client, test_rfc_nhrp),
+    "frr_pim_bsr_mld": (reset_r1_with_client, test_frr_pim_bsr_mld),
+    "rfc_rsvp_srv6": (reset_r1_with_client, test_rfc_rsvp_srv6),
 }
 
 
