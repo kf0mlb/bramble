@@ -65,13 +65,13 @@ def reset_r1_with_client() -> None:
 
 
 def reset_bramble_ros() -> None:
-    print("  [reset] Restoring baseline snapshots on bramble-r1 and routeros-r1...")
+    print("  [reset] Restoring baseline snapshots on bramble-r1 and routeros-r1 (live)...")
     stop_vm(R2.name, force=True)
     stop_vm(CLIENT.name, force=True)
     restore_snapshot(R1.name, "baseline", start=True)
-    restore_snapshot(ROS.name, "baseline", start=True)
+    restore_snapshot(ROS.name, "baseline-live", start=True)
     R1.wait_ssh(timeout=90)
-    ROS.wait_ssh(timeout=120)
+    ROS.wait_ssh(timeout=60)
 
 
 def wait_until(desc: str, predicate: Callable[[], tuple[bool, str]], timeout: int = 45, interval: float = 2.0) -> str:
@@ -273,11 +273,12 @@ def test_ros_bgp() -> None:
     ])
     ROS.exec(
         "/ip address add address=10.99.0.2/30 interface=ether2; "
-        "/ip address add address=10.202.0.1/24 interface=ether4; "
+        "/ip address add address=10.202.0.1/24 interface=lo; "
         "/ip firewall address-list add list=bgp-nets address=10.202.0.0/24; "
-        "/routing bgp connection add name=to-bramble as=65002 router-id=2.2.2.2 "
-        "local.role=ebgp remote.address=10.99.0.1 remote.as=65001 "
-        "output.network=bgp-nets"
+        "/routing bgp template set default as=65002; "
+        "/routing bgp connection add name=to-bramble templates=default "
+        "local.role=ebgp local.address=10.99.0.2 remote.address=10.99.0.1 remote.as=65001 "
+        "connect=yes listen=yes output.network=bgp-nets"
     )
 
     def check_bgp() -> tuple[bool, str]:
@@ -306,11 +307,11 @@ def test_ros_ospf() -> None:
     ])
     ROS.exec(
         "/ip address add address=10.99.0.2/30 interface=ether2; "
-        "/ip address add address=10.102.0.1/24 interface=ether4; "
+        "/ip address add address=10.102.0.1/24 interface=lo; "
         "/routing ospf instance add name=ospf-v2 version=2 router-id=2.2.2.2; "
         "/routing ospf area add name=backbone area-id=0.0.0.0 instance=ospf-v2; "
         "/routing ospf interface-template add area=backbone interfaces=ether2 networks=10.99.0.0/30 type=broadcast; "
-        "/routing ospf interface-template add area=backbone interfaces=ether4 networks=10.102.0.0/24 passive"
+        "/routing ospf interface-template add area=backbone interfaces=lo networks=10.102.0.0/24 passive"
     )
 
     def check_ospf() -> tuple[bool, str]:
@@ -577,17 +578,149 @@ def test_vxlan() -> None:
     wait_until("VXLAN overlay ping 172.16.100.2", lambda: R1.ping("172.16.100.2", count=3), timeout=25)
 
 
+def test_rip() -> None:
+    """Verify RIPv2 dynamic route exchange and cross-router reachability."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set interfaces ethernet eth3 address 10.111.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing rip network 10.99.0.0/30",
+        "set routing rip network 10.111.0.0/24",
+        "set routing rip neighbor 10.99.0.2",
+        "set routing rip passive-interface eth3",
+        "set routing rip timers update 5",
+    ])
+    R2.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.2/30",
+        "set interfaces ethernet eth3 address 10.112.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set routing rip network 10.99.0.0/30",
+        "set routing rip network 10.112.0.0/24",
+        "set routing rip neighbor 10.99.0.1",
+        "set routing rip passive-interface eth3",
+        "set routing rip timers update 5",
+    ])
+
+    def check_route() -> tuple[bool, str]:
+        out = R1.exec("show routes")
+        return ("10.112.0.0/24" in out), out
+
+    wait_until("RIPv2 route 10.112.0.0/24 on r1", check_route, timeout=45, interval=3.0)
+    print(f"  [rip] r1 show rip:\n{R1.exec('show rip').strip()}")
+    wait_until("ping r1 -> r2 RIP subnet 10.112.0.1", lambda: R1.ping("10.112.0.1", count=2), timeout=20)
+
+
+def test_ipsec() -> None:
+    """Verify site-to-site IPsec IKEv2 + ESP tunnel between bramble-r1 and bramble-r2."""
+    common_groups = [
+        "set vpn ipsec ike-group IKE-LAB key-exchange ikev2",
+        "set vpn ipsec ike-group IKE-LAB proposal 1 encryption aes256",
+        "set vpn ipsec ike-group IKE-LAB proposal 1 hash sha256",
+        "set vpn ipsec ike-group IKE-LAB proposal 1 dh-group 19",
+        "set vpn ipsec esp-group ESP-LAB proposal 1 encryption aes256",
+        "set vpn ipsec esp-group ESP-LAB proposal 1 hash sha256",
+    ]
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set interfaces ethernet eth3 address 10.121.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        *common_groups,
+        "set vpn ipsec site-to-site peer 10.99.0.2 local-address 10.99.0.1",
+        "set vpn ipsec site-to-site peer 10.99.0.2 connection-type initiate",
+        "set vpn ipsec site-to-site peer 10.99.0.2 ike-group IKE-LAB",
+        "set vpn ipsec site-to-site peer 10.99.0.2 default-esp-group ESP-LAB",
+        "set vpn ipsec site-to-site peer 10.99.0.2 authentication mode pre-shared-secret",
+        "set vpn ipsec site-to-site peer 10.99.0.2 authentication pre-shared-secret BrambleLabSecret123",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 local prefix 10.121.0.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.2 tunnel 1 remote prefix 10.122.0.0/24",
+    ])
+    R2.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.2/30",
+        "set interfaces ethernet eth3 address 10.122.0.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        *common_groups,
+        "set vpn ipsec site-to-site peer 10.99.0.1 local-address 10.99.0.2",
+        "set vpn ipsec site-to-site peer 10.99.0.1 connection-type respond",
+        "set vpn ipsec site-to-site peer 10.99.0.1 ike-group IKE-LAB",
+        "set vpn ipsec site-to-site peer 10.99.0.1 default-esp-group ESP-LAB",
+        "set vpn ipsec site-to-site peer 10.99.0.1 authentication mode pre-shared-secret",
+        "set vpn ipsec site-to-site peer 10.99.0.1 authentication pre-shared-secret BrambleLabSecret123",
+        "set vpn ipsec site-to-site peer 10.99.0.1 tunnel 1 local prefix 10.122.0.0/24",
+        "set vpn ipsec site-to-site peer 10.99.0.1 tunnel 1 remote prefix 10.121.0.0/24",
+    ])
+
+    def check_ipsec() -> tuple[bool, str]:
+        out = R1.exec("show vpn ipsec")
+        ok = any(
+            "10.99.0.2" in line and ("established" in line.lower() or " up " in f" {line.lower()} ")
+            for line in out.splitlines()
+        )
+        return ok, out
+
+    ipsec_out = wait_until("IPsec IKEv2 SA established on r1", check_ipsec, timeout=45, interval=3.0)
+    print(f"  [ipsec] r1 show vpn ipsec:\n{ipsec_out.strip()}")
+
+
+def test_client_dnat() -> None:
+    """Verify Destination NAT (port forwarding) from Debian Client through r1 to r2 TCP/22."""
+    R1.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.1/30",
+        "set interfaces ethernet eth3 address 10.77.0.1/24",
+        "delete firewall zone lan interface eth1",
+        "set firewall zone lan interface eth3",
+        "set firewall zone dmz interface eth1",
+        "set firewall policy from lan to dmz default-action accept",
+        "set firewall policy from dmz to lan default-action accept",
+        "set nat destination rule 10 inbound-interface eth3",
+        "set nat destination rule 10 protocol tcp",
+        "set nat destination rule 10 destination port 2222",
+        "set nat destination rule 10 translation address 10.99.0.2",
+        "set nat destination rule 10 translation port 22",
+    ])
+    R2.configure([
+        "delete interfaces ethernet eth1 address",
+        "set interfaces ethernet eth1 address 10.99.0.2/30",
+        "set routing static route 10.77.0.0/24 next-hop 10.99.0.1",
+    ])
+
+    CLIENT.exec("ip link set enp0s8 up && ip addr replace 10.77.0.50/24 dev enp0s8")
+
+    def check_dnat_banner() -> tuple[bool, str]:
+        res = CLIENT.exec(
+            "timeout 4 bash -c 'exec 3<>/dev/tcp/10.77.0.1/2222 && head -n 1 <&3'",
+            timeout=10,
+            check=False,
+        )
+        out = (res.stdout + res.stderr).strip()
+        return ("SSH-2.0-" in out), out
+
+    banner = wait_until("DNAT TCP/2222 -> r2 SSH banner", check_dnat_banner, timeout=25)
+    print(f"  [dnat] Received r2 banner via r1 DNAT 10.77.0.1:2222 -> {banner!r}")
+
+
 TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "smoke": (reset_pair, test_smoke_firewall),
     "ospf": (reset_pair, test_ospf),
     "bgp": (reset_pair, test_bgp),
+    "rip": (reset_pair, test_rip),
     "vrrp": (reset_pair, test_vrrp),
     "gre": (reset_pair, test_gre_overlay),
     "wireguard": (reset_pair, test_wireguard),
+    "ipsec": (reset_pair, test_ipsec),
     "vlan": (reset_pair, test_vlan),
     "vxlan": (reset_pair, test_vxlan),
     "client_vrrp": (reset_pair_with_client, test_client_vrrp),
     "client_dhcp_dns_nat": (reset_r1_with_client, test_client_dhcp_dns_nat),
+    "client_dnat": (reset_pair_with_client, test_client_dnat),
     "ros_bgp": (reset_bramble_ros, test_ros_bgp),
     "ros_ospf": (reset_bramble_ros, test_ros_ospf),
     "ros_vrrp": (reset_bramble_ros, test_ros_vrrp),
