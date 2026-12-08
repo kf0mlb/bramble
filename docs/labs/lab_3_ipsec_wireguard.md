@@ -1,4 +1,6 @@
-### Lab 3: Site-to-Site VPN & Interop (IPsec IKEv2 & WireGuard)
+### Lab 3: Site-to-Site VPN & Interop (IPsec IKEv2 & WireGuard) (Verified)
+
+> **Status:** Verified & Automated (2026-12-08) via `tests/vbox/test_suite.py` (`ipsec`, `wireguard`, `ros_wireguard`) — **Bramble ↔ Bramble** IPsec IKEv2 (`up` with live kernel XFRM SPIs) and **Bramble ↔ Bramble / MikroTik RouterOS 7.24.7** WireGuard (handshake + cross-tunnel ping).
 
 Standalone site-to-site VPN lab from fresh VMs. Pick **3A** (IPsec IKEv2) or **3B** (WireGuard).
 

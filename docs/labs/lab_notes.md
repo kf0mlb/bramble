@@ -103,9 +103,24 @@ $VBox = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 
 ### Automated VirtualBox Test Harness (`tests/vbox/`)
 
-Labs 1–4 (and MikroTik RouterOS 7 interop) are automated in [`tests/vbox/vbox_lab.py`](../../tests/vbox/vbox_lab.py) and [`tests/vbox/test_suite.py`](../../tests/vbox/test_suite.py):
+Labs 1–12 (including third-party interop against **MikroTik RouterOS 7.24.7** and **FRR 10.3** on Debian 13) are automated in [`tests/vbox/vbox_lab.py`](../../tests/vbox/vbox_lab.py) and [`tests/vbox/test_suite.py`](../../tests/vbox/test_suite.py):
 
-- **Out-of-band management:** Each Bramble VM uses `eth2` on the Host-Only adapter (`10.100.0.11`, `10.100.0.12`), RouterOS uses `ether3` (`10.100.0.13`, with a fast `baseline-live` snapshot), and `Debian Client` uses NAT port-forward `127.0.0.1:2221 -> 22` (`enp0s3`) with `enp0s8` on `bramble-lan`.
+| Lab | Scope | Automated Tests | Status |
+| :--- | :--- | :--- | :--- |
+| [Lab 1](lab_1_ospf_bgp.md) | OSPFv2 + eBGP (Bramble + RouterOS 7) | `ospf`, `bgp`, `ros_ospf`, `ros_bgp` | `[x]` Verified |
+| [Lab 2](lab_2_vrrp.md) | VRRP HA + Client Failover (Bramble + RouterOS 7) | `vrrp`, `client_vrrp`, `ros_vrrp` | `[x]` Verified |
+| [Lab 3](lab_3_ipsec_wireguard.md) | IPsec IKEv2 & WireGuard (Bramble + RouterOS 7) | `ipsec`, `wireguard`, `ros_wireguard` | `[x]` Verified |
+| [Lab 4](lab_4_overlay_tunnels.md) | GRE, VTI, VXLAN & 802.1Q VLANs (Bramble + RouterOS 7) | `gre`, `vti`, `vxlan`, `vlan`, `ros_gre`, `ros_vxlan` | `[x]` Verified |
+| [Lab 5](lab_5_multi-wan.md) | Multi-WAN Failover, Netwatch & PBR | `lab5_multiwan_pbr` | `[x]` Verified |
+| [Lab 6](lab_6_advanced_routing.md) | BFD, BGP Policy, OSPFv3 & RIPv2 (Bramble + RouterOS 7) | `lab6_bfd_bgp_policy_ospfv3`, `rip`, `ros_bfd`, `ros_ospfv3` | `[x]` Verified |
+| [Lab 7](lab_7_firewall.md) | Firewall Groups, Security, DNAT/Hairpin & DNS | `lab7_firewall_groups_security`, `client_dnat`, `client_hairpin_nat`, `client_dhcp_dns_nat` | `[x]` Verified |
+| [Lab 8](lab_8_ipv6.md) | IPv6 RA, QoS (HTB/FQ-CoDel/IFB) & Telemetry | `lab8_ipv6_qos_telemetry`, `api_rbac_redaction` | `[x]` Verified |
+| [Lab 9](lab_9_ripng.md) | RIPng IPv6 (Bramble ↔ RouterOS 7) | `ros_ripng`, `m14_ripng` | `[x]` Verified |
+| [Lab 10](lab_10_babel.md) | Babel + HMAC + v4-via-v6 (Bramble ↔ FRR 10.3) | `frr_babel`, `m14_babel` | `[x]` Verified |
+| [Lab 11](lab_11_isis.md) | IS-IS L1/L2 over 802.3 LLC (Bramble ↔ FRR 10.3) | `frr_isis`, `m14_isis` | `[x]` Verified |
+| [Lab 12](lab_12_mpls_ldp.md) | MPLS / LDP (Bramble ↔ RouterOS 7) | `ros_mpls_ldp`, `m14_mpls_ldp` | `[x]` Verified |
+
+- **Out-of-band management:** Each Bramble VM uses `eth2` on the Host-Only adapter (`10.100.0.11`, `10.100.0.12`), RouterOS uses `ether3` (`10.100.0.13`, with a fast `baseline-live` snapshot), and `Debian Client` (with **FRR 10.3** pre-installed) uses NAT port-forward `127.0.0.1:2221 -> 22` (`enp0s3`) with `enp0s8` on `bramble-lan`.
 - **Provision fresh Bramble VMs from `Downloads/bramble-x86_64.img`:**
   ```powershell
   python -u tests/vbox/vbox_lab.py provision bramble-r1 10.100.0.11 --eth1-intnet bramble-p2p --eth3-intnet bramble-lan --recreate

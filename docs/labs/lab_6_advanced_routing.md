@@ -1,4 +1,9 @@
-### Lab 6: Advanced Routing Interop (BGP Policy, BFD, OSPFv3, MP-BGP IPv6, RIPv2)
+### Lab 6: Advanced Routing Interop (BGP Policy, BFD, OSPFv3, MP-BGP IPv6, RIPv2) (Verified)
+
+> **Status:** Verified & Automated (2026-12-08) via `tests/vbox/test_suite.py` (`lab6_bfd_bgp_policy_ospfv3`, `rip`, `ros_bfd`, `ros_ospfv3`) — verified BFD `state=Up` (Bramble ↔ Bramble & RouterOS 7.24.7), BGP prefix-list/route-map filtering, OSPFv3 `Full` (Bramble ↔ Bramble & RouterOS 7.24.7), and RIPv2 route exchange.
+> **Fixes Made During Automation:**
+> - **OSPFv3 (`crates/bramble-services/src/ospfv3.rs`):** Set `IPV6_CHECKSUM = 12` (RFC 5340 §A.3.1) and `set_multicast_loop_v6(false)` on the raw IPv6 OSPF socket so the kernel computes valid IPv6 pseudo-header checksums (caught by RouterOS 7.24.7).
+> - **RIPv2 (`crates/bramble-services/src/rip.rs`):** Added `IP_MULTICAST_IF` per active interface, disabled multicast loopback / ignored self-sourced packets, and skipped directly connected subnets so RIPv2 never clobbers kernel connected routes.
 
 Standalone multi-protocol routing interop lab from fresh VMs (`bramble-1` ↔ `mikrotik-1`).
 
