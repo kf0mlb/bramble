@@ -2336,6 +2336,7 @@ def test_bridge() -> None:
     R2.configure([
         "delete interfaces ethernet eth1 address",
         "set interfaces ethernet eth1 address 10.66.0.2/24",
+        "set interfaces ethernet eth3 disable",
         "set firewall policy from lan to local default-action accept",
     ])
     CLIENT.exec("ip link set enp0s8 up && ip addr replace 10.66.0.50/24 dev enp0s8")
@@ -3383,6 +3384,150 @@ def test_verify_ipsec_multitunnel() -> None:
     print("  [ok] IPsec tunnel ?/<TAB> + 2-tunnel multi-selector traffic on both subnets verified")
 
 
+def test_verify_strongswan_rekey_dh14() -> None:
+    """Verify strongSwan multi-selector TSi/TSr interop, ip xfrm policy/state, CREATE_CHILD_SA rekey, and legacy dh-group 14 restore refusal."""
+    # 1. Configure r1 eth3 = 10.220.0.1/24 + Client enp0s8 = 10.220.0.10/24
+    R1.configure([
+        "set interfaces ethernet eth3 address 10.220.0.1/24",
+        "set interfaces ethernet eth3 address 10.221.1.1/24",
+        "set interfaces ethernet eth3 address 10.221.2.1/24",
+        "set firewall zone lan interface eth3",
+        "set firewall policy from lan to local default-action accept",
+        "set firewall policy from local to lan default-action accept",
+    ])
+    CLIENT.exec(
+        "ip addr flush dev enp0s8 && "
+        "ip addr add 10.220.0.10/24 dev enp0s8 && "
+        "ip addr add 10.222.1.1/24 dev enp0s8 && "
+        "ip addr add 10.222.2.1/24 dev enp0s8 && "
+        "ip link set enp0s8 up"
+    )
+
+    # 2. Legacy dh-group 14 / pfs dh-group14 saved config load refusal via `restore config`
+    cfg_json = R1.exec("show configuration json")
+    cfg_obj = json.loads(cfg_json)
+    cfg_obj.setdefault("vpn", {}).setdefault("ipsec", {})
+    cfg_obj["vpn"]["ipsec"].setdefault("ike_group", {})["LEGACY"] = {
+        "key_exchange": "ikev2",
+        "lifetime": 28800,
+        "proposal": {"1": {"encryption": "aes256", "hash": "sha256", "dh_group": 14}},
+    }
+    cfg_obj["vpn"]["ipsec"].setdefault("esp_group", {})["LEGACY"] = {
+        "lifetime": 3600,
+        "pfs": "dh-group14",
+        "proposal": {"1": {"encryption": "aes256", "hash": "sha256"}},
+    }
+    legacy_payload = json.dumps(cfg_obj)
+    CLIENT.exec(
+        "mkdir -p /tmp/legacy_cfg && cat > /tmp/legacy_cfg/legacy_dh14.json <<'EOF'\n"
+        f"{legacy_payload}\n"
+        "EOF\n"
+        "systemd-run --unit=legacy-http python3 -m http.server 8088 --directory /tmp/legacy_cfg --bind 10.220.0.10"
+    )
+    time.sleep(1)
+    restore_out = _ssh_interactive(R1, "restore config http://10.220.0.10:8088/legacy_dh14.json\nexit\n")
+    if "error:" not in restore_out.lower() or "14" not in restore_out:
+        raise AssertionError(f"Legacy dh-group 14 config was not refused on restore: {restore_out!r}")
+    print("  [ok] Legacy dh-group 14 / pfs dh-group14 saved config refused on restore")
+
+    # 3. Configure strongSwan (swanctl) on Debian Client with 2-selector TSi/TSr
+    CLIENT.exec(
+        "cat > /etc/swanctl/conf.d/bramble.conf <<'EOF'\n"
+        "connections {\n"
+        "  bramble {\n"
+        "    version = 2\n"
+        "    local_addrs = 10.220.0.10\n"
+        "    remote_addrs = 10.220.0.1\n"
+        "    proposals = aes256-sha256-ecp256\n"
+        "    local {\n"
+        "      auth = psk\n"
+        "      id = 10.220.0.10\n"
+        "    }\n"
+        "    remote {\n"
+        "      auth = psk\n"
+        "      id = 10.220.0.1\n"
+        "    }\n"
+        "    children {\n"
+        "      multi {\n"
+        "        local_ts = 10.222.1.0/24, 10.222.2.0/24\n"
+        "        remote_ts = 10.221.1.0/24, 10.221.2.0/24\n"
+        "        esp_proposals = aes256-sha256\n"
+        "        start_action = trap\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+        "secrets {\n"
+        "  ike-bramble {\n"
+        "    id-1 = 10.220.0.1\n"
+        "    id-2 = 10.220.0.10\n"
+        "    secret = \"StrongSwanMultiKey123!\"\n"
+        "  }\n"
+        "}\n"
+        "EOF\n"
+        "systemctl restart strongswan && sleep 1 && swanctl --load-all"
+    )
+
+    R1.configure([
+        "set vpn ipsec ike-group IKE1 proposal 1 encryption aes256",
+        "set vpn ipsec ike-group IKE1 proposal 1 hash sha256",
+        "set vpn ipsec ike-group IKE1 proposal 1 dh-group 19",
+        "set vpn ipsec esp-group ESP1 proposal 1 encryption aes256",
+        "set vpn ipsec esp-group ESP1 proposal 1 hash sha256",
+        "set vpn ipsec site-to-site peer 10.220.0.10 ike-group IKE1",
+        "set vpn ipsec site-to-site peer 10.220.0.10 default-esp-group ESP1",
+        "set vpn ipsec site-to-site peer 10.220.0.10 local-address 10.220.0.1",
+        "set vpn ipsec site-to-site peer 10.220.0.10 authentication pre-shared-secret StrongSwanMultiKey123!",
+        "set vpn ipsec site-to-site peer 10.220.0.10 tunnel 1 local prefix 10.221.1.0/24",
+        "set vpn ipsec site-to-site peer 10.220.0.10 tunnel 1 remote prefix 10.222.1.0/24",
+        "set vpn ipsec site-to-site peer 10.220.0.10 tunnel 2 local prefix 10.221.2.0/24",
+        "set vpn ipsec site-to-site peer 10.220.0.10 tunnel 2 remote prefix 10.222.2.0/24",
+        "set routing static route 10.222.1.0/24 next-hop 10.220.0.10",
+        "set routing static route 10.222.2.0/24 next-hop 10.220.0.10",
+    ])
+    CLIENT.exec("ip route replace 10.221.1.0/24 via 10.220.0.1 dev enp0s8 && ip route replace 10.221.2.0/24 via 10.220.0.1 dev enp0s8")
+
+    # Wait for strongSwan multi-selector CHILD_SA to establish
+    def check_swan() -> tuple[bool, str]:
+        sas = CLIENT.exec("swanctl --list-sas", check=False).stdout
+        ok = ("ESTABLISHED" in sas and "10.222.1.0/24" in sas and "10.222.2.0/24" in sas
+              and "10.221.1.0/24" in sas and "10.221.2.0/24" in sas)
+        return ok, sas
+
+    wait_until("strongSwan negotiates multi-selector CHILD_SA with Bramble", check_swan, timeout=45, interval=3.0)
+
+    # Verify `ip xfrm state` has 1 SA pair (2 ESP states) and `ip xfrm policy` has both tunnel triples sharing 1 reqid
+    xfrm_st_before = CLIENT.exec("ip xfrm state").stdout
+    spis_before = re.findall(r"spi\s+(0x[0-9a-fA-F]+)", xfrm_st_before)
+    if len(spis_before) != 2:
+        raise AssertionError(f"Expected 1 SA pair (2 ESP states) in ip xfrm state, got {len(spis_before)}:\n{xfrm_st_before}")
+
+    xfrm_pol = CLIENT.exec("ip xfrm policy").stdout
+    for net in ("10.221.1.0/24", "10.221.2.0/24", "10.222.1.0/24", "10.222.2.0/24"):
+        if net not in xfrm_pol:
+            raise AssertionError(f"Missing subnet {net} in ip xfrm policy:\n{xfrm_pol}")
+    reqids = set(re.findall(r"reqid\s+(\d+)", xfrm_pol))
+    if len(reqids) != 1:
+        raise AssertionError(f"Expected all tunnel policies to share 1 reqid, got {reqids}:\n{xfrm_pol}")
+
+    # Ping BOTH tunnel subnets before rekey
+    wait_until("strongSwan tunnel 1 ping 10.222.1.1 (pre-rekey)", lambda: R1.ping("10.222.1.1", count=2), timeout=20)
+    wait_until("strongSwan tunnel 2 ping 10.222.2.1 (pre-rekey)", lambda: R1.ping("10.222.2.1", count=2), timeout=20)
+
+    # 4. Trigger CREATE_CHILD_SA rekey via strongSwan and verify both tunnels survive with new SPIs!
+    rekey_out = CLIENT.exec("swanctl --rekey --child multi", check=False).stdout
+    print(f"  [strongswan rekey] {rekey_out.strip()}")
+    time.sleep(2)
+    xfrm_st_after = CLIENT.exec("ip xfrm state").stdout
+    spis_after = re.findall(r"spi\s+(0x[0-9a-fA-F]+)", xfrm_st_after)
+    if set(spis_after) == set(spis_before):
+        raise AssertionError(f"SPIs did not rotate after CREATE_CHILD_SA rekey: {spis_before} -> {spis_after}")
+
+    wait_until("strongSwan tunnel 1 ping 10.222.1.1 (post-rekey)", lambda: R1.ping("10.222.1.1", count=2), timeout=20)
+    wait_until("strongSwan tunnel 2 ping 10.222.2.1 (post-rekey)", lambda: R1.ping("10.222.2.1", count=2), timeout=20)
+    print("  [ok] strongSwan multi-selector TSi/TSr, ip xfrm policy/state, CREATE_CHILD_SA rekey verified")
+
+
 TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "smoke": (reset_pair, test_smoke_firewall),
     "ospf": (reset_pair, test_ospf),
@@ -3444,6 +3589,7 @@ TESTS: dict[str, tuple[Callable[[], None], Callable[[], None]]] = {
     "verify_ospfv2_dhcp_multicast": (reset_pair_with_client, test_verify_ospfv2_dhcp_multicast),
     "verify_ospfv3_default_dyn": (reset_pair_with_client, test_verify_ospfv3_default_dyn),
     "verify_ipsec_multitunnel": (reset_pair, test_verify_ipsec_multitunnel),
+    "verify_strongswan_rekey_dh14": (reset_r1_with_client, test_verify_strongswan_rekey_dh14),
 }
 
 

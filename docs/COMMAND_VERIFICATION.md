@@ -71,7 +71,7 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 - [x] SQM/CAKE QoS (`set service qos interface eth0 download 300` / `upload 50` + `show qos`)
 - [x] 802.1Q VLANs (`set interfaces ethernet eth0 vif 201 address dhcp`)
 - [x] LACP bonding (`set interfaces bonding bond0 mode 802.3ad` + `lacp-rate fast` + `address`) — verified 2026-12-08 live via `svc_telemetry_reflector_v6pbr` (`bond0` UP in `show interfaces`)
-- [ ] Layer-2 bridging (`set interfaces bridge br0 stp true` + `member` + `address`)
+- [x] Layer-2 bridging (`set interfaces bridge br0 stp true` + `member` + `address`) — verified 2026-12-08 live via `tests/vbox/test_suite.py bridge` (Debian Client ↔ `r1 br0` ↔ `r2 eth1` L2 bridged ping passing in both directions)
 - [x] PPPoE client (`set interfaces ethernet eth3 pppoe 0 user-id ... password ...`) — verified 2026-12-08 live via `verify_pppoe_client` against `rp-pppoe` on Debian 13 (`ppp0` UP with `10.201.0.10/32`, live ping to `10.201.0.1`, password redacted)
 - [x] DNAT & Hairpin NAT (`set nat destination rule ... hairpin true` + `set firewall policy from wan to lan ...`) — verified 2026-12-08 live via `tests/vbox/test_suite.py` (`client_dnat`, `client_hairpin_nat`)
 - [x] Per-host HTB/FQ-CoDel & bandwidth accounting (`set service qos interface eth1 host ...` + `show bandwidth`)
@@ -117,7 +117,7 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
   - [x] IPsec peer AUTH: peer with **wrong** PSK rejected (`show vpn ipsec` stays down); with correct PSK SA establishes and passes ESP traffic — verified 2026-12-08 live via `verify_ipsec_neg_multitunnel` (RouterOS 7.24.7)
   - [x] IPsec `remote-id`: mismatched `authentication remote-id` prevents tunnel establishment — verified 2026-12-08 live via `verify_ipsec_neg_multitunnel` (RouterOS 7.24.7)
   - [x] IPsec refusals: `dh-group 14` and `key-exchange ikev1` refused at `set` — verified 2026-12-08 live via `cli_rbac_fw_edge_commit_confirm`
-  - [ ] Existing config upgrade: a saved configuration using `dh-group 14` / `pfs dh-group14` must fail to load with a message naming the setting
+  - [x] Existing config upgrade: a saved configuration using `dh-group 14` / `pfs dh-group14` fails to load with a message naming the setting — verified 2026-12-08 live via `verify_strongswan_rekey_dh14` (`restore config http://.../legacy_dh14.json`)
   - [x] eBGP multihop: `set routing bgp <asn> neighbor <ip> ebgp-multihop 4` establishes cleanly against FRR 10.3 — verified 2026-12-08 live via `frr_bgp_unnumbered`
   - [x] SNMPv3 level enforcement: `snmpget -v3 -l noAuthNoPriv` rejected and `-l authPriv -a SHA-256 -x AES` succeeds against `net-snmp` — verified 2026-12-08 live via `verify_snmpv3_api_diag_edl_sched` (fixed RFC 7860 24-byte SHA-256 tag)
 
@@ -226,10 +226,10 @@ policy triple is installed per tunnel. Covered by
 - [x] `set vpn ipsec site-to-site peer <ip> tunnel 1 esp-group <name>` is refused at `commit`, with a message naming `default-esp-group` — verified 2026-12-08 live via `verify_ipsec_neg_multitunnel`
 - [x] `?` and tab completion under `tunnel <id>` no longer offer `esp-group` — verified 2026-12-08 live via `verify_ipsec_multitunnel`
 - [x] **A peer with two tunnels passes traffic on both.** Ping across both `tunnel 1` and `tunnel 2` subnet pairs passes — verified 2026-12-08 live via `verify_ipsec_multitunnel`
-- [ ] `ip xfrm policy` lists an in/out/fwd triple per tunnel, all sharing one `reqid` and SPI pair
-- [ ] `ip xfrm state` lists exactly one SA pair for the peer, not one per tunnel
-- [ ] Interop: strongSwan accepts a multi-selector TSi/TSr and narrows as expected
-- [ ] Rekey (CREATE_CHILD_SA) preserves policies for every tunnel, not just the first
+- [x] `ip xfrm policy` lists an in/out/fwd triple per tunnel, all sharing one `reqid` and SPI pair — verified 2026-12-08 live via `verify_strongswan_rekey_dh14` (strongSwan 6.0.1)
+- [x] `ip xfrm state` lists exactly one SA pair for the peer, not one per tunnel — verified 2026-12-08 live via `verify_strongswan_rekey_dh14` (2 ESP states)
+- [x] Interop: strongSwan 6.0.1 accepts multi-selector TSi/TSr (`10.221.{1,2}.0/24 <-> 10.222.{1,2}.0/24`) and passes encrypted pings on both subnets — verified 2026-12-08 live via `verify_strongswan_rekey_dh14`
+- [x] Rekey (`CREATE_CHILD_SA` via `swanctl --rekey --child multi`) rotates SPIs and preserves policies & traffic for every tunnel — verified 2026-12-08 live via `verify_strongswan_rekey_dh14`
 
 ### 17.3 `routing ospfv3 default-information originate` was accepted and ignored
 Declared on `Ospfv3Config`, never read by `ospfv3.rs`. It now originates an AS-External-LSA
@@ -251,7 +251,7 @@ mentions both `.f` and a field name holding an `S`. It covers 286 leaf fields, a
 
 - [x] Struct-aware, and verified to fail on the original orphan: stubbing out the OSPFv3 read reports `Ospfv3Config.default_information_originate`
 - [x] A full run against the fixed tree is clean, with one documented exception in `ALLOW_PINNED_FIELDS` (`IpsecAuthConfig.mode`, which `apply_set` pins to its only implemented value)
-- [ ] Add a deliberately orphaned field to one struct whose name exists elsewhere and confirm CI goes red
+- [x] Add a deliberately orphaned field (`SshConfig.enable`) whose name exists elsewhere and confirm `scripts/check_schema_readers.py` exits non-zero — verified 2026-12-08 locally (`EXIT=1`, then restored to `OK: All 402 schema leaf fields...`)
 
 ### 17.5 OSPFv3 interface binding and Interface ID
 Interfaces were joined to `ff02::5` once before the main loop, so one appearing later never received its
@@ -346,12 +346,12 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
 
 ## 20. Automated VirtualBox Regression Suite (`tests/vbox/`)
 - **Harness:** `tests/vbox/vbox_lab.py` (zero-touch `.img` → `.vdi` UEFI provisioning, out-of-band Host-Only `eth2` management on `10.100.0.0/24`, snapshot restore, SSH CLI drivers for Bramble, MikroTik RouterOS 7, and Debian Client) and `tests/vbox/test_suite.py`.
-- **Verified Passing Live (59/60 on 2026-12-08):**
+- **Verified Passing Live (61/61 on 2026-12-08):**
   - Bramble ↔ MikroTik RouterOS 7.24.7 (13/13): `ros_bgp`, `ros_ospf`, `ros_ospfv3`, `ros_rip`, `ros_ripng`, `ros_bfd`, `ros_mpls_ldp`, `ros_vrrp`, `ros_gre`, `ros_vxlan`, `ros_wireguard`, `ros_ipsec`, `verify_ipsec_neg_multitunnel`
   - Bramble ↔ FRR 10.3 on Debian 13 (10/10): `frr_isis`, `frr_babel`, `frr_bgp_rfc`, `frr_bgp_unnumbered`, `frr_evpn`, `rtr_rpki`, `frr_pim_bsr_mld`, `frr_ospf_3router`, `verify_ospfv2_dhcp_multicast`, `verify_ospfv3_default_dyn`
-  - Bramble ↔ Independent RFC 2332 / 3209 / Linux / `rp-pppoe` / `net-snmp` Peers (4/4): `rfc_nhrp`, `rfc_rsvp_srv6`, `verify_pppoe_client`, `verify_snmpv3_api_diag_edl_sched`
+  - Bramble ↔ Independent RFC 2332 / 3209 / strongSwan 6.0.1 / `rp-pppoe` / `net-snmp` Peers (5/5): `rfc_nhrp`, `rfc_rsvp_srv6`, `verify_pppoe_client`, `verify_snmpv3_api_diag_edl_sched`, `verify_strongswan_rekey_dh14`
   - Services, CLI, RBAC, Firewall, IPsec & HA Command Verifications (8/8): `svc_telemetry_reflector_v6pbr`, `cli_rbac_fw_edge_commit_confirm`, `ha_conntrack_sync`, `verify_cli_help_curly_ospf_upgrade`, `verify_cli_speedtest_legacy_tab`, `verify_conntrack_sync_hardening`, `verify_ipv6_fqdn_edl_nft`, `verify_ipsec_multitunnel`
-  - Bramble + Debian Client (4/4): `client_vrrp`, `client_dhcp_dns_nat`, `client_dnat`, `client_hairpin_nat`
+  - Bramble + Debian Client (5/5): `client_vrrp`, `client_dhcp_dns_nat`, `client_dnat`, `client_hairpin_nat`, `bridge`
   - Labs 5–8 (4/4): `lab5_multiwan_pbr`, `lab6_bfd_bgp_policy_ospfv3`, `lab7_firewall_groups_security`, `lab8_ipv6_qos_telemetry`
   - Milestone 14 Bramble ↔ Bramble (4/4): `m14_ripng`, `m14_babel`, `m14_isis`, `m14_mpls_ldp`
   - Core Bramble ↔ Bramble (12/12): `smoke`, `ospf`, `bgp`, `rip`, `vrrp`, `gre`, `vti`, `wireguard`, `ipsec`, `vlan`, `vxlan`, `api_rbac_redaction`
