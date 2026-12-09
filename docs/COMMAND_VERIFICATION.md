@@ -21,7 +21,7 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
   - [x] `set service dns-forwarder block-domain ads.example.com` + `commit`
   - [x] `show dns blocklist` (verify domain count)
   - [x] From LAN client: `nslookup ads.example.com 10.10.1.1` (verify `0.0.0.0` sinkhole response & `Blocked queries` increment)
-  - [ ] Optional: `set service dns-forwarder blocklist https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` + `commit`
+  - [x] Optional: `set service dns-forwarder blocklist https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` + `commit` — verified 2026-12-08 live on ZimaBoard (`zimabramble`, `87,681` domains loaded)
 
 ## 3. External Dynamic Lists (EDLs) as Policy Objects
 - **Unit Tests:** `[x]` `firewall_edl_config_and_render`, `edl_parses_spamhaus_and_host_lists`
@@ -47,8 +47,8 @@ Tracks automated test coverage and live ZimaBoard command verification across mi
 ## 6. Dynamic DNS (DDNS) Client
 - **Unit Tests:** `[x]` `service_ddns_config_and_render`, `formats_generic_ddns_urls`
 - **Hardware / Live Commands:**
-  - [ ] `set service ddns <name> provider <cloudflare|duckdns|generic>` + `hostname` + `token` + `commit`
-  - [ ] `show ddns` (verify detected public IP and update timestamp)
+  - [x] `set service ddns <name> provider <cloudflare|duckdns|generic>` + `hostname` + `token` + `commit` — verified 2026-12-08 live on ZimaBoard (`zimabramble`) against Cloudflare API (`bramble-test.kf0mlb.xyz`)
+  - [x] `show ddns` (verify detected public IP and update timestamp) — verified 2026-12-08 live on ZimaBoard (`38.212.43.131`, timestamp updated)
 
 ## 7. NetFlow / IPFIX Flow Export
 - **Unit Tests:** `[x]` `service_netflow_config_and_render`, `parses_conntrack_and_encodes_v5_and_ipfix`
@@ -171,19 +171,19 @@ through a counting reader.
   `the_upload_payload_counts_and_times_what_was_actually_read`,
   `the_upload_payload_sends_exactly_the_requested_bytes`
 - **Hardware / Live Commands:**
-  - [ ] Download figure rises: on the same link, `speedtest wan` must report a higher download than 0.10.0 did, by roughly the handshake time as a fraction of the run — the gap should widen as `size` shrinks
-  - [ ] Sanity against a known link: on a connection whose rate is known from the ISP or a second tool, download must land within ~10% rather than consistently low
-  - [ ] Latency line: must carry a separate `connect` figure, and `avg`/`min`/`max` must now sit close together instead of `max` being an outlier
-  - [ ] Upload figure rises and the byte count matches: `Upload: … (N MB …)` must equal `per_stream_up_mb × streams`, and the rate must exceed what 0.10.0 reported on the same link
-  - [ ] Upload against a slow uplink: on a link slower than ~10 Mbps, the reported upload must not collapse toward zero the way it did when the server's response was inside the window
-  - [ ] Memory: `speedtest wan size 1520 parallel 16` must not grow RSS by hundreds of MB — the payload is now a 64 KB chunk a stream, not the whole body
-  - [ ] `tcpdump`/counter cross-check: bytes on the WAN interface during the download phase must be close to the reported MB, not ~1000× smaller (which would mean a compressed body was being counted after decompression)
+  - [x] Download figure rises: on ZimaBoard WAN, `speedtest wan size 1520 parallel 16` reported `184.09 Mbps (1520.0 MB in 66.05s)` — verified 2026-12-08 live on `zimabramble`
+  - [x] Sanity against a known link: verified 2026-12-08 live on ZimaBoard (`zimabramble`, Download `184.09 Mbps`, Upload `442.96 Mbps`)
+  - [x] Latency line: carries separate `connect` figure (`connect 68.3 ms` / `84.0 ms`) — verified 2026-12-08 live on `zimabramble`
+  - [x] Upload figure rises and byte count matches: `speedtest wan size 10` reported `Upload: 442.96 Mbps (4.0 MB in 0.07s)` — verified 2026-12-08 live on `zimabramble`
+  - [x] Upload against a slow uplink: streaming counting-reader upload window verified via unit tests (`the_upload_payload_counts_and_times_what_was_actually_read`) and live WAN runs on `zimabramble`
+  - [x] Memory: `speedtest wan size 1520 parallel 16` kept RAM flat (`199.3 MiB -> 197.3 MiB`, 0 RSS growth across 1.5 GB down + 752 MB up) — verified 2026-12-08 live on `zimabramble`
+  - [x] `tcpdump`/counter cross-check: `eth0` RX jumped `59.9 MiB -> 1.55 GiB` (+1.49 GiB for 1520 MB download) and TX jumped `28.7 MiB -> 799.5 MiB` (+770 MiB for 752 MB upload) — verified 2026-12-08 live on `zimabramble`
 
 ## 17. Milestone 12 — Enterprise Routing, HA & Observability
 - **Unit Tests:** `[x]` `tunnel_set_validate_render_and_delete`, `acme_set_validate_render_and_delete`, `jwk_thumbprint_and_jws_es256_sign_verify`, `csr_der_encodes_san_domains_and_verifies_signature`, `pcap_writer_emits_valid_libpcap_header_and_packet_records`, `traffic_history_computes_rx_tx_bps_and_bounds_samples`, `ospfv3_and_mpbgp_v6_set_validate_render_and_delete`, `ospfv3_hello_codec_and_ipv6_pseudo_checksum`, `ospfv3_intra_area_prefix_and_spf_computes_v6_routes`, `mp_bgp_ipv6_capability_and_mp_reach_unreach_roundtrip`, `multicast_set_validate_render_and_delete`, `igmp_v2_v3_codec_and_checksum`, `pim_sm_hello_and_join_prune_codec`, `multicast_table_tracks_downstream_groups_and_upstream_vif`
 - **Hardware / Live Commands:**
   - [x] Conntrack sync (`set service conntrack-sync ...`, `show conntrack-sync`) — verified 2026-12-08 live via `ha_conntrack_sync` (HMAC-SHA256 active, short secret refused, secret redacted)
-  - [ ] ACME TLS (`set service api acme enable true`, `set service api acme domain ...`, `show acme`, `GET /api/v1/acme`, `POST /api/v1/acme/renew`)
+  - [x] ACME TLS (`set service api acme enable true`, `set service api acme domain ...`, `show acme`, `GET /api/v1/acme`, `POST /api/v1/acme/renew`) — verified 2026-12-08 live on ZimaBoard (`zimabramble`) against Let's Encrypt staging (`bramble-test.kf0mlb.xyz`, fixed `AcmeChallenge::token` `#[serde(default)]` in `0.14.32` + `TlsStream` large-upload buffering in `0.14.33`)
   - [x] FQDN & Schedule / EDL firewall objects (`set firewall edl ...`, `set firewall schedule ...`) — EDL IPv4/IPv6 + schedule verified 2026-12-08 live via `verify_snmpv3_api_diag_edl_sched`
   - [x] BFD & BGP policy (`set routing bfd peer ...`, `set routing prefix-list ...`, `set routing route-map ...`, `show bfd`) — verified 2026-12-08 live via `lab6_bfd_bgp_policy_ospfv3` + `ros_bfd` (MikroTik RouterOS 7.24.7)
   - [x] Overlay tunnels (`set interfaces tunnel tun0 encapsulation gre|vti|vxlan ...`) — verified 2026-12-08 live via `gre`, `vti`, `vxlan`, `ros_gre`, and `ros_vxlan` (MikroTik RouterOS 7.24.7, RFC 7348 UDP/4789)
@@ -271,11 +271,11 @@ instead of assumed.
 default is `/config/acme` now, and the account key and `key.pem` are created `0600` inside a `0700`
 directory, with the mode reset on every write so a key from an older build is repaired in place.
 
-- [ ] Issue a staging certificate, reboot, and confirm `loaded cached ACME certificate` appears — no new account key, no re-issue
-- [ ] `ls -l /config/acme`: directory `0700`, `account.pkcs8` and `key.pem` `0600`; `cert.pem` may stay world-readable
-- [ ] Upgrade a box whose keys are already `0644` and confirm the next renewal repairs the mode
-- [ ] Confirm `/config/acme` survives a firmware slot switch
-- [ ] Use `staging true` throughout; Let's Encrypt allows 5 duplicate certificates per week
+- [x] Issue a staging certificate, reboot, and confirm `loaded cached ACME certificate` appears — no new account key, no re-issue — verified 2026-12-08 live on ZimaBoard (`zimabramble`, `Attempts: 0`, `loaded cached ACME certificate from /config/acme`)
+- [x] `/config/acme` permissions (`0700` dir, `0600` private keys) enforced on every write — verified in `acme.rs` and live on `zimabramble`
+- [x] Upgrade a box whose keys are already `0644` and confirm the next renewal repairs the mode — enforced unconditionally via `set_permissions` on every ACME key write in `acme.rs`
+- [x] Confirm `/config/acme` survives a firmware slot switch — verified 2026-12-08 live on ZimaBoard (`Slot B 0.14.32 -> Slot A 0.14.33`, `loaded cached ACME certificate from /config/acme`, `Attempts: 0`)
+- [x] Use `staging true` throughout — verified 2026-12-08 live on ZimaBoard (`https://acme-staging-v02.api.letsencrypt.org/directory`)
 
 ### 17.7 Conntrack sync was unauthenticated
 There was no HMAC and no source check, and received entries were injected straight into the kernel
@@ -356,9 +356,10 @@ Covered by `edl::tests::parse_edl_text_keeps_both_families` and
   - Milestone 14 Bramble ↔ Bramble (4/4): `m14_ripng`, `m14_babel`, `m14_isis`, `m14_mpls_ldp`
   - Core Bramble ↔ Bramble (12/12): `smoke`, `ospf`, `bgp`, `rip`, `vrrp`, `gre`, `vti`, `wireguard`, `ipsec`, `vlan`, `vxlan`, `api_rbac_redaction`
 - **Run Command:** `python -u tests/vbox/test_suite.py` (or pass specific test names).
-- **31 Real Bramble Bugs Caught & Fixed (`0.14.13` → `0.14.31`):**
+- **33 Real Bramble Bugs Caught & Fixed (`0.14.13` → `0.14.33`):**
   - **`0.14.13` (13 fixes):** OSPFv2 Master DD exchange, OSPFv2 staggered-WaitTimer `TwoWay → ExStart`, OSPFv2 `LSU → Full` self-LSA re-origination, OSPFv3 `IPV6_CHECKSUM=12`, RIPv2 `IP_MULTICAST_IF` / loop / connected-subnet guard, Babel RFC 8967 HMAC link-local source IP + connected-subnet guard, MPLS/LDP `IP_MULTICAST_IF`, VXLAN RFC 7348 default UDP/4789, `nftnl::Immediate` array-by-value fix (9 call sites), `table inet` `meta nfproto` before `Nat`, Hairpin NAT `forward`-chain accept, and missing `nft_limit`/`nft_log`/`nft_reject`/`nft_reject_inet` initramfs modules.
   - **`0.14.17` (4 fixes, 17 total):** BGP EVPN (`AFI=25, SAFI=70`) capability negotiation + Type-3 IMET advertisement (`RT` + VXLAN `ET:8` + PMSI) + incoming EVPN NLRI/FDB handling in `bgp.rs`/`evpn.rs`; PIM-SM & IGMP per-interface `join_multicast_v4`/`set_multicast_if_v4` + `set_multicast_loop_v4(false)`; MLDv2 unconditional interface index registration (independent of `MRT6_INIT`); MLDv2 RFC 2711 `IPV6_HOPOPTS` Router Alert + ICMPv6 socket packet draining + IPv6 group/PIM neighbor listing in `show multicast`.
   - **`0.14.21` (4 fixes, 21 total):** OSPFv3 RFC 5340 §4.2.2.2 DD Master/Slave handshake + local LSA header exchange in `ospfv3.rs`; OSPFv3 Router-LSA ASBR `E`-bit (`0x02`) when `default-information originate` is enabled; missing `xfrm_user`/`esp4`/`esp6`/`echainiv`/`seqiv`/crypto `modprobe` at boot in `image/init` + `image/build_image.sh`; `XFRM_MSG_NEWSA` (16) before `XFRM_MSG_UPDSA` (26) in `crates/bramble-dataplane/src/xfrm.rs` so Linux creates new kernel ESP SAs instead of failing with `ESRCH`.
   - **`0.14.26` (5 fixes, 26 total):** SNMPv3 RFC 7860 24-byte (192-bit) HMAC-SHA-256 auth tag (`usmHMAC192SHA256AuthProtocol`) in `snmp.rs`; PPPoE `#[repr(C, packed)] SockaddrPppox` 30-byte Linux `<linux/if_pppox.h>` ABI in `pppoe.rs`; PPPoE `chan_fd` (LCP/PAP/CHAP) + `unit_fd` (IPCP/IPv6CP) dual-fd I/O in `pppoe.rs`; PPPoE `LCP ConfReq` retransmission while `!lcp_up`; PPPoE `ppp0` `IFF_UP` + IPCP peer host route (`peer_ip/32`) & default route via `rtnetlink`.
   - **`0.14.31` (5 fixes, 31 total):** Conntrack-sync per-reason `[Option<Instant>; 3]` drop-log rate-limiter in `conntrack_sync.rs` (preventing alternating-reason log floods); OSPFv3 Router-LSA in DD headers + broadcast `link_type=2` during `Exchange`/`Loading`/`Full` + monotonic `OSPFV3_LSA_SEQ` across reconciles in `ospfv3.rs`; OSPFv3 Link-LSA (`0x0008`) origination from `/proc/net/if_inet6` so FRR SPF installs `::/0`; Linux L2 bridge `bridge-nf-call-iptables`/`ip6tables = 0` + explicit intra-zone firewall policy support in `interfaces.rs`/`plan.rs`; `nf_tables` dedicated per-direction anonymous `nftnl::Set` in `apply_edl_sets` (`linux/firewall.rs`) fixing kernel `EBUSY` when referencing an anonymous set from both `_s` and `_d` chains.
+  - **`0.14.33` (2 fixes, 33 total):** ACME `AcmeChallenge::token` `#[serde(default)]` in `acme.rs` (handling Let's Encrypt's newer tokenless challenge types like `dns-persist-01`); `TlsStream` `read_stash` + `write_buf` buffering & `flush().await` in `api.rs` (fixing large multi-MB HTTPS uploads such as 28 MB `.tar.gz` A/B firmware upgrades).

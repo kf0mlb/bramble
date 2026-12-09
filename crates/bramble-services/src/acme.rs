@@ -406,6 +406,7 @@ struct AcmeChallenge {
     #[serde(rename = "type")]
     kind: String,
     url: String,
+    #[serde(default)]
     token: String,
 }
 
@@ -568,6 +569,9 @@ fn provision_certificate_blocking(
             .iter()
             .find(|c| c.kind == "http-01")
             .ok_or_else(|| format!("no http-01 challenge in {authz_url}"))?;
+        if ch.token.is_empty() {
+            return Err(format!("http-01 challenge in {authz_url} missing token"));
+        }
         let key_auth = format!("{}.{}", ch.token, thumbprint);
         status.set_challenge(&ch.token, &key_auth);
 

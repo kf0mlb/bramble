@@ -336,34 +336,47 @@ fn build_telemetry_snapshot(
 struct TlsStream {
     io: TcpStream,
     conn: rustls::ServerConnection,
+    write_buf: Vec<u8>,
+    write_pos: usize,
+    read_stash: Vec<u8>,
+    read_stash_pos: usize,
 }
 
 impl TlsStream {
     fn new(io: TcpStream, cfg: Arc<rustls::ServerConfig>) -> io::Result<Self> {
         let conn = rustls::ServerConnection::new(cfg)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        Ok(Self { io, conn })
+        Ok(Self {
+            io,
+            conn,
+            write_buf: Vec::new(),
+            write_pos: 0,
+            read_stash: Vec::new(),
+            read_stash_pos: 0,
+        })
     }
 
     fn flush_tls(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.conn.wants_write() {
-            let mut out = Vec::new();
-            if let Err(e) = self.conn.write_tls(&mut out) {
-                return Poll::Ready(Err(e));
-            }
-            let mut written = 0;
-            while written < out.len() {
-                match Pin::new(&mut self.io).poll_write(cx, &out[written..]) {
+        loop {
+            while self.write_pos < self.write_buf.len() {
+                match Pin::new(&mut self.io).poll_write(cx, &self.write_buf[self.write_pos..]) {
                     Poll::Ready(Ok(0)) => {
                         return Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero)));
                     }
-                    Poll::Ready(Ok(n)) => written += n,
+                    Poll::Ready(Ok(n)) => self.write_pos += n,
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                     Poll::Pending => return Poll::Pending,
                 }
             }
+            self.write_buf.clear();
+            self.write_pos = 0;
+            if !self.conn.wants_write() {
+                return Poll::Ready(Ok(()));
+            }
+            if let Err(e) = self.conn.write_tls(&mut self.write_buf) {
+                return Poll::Ready(Err(e));
+            }
         }
-        Poll::Ready(Ok(()))
     }
 }
 
@@ -389,10 +402,25 @@ impl AsyncRead for TlsStream {
                 Err(e) => return Poll::Ready(Err(e)),
             }
 
+            // First feed any stashed ciphertext that `read_tls` could not absorb previously.
+            if me.read_stash_pos < me.read_stash.len() {
+                let mut slice = &me.read_stash[me.read_stash_pos..];
+                let consumed = me.conn.read_tls(&mut slice)?;
+                me.read_stash_pos += consumed;
+                if me.read_stash_pos >= me.read_stash.len() {
+                    me.read_stash.clear();
+                    me.read_stash_pos = 0;
+                }
+                me.conn
+                    .process_new_packets()
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                continue;
+            }
+
             if !me.conn.wants_read() {
                 return Poll::Ready(Ok(()));
             }
-            let mut tmp = [0u8; 8192];
+            let mut tmp = [0u8; 16384];
             let mut rbuf = ReadBuf::new(&mut tmp);
             match Pin::new(&mut me.io).poll_read(cx, &mut rbuf) {
                 Poll::Ready(Ok(())) => {
@@ -401,10 +429,17 @@ impl AsyncRead for TlsStream {
                         return Poll::Ready(Ok(()));
                     }
                     let mut slice = filled;
-                    me.conn.read_tls(&mut slice)?;
-                    me.conn
-                        .process_new_packets()
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                    let consumed = me.conn.read_tls(&mut slice)?;
+                    if !slice.is_empty() {
+                        me.read_stash.clear();
+                        me.read_stash.extend_from_slice(slice);
+                        me.read_stash_pos = 0;
+                    }
+                    if consumed > 0 {
+                        me.conn
+                            .process_new_packets()
+                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                    }
                 }
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => return Poll::Pending,
@@ -1422,6 +1457,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     };
 
     let _ = stream.write_all(&reply).await;
+    let _ = stream.flush().await;
 }
 
 /// Run the REST & WebSocket API server when `service.api.enable` is true.
