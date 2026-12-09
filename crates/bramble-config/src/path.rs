@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 
 use crate::schema::{
-    BondHashPolicy, BondingConfig, BondingMode, BridgeConfig, Config, ConfigError, DestNatRule,
-    DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig, FirewallAction, FirewallRule, LacpRate,
-    NetwatchMode, PolicyConfig, PolicyRouteRule, PppoeAuto, PppoeConfig, SourceNatRule,
-    StaticRouteConfig, TunnelConfig, TunnelEncap, VlanConfig, WireGuardConfig, WireGuardPeerConfig,
-    ZoneConfig,
-    hash_password, normalize_mac, validate_cidr, validate_interface_address, validate_ip,
+    AcmeChallengeType, AcmeDnsProvider, BondHashPolicy, BondingConfig, BondingMode, BridgeConfig,
+    Config, ConfigError, DestNatRule, DhcpNetworkConfig, DhcpStaticMapping, EthernetConfig,
+    FirewallAction, FirewallRule, LacpRate, NetwatchMode, PolicyConfig, PolicyRouteRule, PppoeAuto,
+    PppoeConfig, SourceNatRule, StaticRouteConfig, TunnelConfig, TunnelEncap, VlanConfig,
+    WireGuardConfig, WireGuardPeerConfig, ZoneConfig, hash_password, normalize_mac, validate_cidr,
+    validate_interface_address, validate_ip,
 };
 
 /// A single completion or contextual-help entry at a configuration path level.
@@ -4831,10 +4831,74 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 "staging" => {
                     config.service.api.acme.staging = parse_bool_flag(path, 3, "acme staging")?;
                 }
+                "challenge" => {
+                    config.service.api.acme.challenge = match need(path, 3, "challenge")? {
+                        "http-01" => AcmeChallengeType::Http01,
+                        "dns-01" => AcmeChallengeType::Dns01,
+                        "tls-alpn-01" => AcmeChallengeType::TlsAlpn01,
+                        other => {
+                            return Err(ConfigError::InvalidValue {
+                                field: "acme challenge".into(),
+                                value: other.to_owned(),
+                                reason: "expected http-01, dns-01, or tls-alpn-01".into(),
+                            });
+                        }
+                    };
+                }
                 "http-port" => {
                     config.service.api.acme.http_port =
                         parse_port_u16("acme http-port", need(path, 3, "http-port")?)?;
                 }
+                "tls-alpn-port" => {
+                    config.service.api.acme.tls_alpn_port =
+                        parse_port_u16("acme tls-alpn-port", need(path, 3, "tls-alpn-port")?)?;
+                }
+                "dns" => match need(path, 3, "acme dns field")? {
+                    "provider" => {
+                        config.service.api.acme.dns.provider =
+                            Some(match need(path, 4, "dns provider")? {
+                                "cloudflare" => AcmeDnsProvider::Cloudflare,
+                                "duckdns" => AcmeDnsProvider::Duckdns,
+                                "webhook" => AcmeDnsProvider::Webhook,
+                                other => {
+                                    return Err(ConfigError::InvalidValue {
+                                        field: "acme dns provider".into(),
+                                        value: other.to_owned(),
+                                        reason: "expected cloudflare, duckdns, or webhook".into(),
+                                    });
+                                }
+                            });
+                    }
+                    "api-token" => {
+                        config.service.api.acme.dns.api_token =
+                            Some(need(path, 4, "api-token")?.to_owned());
+                    }
+                    "zone-id" => {
+                        config.service.api.acme.dns.zone_id =
+                            Some(need(path, 4, "zone-id")?.to_owned());
+                    }
+                    "webhook-url" => {
+                        config.service.api.acme.dns.webhook_url =
+                            Some(need(path, 4, "webhook-url")?.to_owned());
+                    }
+                    "propagation-delay" => {
+                        let raw = need(path, 4, "propagation-delay")?;
+                        let secs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "acme dns propagation-delay".into(),
+                            value: raw.to_owned(),
+                            reason: "expected seconds (0-600)".into(),
+                        })?;
+                        if secs > 600 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "acme dns propagation-delay".into(),
+                                value: raw.to_owned(),
+                                reason: "expected seconds (0-600)".into(),
+                            });
+                        }
+                        config.service.api.acme.dns.propagation_delay = secs;
+                    }
+                    other => return Err(ConfigError::InvalidPath(format!("api acme dns {other}"))),
+                },
                 "state-dir" => {
                     config.service.api.acme.state_dir =
                         Some(need(path, 3, "state-dir")?.to_owned());
@@ -5248,7 +5312,39 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                                 "email" => config.service.api.acme.email = None,
                                 "directory-url" => config.service.api.acme.directory_url = None,
                                 "staging" => config.service.api.acme.staging = false,
+                                "challenge" => {
+                                    config.service.api.acme.challenge = AcmeChallengeType::Http01;
+                                }
                                 "http-port" => config.service.api.acme.http_port = 80,
+                                "tls-alpn-port" => config.service.api.acme.tls_alpn_port = 443,
+                                "dns" => {
+                                    if path.len() == 3 {
+                                        config.service.api.acme.dns = Default::default();
+                                    } else {
+                                        match path[3].as_str() {
+                                            "provider" => {
+                                                config.service.api.acme.dns.provider = None;
+                                            }
+                                            "api-token" => {
+                                                config.service.api.acme.dns.api_token = None;
+                                            }
+                                            "zone-id" => {
+                                                config.service.api.acme.dns.zone_id = None;
+                                            }
+                                            "webhook-url" => {
+                                                config.service.api.acme.dns.webhook_url = None;
+                                            }
+                                            "propagation-delay" => {
+                                                config.service.api.acme.dns.propagation_delay = 20;
+                                            }
+                                            other => {
+                                                return Err(ConfigError::InvalidPath(format!(
+                                                    "api acme dns {other}"
+                                                )));
+                                            }
+                                        }
+                                    }
+                                }
                                 "state-dir" => config.service.api.acme.state_dir = None,
                                 other => {
                                     return Err(ConfigError::InvalidPath(format!(
@@ -6885,16 +6981,36 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
         ],
         ["service", "api", "acme"] => vec![
             PathOption::new("enable", "Enable ACME automatic TLS provisioning"),
-            PathOption::new("domain", "Certificate SAN domain name (FQDN)"),
+            PathOption::new("domain", "Certificate SAN domain name (FQDN or *.domain for dns-01)"),
             PathOption::new("email", "Contact email for ACME account registration"),
             PathOption::new("directory-url", "Custom ACMEv2 directory URL"),
             PathOption::new("staging", "Use Let's Encrypt staging directory"),
+            PathOption::new("challenge", "Validation method (http-01 | dns-01 | tls-alpn-01)"),
             PathOption::new("http-port", "HTTP-01 challenge listener port (default 80)"),
+            PathOption::new("tls-alpn-port", "TLS-ALPN-01 challenge listener port (default 443)"),
+            PathOption::new("dns", "DNS-01 provider settings (Cloudflare, DuckDNS, Webhook)"),
             PathOption::new("state-dir", "Directory for ACME account & cert PEM files"),
         ],
         ["service", "api", "acme", "enable" | "staging"] => vec![
             PathOption::new("true", "Enable"),
             PathOption::new("false", "Disable"),
+        ],
+        ["service", "api", "acme", "challenge"] => vec![
+            PathOption::new("http-01", "HTTP-01 on TCP/80 (default)"),
+            PathOption::new("dns-01", "DNS-01 TXT record via provider API (supports wildcards, no inbound ports)"),
+            PathOption::new("tls-alpn-01", "TLS-ALPN-01 (RFC 8737) on TCP/443 (no port 80 needed)"),
+        ],
+        ["service", "api", "acme", "dns"] => vec![
+            PathOption::new("provider", "DNS provider (cloudflare | duckdns | webhook)"),
+            PathOption::new("api-token", "Provider API token (redacted in show configuration)"),
+            PathOption::new("zone-id", "Optional Cloudflare Zone ID (skips zone lookup)"),
+            PathOption::new("webhook-url", "Webhook URL for generic DNS-01 provider"),
+            PathOption::new("propagation-delay", "Seconds to wait for DNS TXT propagation (default 20)"),
+        ],
+        ["service", "api", "acme", "dns", "provider"] => vec![
+            PathOption::new("cloudflare", "Cloudflare DNS API (requires Zone:Read + DNS:Edit)"),
+            PathOption::new("duckdns", "DuckDNS TXT API"),
+            PathOption::new("webhook", "Generic HTTP(S) webhook (POST present/cleanup JSON)"),
         ],
         ["service", "mdns"] => vec![PathOption::new("repeater", "mDNS multicast repeater")],
         ["service", "mdns", "repeater"] => vec![
@@ -7765,5 +7881,106 @@ mod tunnel_tests {
         )
         .unwrap();
         assert!(!cfg.firewall.group.port_group.contains_key("web"));
+    }
+
+    #[test]
+    fn acme_dns01_and_tls_alpn01_config_validation_and_redaction() {
+        let mut cfg = Config::default();
+        for path in [
+            &["service", "api", "acme", "enable", "true"][..],
+            &["service", "api", "acme", "domain", "*.example.com"][..],
+            &["service", "api", "acme", "email", "ops@example.com"][..],
+        ] {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        // Wildcard domain is rejected under default http-01 challenge.
+        assert!(cfg.validate().is_err());
+
+        // Switching to dns-01 without a provider still fails validation.
+        apply_set(
+            &mut cfg,
+            &["service", "api", "acme", "challenge", "dns-01"]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(cfg.validate().is_err());
+
+        // Configuring Cloudflare provider + token + propagation-delay succeeds.
+        for path in [
+            &["service", "api", "acme", "dns", "provider", "cloudflare"][..],
+            &["service", "api", "acme", "dns", "api-token", "cf-secret-token"][..],
+            &["service", "api", "acme", "dns", "zone-id", "zone123"][..],
+            &["service", "api", "acme", "dns", "propagation-delay", "30"][..],
+        ] {
+            let owned: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+            apply_set(&mut cfg, &owned).unwrap();
+        }
+        assert!(cfg.validate().is_ok());
+
+        // Redaction hides api-token in both Config::redacted() and render_curly().
+        let redacted = cfg.redacted();
+        assert_eq!(
+            redacted.service.api.acme.dns.api_token.as_deref(),
+            Some(crate::schema::REDACTED)
+        );
+        let curly = crate::render_curly(&cfg);
+        assert!(curly.contains("challenge dns-01"));
+        assert!(curly.contains("provider cloudflare"));
+        assert!(curly.contains("api-token \"********\""));
+        assert!(!curly.contains("cf-secret-token"));
+        let cmds = crate::render_commands(&cfg);
+        assert!(cmds.contains("set service api acme challenge dns-01"));
+        assert!(cmds.contains("set service api acme dns provider cloudflare"));
+
+        // TLS-ALPN-01 rejects wildcard domains, accepts normal domains.
+        apply_set(
+            &mut cfg,
+            &["service", "api", "acme", "challenge", "tls-alpn-01"]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        apply_set(
+            &mut cfg,
+            &["service", "api", "acme", "tls-alpn-port", "443"]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(cfg.validate().is_err());
+        apply_delete(
+            &mut cfg,
+            &["service", "api", "acme", "domain", "*.example.com"]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        apply_set(
+            &mut cfg,
+            &["service", "api", "acme", "domain", "gw.example.com"]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(cfg.validate().is_ok());
+
+        // Delete resets challenge back to http-01 and clears dns settings.
+        apply_delete(
+            &mut cfg,
+            &["service", "api", "acme", "dns"]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(cfg.service.api.acme.dns.provider.is_none());
+        assert!(cfg.service.api.acme.dns.api_token.is_none());
     }
 }

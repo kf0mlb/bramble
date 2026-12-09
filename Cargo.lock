@@ -252,6 +252,8 @@ dependencies = [
  "libc",
  "ring",
  "rtnetlink",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha1",

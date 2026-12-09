@@ -1,18 +1,23 @@
-//! Pure-Rust ACMEv2 (RFC 8555) client & HTTP-01 challenge responder for REST API & Web UI TLS.
+//! Pure-Rust ACMEv2 (RFC 8555) client & HTTP-01 / DNS-01 / TLS-ALPN-01 (RFC 8737)
+//! challenge responders for REST API & Web UI TLS.
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
-use bramble_config::schema::AcmeConfig;
+use bramble_config::schema::{AcmeChallengeType, AcmeConfig, AcmeDnsConfig, AcmeDnsProvider};
 use chrono::{DateTime, Utc};
 use ring::rand::SystemRandom;
 use ring::signature::{
     ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
 };
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -31,6 +36,7 @@ const DEFAULT_STATE_DIR: &str = "/config/acme";
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AcmeSnapshot {
     pub enabled: bool,
+    pub challenge: String,
     pub domains: Vec<String>,
     pub directory_url: String,
     pub has_certificate: bool,
@@ -42,6 +48,7 @@ pub struct AcmeSnapshot {
 #[derive(Debug, Default)]
 struct AcmeInner {
     enabled: bool,
+    challenge: String,
     domains: Vec<String>,
     directory_url: String,
     cert_pem: Option<String>,
@@ -51,11 +58,12 @@ struct AcmeInner {
     provision_attempts: u64,
 }
 
-/// Shared ACME runtime state & HTTP-01 challenge token store.
+/// Shared ACME runtime state & HTTP-01 / TLS-ALPN-01 challenge stores.
 #[derive(Clone, Default)]
 pub struct AcmeStatus {
     inner: Arc<RwLock<AcmeInner>>,
     challenges: Arc<RwLock<HashMap<String, String>>>,
+    alpn_certs: Arc<RwLock<HashMap<String, (Vec<u8>, Vec<u8>)>>>,
     renew_notify: Arc<Notify>,
 }
 
@@ -67,6 +75,7 @@ impl AcmeStatus {
     pub fn configure(&self, cfg: &AcmeConfig) {
         let mut g = self.inner.write().expect("acme inner lock");
         g.enabled = cfg.enable;
+        g.challenge = cfg.challenge.as_str().to_owned();
         g.domains = cfg.domain.clone();
         g.directory_url = resolve_directory_url(cfg);
         if !cfg.enable {
@@ -79,6 +88,11 @@ impl AcmeStatus {
         let g = self.inner.read().expect("acme inner lock");
         AcmeSnapshot {
             enabled: g.enabled,
+            challenge: if g.challenge.is_empty() {
+                "http-01".to_owned()
+            } else {
+                g.challenge.clone()
+            },
             domains: g.domains.clone(),
             directory_url: g.directory_url.clone(),
             has_certificate: g.cert_pem.is_some() && g.key_pem.is_some(),
@@ -94,7 +108,8 @@ impl AcmeStatus {
             return "ACME automatic TLS is disabled.\n".to_string();
         }
         format!(
-            "ACME Status: enabled\nDirectory:   {}\nDomains:     {}\nCertificate: {}\nLast Renew:  {}\nAttempts:    {}\nLast Error:  {}\n",
+            "ACME Status: enabled\nChallenge:   {}\nDirectory:   {}\nDomains:     {}\nCertificate: {}\nLast Renew:  {}\nAttempts:    {}\nLast Error:  {}\n",
+            s.challenge,
             s.directory_url,
             if s.domains.is_empty() {
                 "-".into()
@@ -144,6 +159,25 @@ impl AcmeStatus {
             .write()
             .expect("acme challenges lock")
             .clear();
+        self.alpn_certs
+            .write()
+            .expect("acme alpn certs lock")
+            .clear();
+    }
+
+    fn set_alpn_cert(&self, domain: &str, cert_der: Vec<u8>, key_pkcs8_der: Vec<u8>) {
+        self.alpn_certs
+            .write()
+            .expect("acme alpn certs lock")
+            .insert(domain.to_ascii_lowercase(), (cert_der, key_pkcs8_der));
+    }
+
+    fn get_alpn_cert(&self, domain: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+        self.alpn_certs
+            .read()
+            .expect("acme alpn certs lock")
+            .get(&domain.to_ascii_lowercase())
+            .cloned()
     }
 
     fn get_challenge(&self, token: &str) -> Option<String> {
@@ -375,6 +409,96 @@ pub fn build_csr_der(pkcs8_der: &[u8], domains: &[String]) -> Result<Vec<u8>, St
     Ok(der_seq(&[cri, sig_alg, der_bit_string(sig.as_ref())]))
 }
 
+/// Compute the RFC 8555 §8.4 DNS-01 TXT record value: `base64url(SHA-256(key_auth))`.
+pub fn dns01_txt_value(key_auth: &str) -> String {
+    B64_URL.encode(Sha256::digest(key_auth.as_bytes()))
+}
+
+/// Compute the `_acme-challenge.<domain>` FQDN for DNS-01 (stripping any leading `*.`).
+pub fn dns01_record_name(domain: &str) -> String {
+    let base = domain.trim_start_matches("*.").trim_end_matches('.');
+    format!("_acme-challenge.{base}")
+}
+
+/// Build a self-signed X.509 v3 certificate in DER format for RFC 8737 `tls-alpn-01`
+/// validation, returning `(cert_der, pkcs8_key_der)`.
+///
+/// The certificate contains SAN `dNSName = domain` and the critical `id-pe-acmeIdentifier`
+/// (`1.3.6.1.5.5.7.1.31`) extension holding `OCTET STRING(SHA-256(key_auth))`.
+pub fn build_tls_alpn01_cert_der(domain: &str, key_auth: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let pkcs8_der = generate_ecdsa_p256_pkcs8()?;
+    let rng = SystemRandom::new();
+    let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8_der, &rng)
+        .map_err(|e| format!("invalid ECDSA PKCS#8 key for tls-alpn-01: {e}"))?;
+
+    let version = der_tlv(0xa0, &der_tlv(0x02, &[0x02])); // v3
+    let mut serial = [0u8; 8];
+    ring::rand::SecureRandom::fill(&rng, &mut serial)
+        .map_err(|_| "failed to generate tls-alpn-01 serial".to_string())?;
+    serial[0] &= 0x7f; // positive INTEGER
+    if serial[0] == 0 {
+        serial[0] = 1;
+    }
+    let serial_der = der_tlv(0x02, &serial);
+
+    let sig_alg = der_seq(&[der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])]);
+    let cn_attr = der_seq(&[
+        der_oid(&[0x55, 0x04, 0x03]),
+        der_tlv(0x0c, domain.as_bytes()),
+    ]);
+    let name = der_seq(&[der_set(&[cn_attr])]);
+
+    let now = Utc::now();
+    let not_before = (now - chrono::Duration::hours(1))
+        .format("%y%m%d%H%M%SZ")
+        .to_string();
+    let not_after = (now + chrono::Duration::days(2))
+        .format("%y%m%d%H%M%SZ")
+        .to_string();
+    let validity = der_seq(&[
+        der_tlv(0x17, not_before.as_bytes()),
+        der_tlv(0x17, not_after.as_bytes()),
+    ]);
+
+    let spki_alg = der_seq(&[
+        der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
+        der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
+    ]);
+    let spki = der_seq(&[spki_alg, der_bit_string(kp.public_key().as_ref())]);
+
+    // Extension 1: subjectAltName (2.5.29.17) = dNSName(domain)
+    let san_ext = der_seq(&[
+        der_oid(&[0x55, 0x1d, 0x11]),
+        der_tlv(0x04, &der_seq(&[der_tlv(0x82, domain.as_bytes())])),
+    ]);
+    // Extension 2: critical id-pe-acmeIdentifier (1.3.6.1.5.5.7.1.31)
+    // OID bytes: 2b 06 01 05 05 07 01 1f
+    let digest = Sha256::digest(key_auth.as_bytes());
+    let acme_id_val = der_tlv(0x04, &digest); // inner OCTET STRING (32 bytes)
+    let acme_ext = der_seq(&[
+        der_oid(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x1f]),
+        der_tlv(0x01, &[0xff]), // critical = TRUE
+        der_tlv(0x04, &acme_id_val),
+    ]);
+    let extensions = der_tlv(0xa3, &der_seq(&[san_ext, acme_ext]));
+
+    let tbs = der_seq(&[
+        version,
+        serial_der,
+        sig_alg.clone(),
+        name.clone(),
+        validity,
+        name,
+        spki,
+        extensions,
+    ]);
+    let sig = kp
+        .sign(&rng, &tbs)
+        .map_err(|_| "failed to sign tls-alpn-01 certificate".to_string())?;
+    let cert_der = der_seq(&[tbs, sig_alg, der_bit_string(sig.as_ref())]);
+    Ok((cert_der, pkcs8_der))
+}
+
 // ---------------------------------------------------------------------------
 // ACMEv2 HTTP Client (blocking via ureq inside spawn_blocking)
 // ---------------------------------------------------------------------------
@@ -396,8 +520,15 @@ struct AcmeOrder {
 }
 
 #[derive(Debug, Deserialize)]
+struct AcmeIdentifier {
+    value: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct AcmeAuthz {
     status: String,
+    #[serde(default)]
+    identifier: Option<AcmeIdentifier>,
     challenges: Vec<AcmeChallenge>,
 }
 
@@ -556,7 +687,212 @@ fn provision_certificate_blocking(
     let order: AcmeOrder =
         serde_json::from_str(&order_body).map_err(|e| format!("parse order: {e}"))?;
 
-    // 3. Satisfy HTTP-01 authorizations
+struct Dns01Cleanup {
+    provider: AcmeDnsProvider,
+    zone_id: Option<String>,
+    record_id: Option<String>,
+    fqdn: String,
+    txt_value: String,
+}
+
+fn resolve_cloudflare_zone_id(
+    agent: &ureq::Agent,
+    auth: &str,
+    configured_zone_id: Option<&str>,
+    fqdn: &str,
+) -> Result<String, String> {
+    if let Some(z) = configured_zone_id
+        && !z.trim().is_empty()
+    {
+        return Ok(z.trim().to_owned());
+    }
+    let clean = fqdn.trim_start_matches("_acme-challenge.").trim_end_matches('.');
+    let labels: Vec<&str> = clean.split('.').collect();
+    for i in 0..labels.len().saturating_sub(1) {
+        let candidate = labels[i..].join(".");
+        let url = format!("https://api.cloudflare.com/client/v4/zones?name={candidate}");
+        let body = agent
+            .get(&url)
+            .set("Authorization", auth)
+            .call()
+            .map_err(|e| format!("cloudflare zone lookup `{candidate}`: {e}"))?
+            .into_string()
+            .map_err(|e| format!("cloudflare zone read: {e}"))?;
+        let json: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("cloudflare zone json: {e}"))?;
+        if let Some(id) = json["result"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|z| z["id"].as_str())
+        {
+            return Ok(id.to_owned());
+        }
+    }
+    Err(format!(
+        "cloudflare zone not found for `{clean}` (ensure token has Zone:Read)"
+    ))
+}
+
+fn present_dns01(
+    agent: &ureq::Agent,
+    dns: &AcmeDnsConfig,
+    domain: &str,
+    txt_value: &str,
+) -> Result<Dns01Cleanup, String> {
+    let provider = dns
+        .provider
+        .ok_or_else(|| "ACME dns-01 requires `dns provider`".to_string())?;
+    let fqdn = dns01_record_name(domain);
+
+    match provider {
+        AcmeDnsProvider::Cloudflare => {
+            let token = dns
+                .api_token
+                .as_deref()
+                .ok_or_else(|| "ACME dns-01 cloudflare requires `dns api-token`".to_string())?;
+            let auth = format!("Bearer {}", token.trim());
+            let zone_id =
+                resolve_cloudflare_zone_id(agent, &auth, dns.zone_id.as_deref(), &fqdn)?;
+            let post_url =
+                format!("https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records");
+            let payload = serde_json::json!({
+                "type": "TXT",
+                "name": fqdn,
+                "content": txt_value,
+                "ttl": 120,
+            })
+            .to_string();
+            let resp_body = agent
+                .post(&post_url)
+                .set("Authorization", &auth)
+                .set("Content-Type", "application/json")
+                .send_string(&payload)
+                .map_err(|e| format!("cloudflare create TXT `{fqdn}`: {e}"))?
+                .into_string()
+                .map_err(|e| format!("cloudflare create TXT read: {e}"))?;
+            let resp_json: serde_json::Value = serde_json::from_str(&resp_body)
+                .map_err(|e| format!("cloudflare create TXT json: {e}"))?;
+            if resp_json["success"].as_bool() != Some(true) {
+                return Err(format!(
+                    "cloudflare TXT create failed: {}",
+                    resp_json["errors"]
+                ));
+            }
+            let record_id = resp_json["result"]["id"].as_str().map(str::to_owned);
+            Ok(Dns01Cleanup {
+                provider,
+                zone_id: Some(zone_id),
+                record_id,
+                fqdn,
+                txt_value: txt_value.to_owned(),
+            })
+        }
+        AcmeDnsProvider::Duckdns => {
+            let token = dns
+                .api_token
+                .as_deref()
+                .ok_or_else(|| "ACME dns-01 duckdns requires `dns api-token`".to_string())?;
+            let sub = domain
+                .trim_start_matches("*.")
+                .strip_suffix(".duckdns.org")
+                .unwrap_or(domain.trim_start_matches("*."));
+            let url = format!(
+                "https://www.duckdns.org/update?domains={sub}&token={}&txt={txt_value}",
+                token.trim()
+            );
+            let resp = agent
+                .get(&url)
+                .call()
+                .map_err(|e| format!("duckdns TXT update: {e}"))?
+                .into_string()
+                .map_err(|e| format!("duckdns TXT read: {e}"))?;
+            if !resp.trim().eq_ignore_ascii_case("OK") {
+                return Err(format!("duckdns TXT update returned `{}`", resp.trim()));
+            }
+            Ok(Dns01Cleanup {
+                provider,
+                zone_id: Some(sub.to_owned()),
+                record_id: None,
+                fqdn,
+                txt_value: txt_value.to_owned(),
+            })
+        }
+        AcmeDnsProvider::Webhook => {
+            let url = dns
+                .webhook_url
+                .as_deref()
+                .ok_or_else(|| "ACME dns-01 webhook requires `dns webhook-url`".to_string())?;
+            let payload = serde_json::json!({
+                "action": "present",
+                "fqdn": fqdn,
+                "value": txt_value,
+            })
+            .to_string();
+            let mut req = agent
+                .post(url)
+                .set("Content-Type", "application/json");
+            if let Some(tok) = dns.api_token.as_deref().filter(|t| !t.trim().is_empty()) {
+                req = req.set("Authorization", &format!("Bearer {}", tok.trim()));
+            }
+            req.send_string(&payload)
+                .map_err(|e| format!("dns-01 webhook present failed: {e}"))?;
+            Ok(Dns01Cleanup {
+                provider,
+                zone_id: None,
+                record_id: None,
+                fqdn,
+                txt_value: txt_value.to_owned(),
+            })
+        }
+    }
+}
+
+fn cleanup_dns01(agent: &ureq::Agent, dns: &AcmeDnsConfig, state: &Dns01Cleanup) {
+    match state.provider {
+        AcmeDnsProvider::Cloudflare => {
+            if let (Some(tok), Some(zone_id), Some(rec_id)) = (
+                dns.api_token.as_deref(),
+                state.zone_id.as_deref(),
+                state.record_id.as_deref(),
+            ) {
+                let url = format!(
+                    "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{rec_id}"
+                );
+                let _ = agent
+                    .delete(&url)
+                    .set("Authorization", &format!("Bearer {}", tok.trim()))
+                    .call();
+            }
+        }
+        AcmeDnsProvider::Duckdns => {
+            if let (Some(tok), Some(sub)) = (dns.api_token.as_deref(), state.zone_id.as_deref()) {
+                let url = format!(
+                    "https://www.duckdns.org/update?domains={sub}&token={}&txt=&clear=true",
+                    tok.trim()
+                );
+                let _ = agent.get(&url).call();
+            }
+        }
+        AcmeDnsProvider::Webhook => {
+            if let Some(url) = dns.webhook_url.as_deref() {
+                let payload = serde_json::json!({
+                    "action": "cleanup",
+                    "fqdn": state.fqdn,
+                    "value": state.txt_value,
+                })
+                .to_string();
+                let mut req = agent.post(url).set("Content-Type", "application/json");
+                if let Some(tok) = dns.api_token.as_deref().filter(|t| !t.trim().is_empty()) {
+                    req = req.set("Authorization", &format!("Bearer {}", tok.trim()));
+                }
+                let _ = req.send_string(&payload);
+            }
+        }
+    }
+}
+
+    // 3. Satisfy authorizations (http-01, dns-01, or tls-alpn-01)
+    let want_kind = cfg.challenge.as_str();
     for authz_url in &order.authorizations {
         let (az_body, _) = post_jws(&agent, &kp, authz_url, &mut nonce, Some(&kid), None)?;
         let az: AcmeAuthz =
@@ -567,27 +903,62 @@ fn provision_certificate_blocking(
         let ch = az
             .challenges
             .iter()
-            .find(|c| c.kind == "http-01")
-            .ok_or_else(|| format!("no http-01 challenge in {authz_url}"))?;
+            .find(|c| c.kind == want_kind)
+            .ok_or_else(|| format!("no {want_kind} challenge in {authz_url}"))?;
         if ch.token.is_empty() {
-            return Err(format!("http-01 challenge in {authz_url} missing token"));
+            return Err(format!("{want_kind} challenge in {authz_url} missing token"));
         }
         let key_auth = format!("{}.{}", ch.token, thumbprint);
-        status.set_challenge(&ch.token, &key_auth);
+        let authz_domain = az
+            .identifier
+            .as_ref()
+            .map(|i| i.value.as_str())
+            .or_else(|| cfg.domain.first().map(String::as_str))
+            .unwrap_or("localhost");
 
-        let _ = post_jws(&agent, &kp, &ch.url, &mut nonce, Some(&kid), Some("{}"))?;
-        for _ in 0..30 {
-            std::thread::sleep(Duration::from_secs(2));
-            let (poll_body, _) = post_jws(&agent, &kp, authz_url, &mut nonce, Some(&kid), None)?;
-            let polled: AcmeAuthz =
-                serde_json::from_str(&poll_body).map_err(|e| format!("poll authz: {e}"))?;
-            if polled.status == "valid" {
-                break;
+        let mut dns_cleanup: Option<Dns01Cleanup> = None;
+        match cfg.challenge {
+            AcmeChallengeType::Http01 => {
+                status.set_challenge(&ch.token, &key_auth);
             }
-            if polled.status == "invalid" {
-                status.clear_challenges();
-                return Err(format!("ACME authorization invalid for {authz_url}"));
+            AcmeChallengeType::Dns01 => {
+                let txt = dns01_txt_value(&key_auth);
+                let cleanup = present_dns01(&agent, &cfg.dns, authz_domain, &txt)?;
+                dns_cleanup = Some(cleanup);
+                if cfg.dns.propagation_delay > 0 {
+                    std::thread::sleep(Duration::from_secs(cfg.dns.propagation_delay));
+                }
             }
+            AcmeChallengeType::TlsAlpn01 => {
+                let (cert_der, key_der) = build_tls_alpn01_cert_der(authz_domain, &key_auth)?;
+                status.set_alpn_cert(authz_domain, cert_der, key_der);
+            }
+        }
+
+        let poll_res: Result<(), String> = (|| {
+            let _ = post_jws(&agent, &kp, &ch.url, &mut nonce, Some(&kid), Some("{}"))?;
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_secs(2));
+                let (poll_body, _) =
+                    post_jws(&agent, &kp, authz_url, &mut nonce, Some(&kid), None)?;
+                let polled: AcmeAuthz =
+                    serde_json::from_str(&poll_body).map_err(|e| format!("poll authz: {e}"))?;
+                if polled.status == "valid" {
+                    return Ok(());
+                }
+                if polled.status == "invalid" {
+                    return Err(format!("ACME {want_kind} authorization invalid for {authz_url}"));
+                }
+            }
+            Err(format!("ACME {want_kind} authorization timed out for {authz_url}"))
+        })();
+
+        if let Some(cleanup) = &dns_cleanup {
+            cleanup_dns01(&agent, &cfg.dns, cleanup);
+        }
+        if let Err(err) = poll_res {
+            status.clear_challenges();
+            return Err(err);
         }
     }
     status.clear_challenges();
@@ -681,7 +1052,88 @@ async fn run_http01_responder(port: u16, status: AcmeStatus, logger: LogRingBuff
     }
 }
 
-/// Run the ACME HTTP-01 challenge listener and automatic provisioning/renewal loop.
+struct AlpnCertResolver {
+    status: AcmeStatus,
+}
+
+impl std::fmt::Debug for AlpnCertResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlpnCertResolver").finish()
+    }
+}
+
+impl ResolvesServerCert for AlpnCertResolver {
+    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let sni = client_hello.server_name()?;
+        let (cert_der, key_pkcs8) = self.status.get_alpn_cert(sni)?;
+        let provider = rustls::crypto::ring::default_provider();
+        let signing_key = provider
+            .key_provider
+            .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pkcs8)))
+            .ok()?;
+        Some(Arc::new(CertifiedKey::new(
+            vec![CertificateDer::from(cert_der)],
+            signing_key,
+        )))
+    }
+}
+
+async fn run_tls_alpn01_responder(port: u16, status: AcmeStatus, logger: LogRingBuffer) {
+    let bind_addr = format!("0.0.0.0:{port}");
+    let listener = match TcpListener::bind(&bind_addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            logger.warn(
+                "acme",
+                format!("TLS-ALPN-01 challenge listener failed to bind {bind_addr}: {e}"),
+            );
+            return;
+        }
+    };
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let Ok(mut tls_cfg) = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map(|b| {
+            b.with_no_client_auth()
+                .with_cert_resolver(Arc::new(AlpnCertResolver {
+                    status: status.clone(),
+                }))
+        })
+    else {
+        logger.warn("acme", "failed to initialize TLS-ALPN-01 rustls ServerConfig");
+        return;
+    };
+    tls_cfg.alpn_protocols = vec![b"acme-tls/1".to_vec()];
+    let tls_cfg = Arc::new(tls_cfg);
+
+    logger.info(
+        "acme",
+        format!("ACME TLS-ALPN-01 challenge responder listening on {bind_addr}"),
+    );
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let cfg = Arc::clone(&tls_cfg);
+        tokio::task::spawn_blocking(move || {
+            let Ok(mut std_stream) = stream.into_std() else {
+                return;
+            };
+            let _ = std_stream.set_nonblocking(false);
+            let _ = std_stream.set_read_timeout(Some(Duration::from_secs(10)));
+            let _ = std_stream.set_write_timeout(Some(Duration::from_secs(10)));
+            if let Ok(mut conn) = rustls::ServerConnection::new(cfg) {
+                let mut tls = rustls::Stream::new(&mut conn, &mut std_stream);
+                let mut sink = [0u8; 64];
+                let _ = tls.read(&mut sink);
+                let _ = tls.flush();
+            }
+        });
+    }
+}
+
+/// Run the ACME challenge responder (when applicable) and automatic provisioning/renewal loop.
 pub async fn run_acme_manager(cfg: AcmeConfig, status: AcmeStatus, logger: LogRingBuffer) {
     status.configure(&cfg);
     if !cfg.enable || cfg.domain.is_empty() {
@@ -707,11 +1159,33 @@ pub async fn run_acme_manager(cfg: AcmeConfig, status: AcmeStatus, logger: LogRi
         }
     }
 
-    tokio::spawn(run_http01_responder(
-        cfg.http_port,
-        status.clone(),
-        logger.clone(),
-    ));
+    match cfg.challenge {
+        AcmeChallengeType::Http01 => {
+            tokio::spawn(run_http01_responder(
+                cfg.http_port,
+                status.clone(),
+                logger.clone(),
+            ));
+        }
+        AcmeChallengeType::TlsAlpn01 => {
+            tokio::spawn(run_tls_alpn01_responder(
+                cfg.tls_alpn_port,
+                status.clone(),
+                logger.clone(),
+            ));
+        }
+        AcmeChallengeType::Dns01 => {
+            let prov = cfg
+                .dns
+                .provider
+                .map(|p| p.as_str())
+                .unwrap_or("unconfigured");
+            logger.info(
+                "acme",
+                format!("ACME DNS-01 mode active (provider: {prov}, no inbound challenge port)"),
+            );
+        }
+    }
 
     loop {
         let needs_provision = {
@@ -824,5 +1298,34 @@ mod tests {
         let sig = kp.sign(&rng, b"test").unwrap();
         let verifier = UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, kp.public_key().as_ref());
         verifier.verify(b"test", sig.as_ref()).unwrap();
+    }
+
+    #[test]
+    fn dns01_helpers_compute_rfc8555_txt_and_wildcard_fqdn() {
+        assert_eq!(dns01_record_name("gw.example.com"), "_acme-challenge.gw.example.com");
+        assert_eq!(dns01_record_name("*.example.com"), "_acme-challenge.example.com");
+        let txt = dns01_txt_value("token123.thumbprint456");
+        // Base64url of 32-byte SHA-256 is always 43 chars with no padding.
+        assert_eq!(txt.len(), 43);
+        assert!(!txt.contains('='));
+    }
+
+    #[test]
+    fn tls_alpn01_cert_contains_san_and_critical_acme_identifier_ext() {
+        let key_auth = "test-token.test-thumbprint";
+        let (cert_der, key_pkcs8) = build_tls_alpn01_cert_der("gw.example.com", key_auth).unwrap();
+        assert_eq!(cert_der[0], 0x30);
+        // Must contain SAN dNSName and id-pe-acmeIdentifier OID (1.3.6.1.5.5.7.1.31) + SHA-256 digest
+        assert!(cert_der.windows(b"gw.example.com".len()).any(|w| w == b"gw.example.com"));
+        let oid = [0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x1f];
+        assert!(cert_der.windows(oid.len()).any(|w| w == oid));
+        let digest = Sha256::digest(key_auth.as_bytes());
+        assert!(cert_der.windows(digest.len()).any(|w| w == digest.as_slice()));
+        // rustls must accept the private key
+        let provider = rustls::crypto::ring::default_provider();
+        provider
+            .key_provider
+            .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pkcs8)))
+            .expect("rustls loads tls-alpn-01 private key");
     }
 }

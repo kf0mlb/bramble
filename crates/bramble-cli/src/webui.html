@@ -1706,7 +1706,7 @@ async function renderTab() {
             <b>Hostname:</b> ${esc(sys.host_name||'bramble')} | <b>Domain:</b> ${esc(sys.domain_name||'-')} | <b>Time Zone:</b> ${esc(sys.time_zone||'UTC')}<br/>
             <b>NTP Servers:</b> ${esc((sys.ntp?.servers||[]).join(', ')||'none')} | <b>SSH Port:</b> ${sys.ssh?.port||22}<br/>
             <b>Web API:</b> ${apiCfg.enable?'enabled':'disabled'} on ${esc(apiCfg.listen_address||'0.0.0.0')}:${apiCfg.port||8443}<br/>
-            <b>ACME TLS:</b> ${apiCfg.acme?.enable ? `enabled (${esc((apiCfg.acme.domain||[]).join(', ')||'-')}) — ${acmeSt?.has_certificate ? '<span style="color:var(--ok)">cert active</span>' : 'pending'}${acmeSt?.last_error ? ` (${esc(acmeSt.last_error)})` : ''}` : 'disabled'}
+            <b>ACME TLS:</b> ${apiCfg.acme?.enable ? `enabled [${esc(apiCfg.acme.challenge||'http-01')}] (${esc((apiCfg.acme.domain||[]).join(', ')||'-')}) — ${acmeSt?.has_certificate ? '<span style="color:var(--ok)">cert active</span>' : 'pending'}${acmeSt?.last_error ? ` (${esc(acmeSt.last_error)})` : ''}` : 'disabled'}
           </div>
         </div>
         <div class="card">
@@ -3467,23 +3467,50 @@ function openApiModal() {
 
 function openAcmeModal() {
   const a = (window._apiCfg || {}).acme || {};
-  const body = fld('Domains (comma-sep FQDN)', 'm-acme-d', (a.domain || []).join(', '), 'router.example.com', 'full')
+  const d = a.dns || {};
+  const body = fld('Domains (comma-sep FQDN, *.domain for dns-01)', 'm-acme-d', (a.domain || []).join(', '), 'router.example.com', 'full')
+    + selFld('Challenge Method', 'm-acme-ch', a.challenge || 'http-01', [
+        ['http-01', 'http-01 (TCP/80 — default)'],
+        ['dns-01', 'dns-01 (DNS TXT API — no inbound ports, wildcards)'],
+        ['tls-alpn-01', 'tls-alpn-01 (TCP/443 — RFC 8737)'],
+      ])
     + fld('Account Email', 'm-acme-em', a.email || '', 'admin@example.com')
     + fld('HTTP-01 Port', 'm-acme-hp', a.http_port || '80', '80')
+    + fld('TLS-ALPN-01 Port', 'm-acme-tp', a.tls_alpn_port || '443', '443')
+    + selFld('DNS-01 Provider', 'm-acme-dp', d.provider || '', [
+        ['', '(none)'],
+        ['cloudflare', 'cloudflare (Zone:Read + DNS:Edit)'],
+        ['duckdns', 'duckdns'],
+        ['webhook', 'webhook (generic HTTP POST)'],
+      ])
+    + fld('DNS-01 API Token (leave blank to keep)', 'm-acme-dt', '', d.api_token ? '(set — leave blank to keep)' : 'Cloudflare / DuckDNS / Bearer token')
+    + fld('DNS-01 Zone ID (Cloudflare opt)', 'm-acme-dz', d.zone_id || '', 'Auto-detected if blank')
+    + fld('DNS-01 Propagation Delay (sec)', 'm-acme-dd', d.propagation_delay ?? '20', '20')
+    + fld('DNS-01 Webhook URL (webhook only)', 'm-acme-dw', d.webhook_url || '', 'https://dns-hook.example.com/acme', 'full')
     + fld('Directory URL (opt)', 'm-acme-dir', a.directory_url || '', 'https://acme-v02.api.letsencrypt.org/directory', 'full')
     + chkFld('Use Let\'s Encrypt Staging', 'm-acme-stg', !!a.staging)
     + chkFld('Enable ACME Automatic TLS', 'm-acme-en', !!a.enable);
   openFormModal('ACME / Let\'s Encrypt TLS', body, async () => {
-    const doms = val('m-acme-d'), em = val('m-acme-em'), hp = val('m-acme-hp'), dir = val('m-acme-dir');
+    const doms = val('m-acme-d'), ch = val('m-acme-ch'), em = val('m-acme-em');
+    const hp = val('m-acme-hp'), tp = val('m-acme-tp'), dir = val('m-acme-dir');
+    const dp = val('m-acme-dp'), dt = val('m-acme-dt'), dz = val('m-acme-dz');
+    const dd = val('m-acme-dd'), dw = val('m-acme-dw');
     const stg = document.getElementById('m-acme-stg')?.checked;
     const en = document.getElementById('m-acme-en')?.checked;
     await stageSetPath(['service', 'api', 'acme', 'enable', en ? 'true' : 'false'], true);
+    if (ch) await stageSetPath(['service', 'api', 'acme', 'challenge', ch], true);
     if ((a.domain || []).length) await stageDelPath(['service', 'api', 'acme', 'domain']);
-    if (doms) for (const d of doms.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['service', 'api', 'acme', 'domain', d], true);
+    if (doms) for (const dom of doms.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['service', 'api', 'acme', 'domain', dom], true);
     if (em) await stageSetPath(['service', 'api', 'acme', 'email', em], true); else if (a.email) await stageDelPath(['service', 'api', 'acme', 'email']);
     if (dir) await stageSetPath(['service', 'api', 'acme', 'directory-url', dir], true); else if (a.directory_url) await stageDelPath(['service', 'api', 'acme', 'directory-url']);
     await stageSetPath(['service', 'api', 'acme', 'staging', stg ? 'true' : 'false'], true);
     if (hp) await stageSetPath(['service', 'api', 'acme', 'http-port', hp], true);
+    if (tp) await stageSetPath(['service', 'api', 'acme', 'tls-alpn-port', tp], true);
+    if (dp) await stageSetPath(['service', 'api', 'acme', 'dns', 'provider', dp], true); else if (d.provider) await stageDelPath(['service', 'api', 'acme', 'dns', 'provider']);
+    if (dt) await stageSetPath(['service', 'api', 'acme', 'dns', 'api-token', dt], true);
+    if (dz) await stageSetPath(['service', 'api', 'acme', 'dns', 'zone-id', dz], true); else if (d.zone_id) await stageDelPath(['service', 'api', 'acme', 'dns', 'zone-id']);
+    if (dw) await stageSetPath(['service', 'api', 'acme', 'dns', 'webhook-url', dw], true); else if (d.webhook_url) await stageDelPath(['service', 'api', 'acme', 'dns', 'webhook-url']);
+    if (dd) await stageSetPath(['service', 'api', 'acme', 'dns', 'propagation-delay', dd], true);
     toast('Staged ACME TLS settings');
     await renderTab();
   });
