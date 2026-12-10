@@ -121,7 +121,7 @@ pub fn decode_rt_extcomm(raw: &[u8; 8]) -> Option<String> {
     }
 }
 
-fn encode_vni_label(vni: u32) -> [u8; 3] {
+pub fn encode_vni_label(vni: u32) -> [u8; 3] {
     // RFC 8365 §5: 24-bit VNI carried in the 24-bit MPLS label field (no BoS shift when VXLAN encap,
     // or standard 20-bit shifted label; RFC 8365 §5.1.1 specifies 24-bit VNI directly in 3 octets).
     [
@@ -522,6 +522,73 @@ pub fn program_vxlan_fdb(ifname: &str, mac: [u8; 6], vtep: Ipv4Addr, add: bool) 
     sent > 0
 }
 
+/// Build an [`EvpnTable`] from the configured EVPN VNIs and VXLAN tunnel interfaces for `asn`.
+pub fn build_evpn_table(config: &Config, asn: u32) -> EvpnTable {
+    let mut table = EvpnTable::default();
+    let Some(bgp) = config.routing.bgp.get(&asn) else {
+        return table;
+    };
+    if !bgp.evpn.enable {
+        return table;
+    }
+    let router_id = bgp.router_id.as_deref().unwrap_or("0.0.0.0");
+    for (&vni, vcfg) in &bgp.evpn.vni {
+        let rd = vcfg.rd.clone().unwrap_or_else(|| format!("{router_id}:{vni}"));
+        let default_rt = format!("{asn}:{vni}");
+        let import_rts = if vcfg.import_rt.is_empty() {
+            BTreeSet::from([default_rt.clone()])
+        } else {
+            vcfg.import_rt.iter().cloned().collect()
+        };
+        let export_rts = if vcfg.export_rt.is_empty() {
+            BTreeSet::from([default_rt])
+        } else {
+            vcfg.export_rt.iter().cloned().collect()
+        };
+        let vxlan_iface = vcfg
+            .vxlan_interface
+            .clone()
+            .unwrap_or_else(|| format!("vxlan{vni}"));
+        let local_vtep = vcfg
+            .vtep_ip
+            .as_deref()
+            .and_then(|s| s.parse::<Ipv4Addr>().ok());
+        table.vnis.insert(
+            vni,
+            EvpnVniState {
+                vni,
+                vxlan_iface,
+                rd,
+                import_rts,
+                export_rts,
+                local_vtep,
+                remote_macs: BTreeMap::new(),
+                flood_vteps: BTreeSet::new(),
+            },
+        );
+    }
+    if bgp.evpn.advertise_all_vni {
+        for (tname, tcfg) in &config.interfaces.tunnel {
+            if tcfg.encapsulation == TunnelEncap::Vxlan
+                && !tcfg.disable
+                && let Some(vni) = tcfg.vni
+            {
+                table.vnis.entry(vni).or_insert_with(|| EvpnVniState {
+                    vni,
+                    vxlan_iface: tname.clone(),
+                    rd: format!("{router_id}:{vni}"),
+                    import_rts: BTreeSet::from([format!("{asn}:{vni}")]),
+                    export_rts: BTreeSet::from([format!("{asn}:{vni}")]),
+                    local_vtep: tcfg.local_ip.as_deref().and_then(|s| s.parse().ok()),
+                    remote_macs: BTreeMap::new(),
+                    flood_vteps: BTreeSet::new(),
+                });
+            }
+        }
+    }
+    table
+}
+
 /// Run the BGP EVPN VXLAN overlay controller, syncing configured VNIs and VXLAN interfaces.
 pub async fn run_evpn_daemon(config: Config, status: DynamicRoutingStatus, logger: LogRingBuffer) {
     let mut table = EvpnTable::default();
@@ -532,61 +599,8 @@ pub async fn run_evpn_daemon(config: Config, status: DynamicRoutingStatus, logge
             continue;
         }
         any_enabled = true;
-        let router_id = bgp.router_id.as_deref().unwrap_or("0.0.0.0");
-        for (&vni, vcfg) in &bgp.evpn.vni {
-            let rd = vcfg.rd.clone().unwrap_or_else(|| format!("{router_id}:{vni}"));
-            let default_rt = format!("{asn}:{vni}");
-            let import_rts = if vcfg.import_rt.is_empty() {
-                BTreeSet::from([default_rt.clone()])
-            } else {
-                vcfg.import_rt.iter().cloned().collect()
-            };
-            let export_rts = if vcfg.export_rt.is_empty() {
-                BTreeSet::from([default_rt])
-            } else {
-                vcfg.export_rt.iter().cloned().collect()
-            };
-            let vxlan_iface = vcfg
-                .vxlan_interface
-                .clone()
-                .unwrap_or_else(|| format!("vxlan{vni}"));
-            let local_vtep = vcfg
-                .vtep_ip
-                .as_deref()
-                .and_then(|s| s.parse::<Ipv4Addr>().ok());
-            table.vnis.insert(
-                vni,
-                EvpnVniState {
-                    vni,
-                    vxlan_iface,
-                    rd,
-                    import_rts,
-                    export_rts,
-                    local_vtep,
-                    remote_macs: BTreeMap::new(),
-                    flood_vteps: BTreeSet::new(),
-                },
-            );
-        }
-        if bgp.evpn.advertise_all_vni {
-            for (tname, tcfg) in &config.interfaces.tunnel {
-                if tcfg.encapsulation == TunnelEncap::Vxlan
-                    && !tcfg.disable
-                    && let Some(vni) = tcfg.vni
-                {
-                    table.vnis.entry(vni).or_insert_with(|| EvpnVniState {
-                        vni,
-                        vxlan_iface: tname.clone(),
-                        rd: format!("{router_id}:{vni}"),
-                        import_rts: BTreeSet::from([format!("{asn}:{vni}")]),
-                        export_rts: BTreeSet::from([format!("{asn}:{vni}")]),
-                        local_vtep: tcfg.local_ip.as_deref().and_then(|s| s.parse().ok()),
-                        remote_macs: BTreeMap::new(),
-                        flood_vteps: BTreeSet::new(),
-                    });
-                }
-            }
-        }
+        let sub = build_evpn_table(&config, asn);
+        table.vnis.extend(sub.vnis);
     }
 
     if !any_enabled {

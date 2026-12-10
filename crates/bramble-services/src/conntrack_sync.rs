@@ -579,8 +579,9 @@ pub async fn run_conntrack_sync(
         tokio::spawn(async move {
             let mut buf = [0u8; 2048];
             // Rejections are logged at most once a minute per reason: a host spraying the
-            // port must not be able to fill the log ring and push real events out of it.
-            let mut last_report: Option<(BatchReject, std::time::Instant)> = None;
+            // port (even alternating between v1, bad-HMAC, and stale batches) must not be
+            // able to fill the log ring and push real events out of it.
+            let mut last_report: [Option<std::time::Instant>; 3] = [None; 3];
             while let Ok((n, from)) = rx_udp.recv_from(&mut buf).await {
                 // The batch is authenticated below; this only keeps the obvious case cheap
                 // and makes `show conntrack-sync` honest about where traffic came from.
@@ -594,16 +595,17 @@ pub async fn run_conntrack_sync(
                     }
                     Ok(_) => {}
                     Err(why) => {
-                        let fresh = match last_report {
-                            Some((prev, at))
-                                if prev == why && at.elapsed() < Duration::from_secs(60) =>
-                            {
-                                false
-                            }
+                        let slot = match why {
+                            BatchReject::Malformed => 0,
+                            BatchReject::BadTag => 1,
+                            BatchReject::Stale => 2,
+                        };
+                        let fresh = match last_report[slot] {
+                            Some(at) if at.elapsed() < Duration::from_secs(60) => false,
                             _ => true,
                         };
                         if fresh {
-                            last_report = Some((why, std::time::Instant::now()));
+                            last_report[slot] = Some(std::time::Instant::now());
                             let msg = match why {
                                 BatchReject::BadTag => "authentication failed (wrong secret?)",
                                 BatchReject::Stale => "timestamp outside the replay window (clocks out of step?)",

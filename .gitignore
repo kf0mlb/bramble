@@ -14,3 +14,6 @@ bramble.json
 *.swo
 .DS_Store
 Thumbs.db
+
+# Python testing
+**/__pycache__

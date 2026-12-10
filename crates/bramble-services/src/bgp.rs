@@ -39,6 +39,8 @@ pub struct BgpCapabilities {
     pub mp_ipv4_unicast: bool,
     /// Capability 1: Multiprotocol Extensions (AFI=2 IPv6, SAFI=1 Unicast, RFC 4760).
     pub mp_ipv6_unicast: bool,
+    /// Capability 1: Multiprotocol Extensions (AFI=25 L2VPN, SAFI=70 EVPN, RFC 7432).
+    pub mp_l2vpn_evpn: bool,
     /// Capability 2: Route Refresh (RFC 2918).
     pub route_refresh: bool,
     /// Capability 5: Extended Next Hop Encoding for IPv4 Unicast via IPv6 next-hop (RFC 8950).
@@ -59,6 +61,10 @@ impl BgpCapabilities {
         if self.mp_ipv6_unicast {
             // Cap 1, len 4: AFI=2 (IPv6), reserved=0, SAFI=1 (Unicast)
             caps.extend_from_slice(&[1, 4, 0, 2, 0, 1]);
+        }
+        if self.mp_l2vpn_evpn {
+            // Cap 1, len 4: AFI=25 (L2VPN), reserved=0, SAFI=70 (EVPN, RFC 7432)
+            caps.extend_from_slice(&[1, 4, 0, 25, 0, 70]);
         }
         if self.route_refresh {
             caps.extend_from_slice(&[2, 0]);
@@ -116,6 +122,7 @@ impl BgpCapabilities {
                     match ccode {
                         1 if cval == [0, 1, 0, 1] => out.mp_ipv4_unicast = true,
                         1 if cval == [0, 2, 0, 1] => out.mp_ipv6_unicast = true,
+                        1 if cval == [0, 25, 0, 70] => out.mp_l2vpn_evpn = true,
                         2 => out.route_refresh = true,
                         5 if cval.len() >= 6 && cval.len() % 6 == 0 => {
                             for chunk in cval.chunks_exact(6) {
@@ -1401,6 +1408,193 @@ struct BgpPolicyContext {
     prefix_lists: std::collections::BTreeMap<String, bramble_config::schema::PrefixListConfig>,
     route_maps: std::collections::BTreeMap<String, bramble_config::schema::RouteMapConfig>,
     rpki_vrps: crate::rpki::RpkiVrpTable,
+    evpn_table: Arc<tokio::sync::Mutex<crate::evpn::EvpnTable>>,
+}
+
+/// Encode a complete RFC 7432 / RFC 8365 BGP EVPN Type-3 (IMET) UPDATE frame for a single VNI.
+pub fn encode_bgp_evpn_imet_update(
+    as_path: &[u32],
+    vtep_ip: Ipv4Addr,
+    rd: [u8; 8],
+    vni: u32,
+    export_rts: &[String],
+    four_byte_as: bool,
+) -> Vec<u8> {
+    let mut attrs = Vec::new();
+    // 1. ORIGIN (IGP = 0)
+    attrs.extend_from_slice(&[0x40, 1, 1, 0]);
+    // 2. AS_PATH
+    let mut as_val = Vec::new();
+    if !as_path.is_empty() {
+        as_val.push(2); // AS_SEQUENCE
+        as_val.push(as_path.len() as u8);
+        for &asn in as_path {
+            if four_byte_as {
+                as_val.extend_from_slice(&asn.to_be_bytes());
+            } else {
+                let a16 = u16::try_from(asn).unwrap_or(23456);
+                as_val.extend_from_slice(&a16.to_be_bytes());
+            }
+        }
+    }
+    attrs.push(0x40);
+    attrs.push(2);
+    attrs.push(as_val.len() as u8);
+    attrs.extend_from_slice(&as_val);
+    // 3. EXTENDED_COMMUNITIES (Attr 16): Export RTs + VXLAN Encapsulation (RFC 8365 / RFC 9012)
+    let mut ext_val = Vec::new();
+    for rt in export_rts {
+        if let Some(b) = crate::evpn::encode_rt_extcomm(rt) {
+            ext_val.extend_from_slice(&b);
+        }
+    }
+    // Tunnel Encapsulation Extended Community: Type 0x03 (Opaque Transitive), SubType 0x0c, Tunnel Type 8 (VXLAN)
+    ext_val.extend_from_slice(&[0x03, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08]);
+    attrs.push(0xc0);
+    attrs.push(16);
+    attrs.push(ext_val.len() as u8);
+    attrs.extend_from_slice(&ext_val);
+    // 4. PMSI_TUNNEL (Attr 22, RFC 6514): Flags=0, Tunnel Type=6 (Ingress Replication), 3-byte VNI, 4-byte VTEP
+    let mut pmsi = Vec::with_capacity(9);
+    pmsi.push(0x00); // Flags
+    pmsi.push(0x06); // Ingress Replication
+    pmsi.extend_from_slice(&crate::evpn::encode_vni_label(vni));
+    pmsi.extend_from_slice(&vtep_ip.octets());
+    attrs.push(0xc0);
+    attrs.push(22);
+    attrs.push(pmsi.len() as u8);
+    attrs.extend_from_slice(&pmsi);
+    // 5. MP_REACH_NLRI (Attr 14): AFI=25 (L2VPN), SAFI=70 (EVPN), NH=vtep_ip, Type-3 IMET NLRI
+    let nlri_bytes = crate::evpn::encode_evpn_nlri(&crate::evpn::EvpnNlri::InclusiveMulticast {
+        rd,
+        eth_tag_id: 0,
+        originator_ip: IpAddr::V4(vtep_ip),
+    });
+    let mut mp = Vec::with_capacity(9 + nlri_bytes.len());
+    mp.extend_from_slice(&crate::evpn::AFI_L2VPN.to_be_bytes());
+    mp.push(crate::evpn::SAFI_EVPN);
+    mp.push(4); // NH length = 4 (IPv4 VTEP)
+    mp.extend_from_slice(&vtep_ip.octets());
+    mp.push(0); // Reserved
+    mp.extend_from_slice(&nlri_bytes);
+    attrs.push(0x90); // Optional + Extended Length
+    attrs.push(14);
+    attrs.extend_from_slice(&(mp.len() as u16).to_be_bytes());
+    attrs.extend_from_slice(&mp);
+
+    let mut body = Vec::with_capacity(4 + attrs.len());
+    body.extend_from_slice(&0u16.to_be_bytes()); // withdrawn len
+    body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
+    body.extend_from_slice(&attrs);
+    let total_len = (19 + body.len()) as u16;
+    let mut frame = Vec::with_capacity(usize::from(total_len));
+    frame.extend_from_slice(&[0xff; 16]);
+    frame.extend_from_slice(&total_len.to_be_bytes());
+    frame.push(2); // UPDATE
+    frame.extend_from_slice(&body);
+    frame
+}
+
+/// Decode EVPN (AFI=25, SAFI=70) `MP_REACH_NLRI`, `MP_UNREACH_NLRI`, and Route Target
+/// Extended Communities from a BGP `UPDATE` body.
+#[allow(clippy::type_complexity)]
+pub fn decode_bgp_evpn_attrs(
+    body: &[u8],
+) -> (
+    Option<(Ipv4Addr, Vec<crate::evpn::EvpnNlri>)>,
+    Vec<crate::evpn::EvpnNlri>,
+    Vec<String>,
+) {
+    if body.len() < 4 {
+        return (None, Vec::new(), Vec::new());
+    }
+    let wlen = usize::from(u16::from_be_bytes([body[0], body[1]]));
+    if 2 + wlen + 2 > body.len() {
+        return (None, Vec::new(), Vec::new());
+    }
+    let alen_off = 2 + wlen;
+    let alen = usize::from(u16::from_be_bytes([body[alen_off], body[alen_off + 1]]));
+    let astart = alen_off + 2;
+    let aend = (astart + alen).min(body.len());
+
+    let mut reach: Option<(Ipv4Addr, Vec<crate::evpn::EvpnNlri>)> = None;
+    let mut unreach: Vec<crate::evpn::EvpnNlri> = Vec::new();
+    let mut rts: Vec<String> = Vec::new();
+
+    let mut off = astart;
+    while off + 2 <= aend {
+        let flags = body[off];
+        let code = body[off + 1];
+        let ext_len = (flags & 0x10) != 0;
+        let (vlen, hdr) = if ext_len {
+            if off + 4 > aend {
+                break;
+            }
+            (usize::from(u16::from_be_bytes([body[off + 2], body[off + 3]])), 4)
+        } else {
+            if off + 3 > aend {
+                break;
+            }
+            (usize::from(body[off + 2]), 3)
+        };
+        let vstart = off + hdr;
+        let vend = (vstart + vlen).min(aend);
+        let val = &body[vstart..vend];
+        match code {
+            16 => {
+                for chunk in val.chunks_exact(8) {
+                    let mut arr = [0u8; 8];
+                    arr.copy_from_slice(chunk);
+                    if let Some(rt) = crate::evpn::decode_rt_extcomm(&arr) {
+                        rts.push(rt);
+                    }
+                }
+            }
+            14 if val.len() >= 5 => {
+                let afi = u16::from_be_bytes([val[0], val[1]]);
+                let safi = val[2];
+                if afi == crate::evpn::AFI_L2VPN && safi == crate::evpn::SAFI_EVPN {
+                    let nh_len = usize::from(val[3]);
+                    if 4 + nh_len + 1 <= val.len() {
+                        let nh = if nh_len >= 4 {
+                            Ipv4Addr::new(val[4], val[5], val[6], val[7])
+                        } else {
+                            Ipv4Addr::UNSPECIFIED
+                        };
+                        let mut noff = 4 + nh_len + 1; // +1 reserved
+                        let mut list = Vec::new();
+                        while noff < val.len() {
+                            if let Some((nlri, used)) = crate::evpn::decode_evpn_nlri(&val[noff..]) {
+                                list.push(nlri);
+                                noff += used;
+                            } else {
+                                break;
+                            }
+                        }
+                        reach = Some((nh, list));
+                    }
+                }
+            }
+            15 if val.len() >= 3 => {
+                let afi = u16::from_be_bytes([val[0], val[1]]);
+                let safi = val[2];
+                if afi == crate::evpn::AFI_L2VPN && safi == crate::evpn::SAFI_EVPN {
+                    let mut noff = 3;
+                    while noff < val.len() {
+                        if let Some((nlri, used)) = crate::evpn::decode_evpn_nlri(&val[noff..]) {
+                            unreach.push(nlri);
+                            noff += used;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        off = vend;
+    }
+    (reach, unreach, rts)
 }
 
 /// Evaluate whether `ip/plen` matches a configured [`PrefixListConfig`] (first-match, implicit deny).
@@ -1506,6 +1700,7 @@ fn apply_route_map_to_update(
 struct BgpPeerSessionOpts {
     bfd_enabled: bool,
     extended_nexthop: bool,
+    evpn: bool,
     oif_index: Option<u32>,
     graceful_restart: bool,
     graceful_restart_time: u16,
@@ -1550,6 +1745,7 @@ async fn run_bgp_peer_session(
     let local_caps = BgpCapabilities {
         mp_ipv4_unicast: true,
         mp_ipv6_unicast: true,
+        mp_l2vpn_evpn: opts.evpn,
         route_refresh: true,
         extended_nexthop_v4_via_v6: advertise_ext_nh,
         graceful_restart: opts.graceful_restart.then(|| BgpGracefulRestartCap {
@@ -1834,6 +2030,35 @@ async fn run_bgp_peer_session(
                                 );
                                 let _ = stream.write_all(&v6_frame).await;
                             }
+                            // RFC 7432 / RFC 8365: advertise Type-3 IMET routes for configured EVPN VNIs.
+                            if opts.evpn && peer_caps.mp_l2vpn_evpn {
+                                let imet_frames: Vec<Vec<u8>> = {
+                                    let tbl = policy.evpn_table.lock().await;
+                                    let as_path_evpn: Vec<u32> =
+                                        if is_ebgp { vec![my_as] } else { Vec::new() };
+                                    tbl.vnis
+                                        .values()
+                                        .filter_map(|v| {
+                                            let rd = crate::evpn::encode_rd(&v.rd)?;
+                                            let vtep = v.local_vtep.unwrap_or(local_nh);
+                                            let rts: Vec<String> =
+                                                v.export_rts.iter().cloned().collect();
+                                            Some(encode_bgp_evpn_imet_update(
+                                                &as_path_evpn,
+                                                vtep,
+                                                rd,
+                                                v.vni,
+                                                &rts,
+                                                four_byte_as_negotiated,
+                                            ))
+                                        })
+                                        .collect()
+                                };
+                                for f in imet_frames {
+                                    tx_count += 1;
+                                    let _ = stream.write_all(&f).await;
+                                }
+                            }
                             // RFC 4724 §2: send End-of-RIB markers after initial Adj-RIB-Out dump.
                             if opts.graceful_restart || peer_caps.graceful_restart.is_some() {
                                 let _ = stream.write_all(&encode_bgp_eor_ipv4()).await;
@@ -1951,6 +2176,38 @@ async fn run_bgp_peer_session(
                                     )
                                     .await;
                                 }
+                            }
+                            // RFC 7432 / RFC 8365: process incoming L2VPN EVPN NLRIs.
+                            let (evpn_reach, evpn_unreach, evpn_rts) = decode_bgp_evpn_attrs(body);
+                            if evpn_reach.is_some() || !evpn_unreach.is_empty() {
+                                let mut fdb_ops = Vec::new();
+                                let (vnis_snap, macs_snap) = {
+                                    let mut tbl = policy.evpn_table.lock().await;
+                                    if let Some((nh_v4, nlris)) = evpn_reach {
+                                        rx_count += nlris.len() as u32;
+                                        for nlri in nlris {
+                                            fdb_ops.extend(tbl.import_nlri(
+                                                &nlri, &evpn_rts, nh_v4, false,
+                                            ));
+                                        }
+                                    }
+                                    for nlri in evpn_unreach {
+                                        fdb_ops.extend(tbl.import_nlri(
+                                            &nlri,
+                                            &evpn_rts,
+                                            Ipv4Addr::UNSPECIFIED,
+                                            true,
+                                        ));
+                                    }
+                                    tbl.status_snapshots()
+                                };
+                                #[cfg(target_os = "linux")]
+                                for (ifn, mac, vtep, add) in fdb_ops {
+                                    let _ = crate::evpn::program_vxlan_fdb(&ifn, mac, vtep, add);
+                                }
+                                #[cfg(not(target_os = "linux"))]
+                                let _ = fdb_ops;
+                                status.set_evpn(vnis_snap, macs_snap);
                             }
                         }
                         BgpMessage::RouteRefresh { afi: 1, safi: 1 } if established => {
@@ -2191,10 +2448,15 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
     let rib = Arc::new(tokio::sync::Mutex::new(BgpRib::default()));
     let sessions: BgpSessionRegistry = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let next_sid = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let bgp_evpn_enabled = bgp.evpn.enable;
+    let evpn_table = Arc::new(tokio::sync::Mutex::new(crate::evpn::build_evpn_table(
+        &config, my_as,
+    )));
     let policy = Arc::new(BgpPolicyContext {
         prefix_lists: config.routing.prefix_list.clone(),
         route_maps: config.routing.route_map.clone(),
         rpki_vrps: status.rpki_vrps().clone(),
+        evpn_table,
     });
 
     for (nip, nbr) in &bgp.neighbor {
@@ -2230,6 +2492,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
         let pol_c = policy.clone();
         let bfd_en = nbr.bfd;
         let ext_nh = nbr.extended_nexthop;
+        let evpn_en = nbr.evpn || bgp_evpn_enabled;
         let iface_name = nbr.interface.clone();
         let auth = BgpTcpAuth::from_neighbor(nbr);
         let rm_in = nbr.route_map_in.clone();
@@ -2364,6 +2627,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                             BgpPeerSessionOpts {
                                 bfd_enabled: bfd_en,
                                 extended_nexthop: ext_nh,
+                                evpn: evpn_en,
                                 oif_index,
                                 graceful_restart: bgp_gr,
                                 graceful_restart_time: bgp_gr_time,
@@ -2425,6 +2689,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                         BgpPeerSessionOpts {
                             bfd_enabled: nbr.bfd,
                             extended_nexthop: nbr.extended_nexthop,
+                            evpn: nbr.evpn || bgp_evpn_enabled,
                             oif_index,
                             graceful_restart: bgp_gr,
                             graceful_restart_time: bgp_gr_time,
@@ -2473,6 +2738,7 @@ pub async fn run_bgp_daemon(config: Config, status: DynamicRoutingStatus, logger
                     BgpPeerSessionOpts {
                         bfd_enabled: nbr.bfd,
                         extended_nexthop: nbr.extended_nexthop,
+                        evpn: nbr.evpn || bgp_evpn_enabled,
                         oif_index: None,
                         graceful_restart: bgp_gr,
                         graceful_restart_time: bgp_gr_time,
@@ -2711,6 +2977,7 @@ mod tests {
         let caps = BgpCapabilities {
             mp_ipv4_unicast: true,
             mp_ipv6_unicast: true,
+            mp_l2vpn_evpn: true,
             route_refresh: true,
             extended_nexthop_v4_via_v6: true,
             graceful_restart: Some(BgpGracefulRestartCap {

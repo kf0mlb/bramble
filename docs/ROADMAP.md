@@ -72,7 +72,7 @@ Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_V
 
 ### Milestone 11 (0.11.0) — Enterprise Routing, HA & Observability
 - [x] Stateful Conntrack Sync (`ctnetlink` session replication across VRRP HA pairs)
-- [x] ACME / Let's Encrypt automatic certificate provisioning (`RFC 8555`, `rustls` HTTPS termination) for REST API & Web UI
+- [x] ACME / Let's Encrypt automatic certificate provisioning (`RFC 8555` `http-01` & `dns-01`, `RFC 8737` `tls-alpn-01`, `rustls` HTTPS termination; see `docs/ACME.md`) for REST API & Web UI
 - [x] FQDN-based firewall address objects & time-based firewall schedules
 - [x] IPv6 dynamic routing (OSPFv3 `RFC 5340` codec/LSDB/SPF/daemon & MP-BGP IPv6 unicast `RFC 4760` codecs/capabilities)
 - [x] BFD (`RFC 5880`) fast failover & BGP route-maps / prefix-lists / community policies
@@ -145,7 +145,7 @@ Every protocol and service implemented in Bramble must conform to its governing 
 ### Other Protocols & Services
 - [x] **IKEv2 / IPsec (RFC 7296):** `CREATE_CHILD_SA` rekeying, PFS (DH groups 19/20/31), multi-proposal negotiation (IKEv1 omitted per RFC 9395; DH14 omitted in favor of `ring` ECC/X25519)
 - [x] **VRRP (RFC 3768 / RFC 5798):** TTL=255, `IP_MULTICAST_IF`, Gratuitous ARP, priority 255/0, `Skew_Time`, VRRPv3 pseudo-header
-- [x] **ACMEv2 (RFC 8555):** Directory, `Replay-Nonce`, ES256 JWS, `newAccount`, `newOrder`, `http-01` responder, PKCS#10 SAN CSR, `finalize`, `rustls` HTTPS termination
+- [x] **ACMEv2 (RFC 8555 / RFC 8737):** Directory, `Replay-Nonce`, ES256 JWS, `newAccount`, `newOrder`, `http-01` responder, `dns-01` (Cloudflare, DuckDNS, Webhook + wildcards), `tls-alpn-01` (`acme-tls/1`), PKCS#10 SAN CSR, `finalize`, `rustls` HTTPS termination (see `docs/ACME.md`)
 - [x] **DHCPv4 (RFC 2131 / RFC 2132):** `DHCPNAK`/`DHCPDECLINE`/`DHCPINFORM`, T1/T2, Client ID (61), client `BOUND → RENEWING → REBINDING → INIT`
 - [x] **SNMPv2c / SNMPv3 (RFC 3414 / RFC 3416 / RFC 3826):** USM 150s window & `Report` PDUs, fresh AES-CFB salt, constant-time HMAC, `GetBulk`
 - [x] **Syslog (RFC 5424 / RFC 5426):** PRI clamping, header sanitization, CRLF protection, 2048-byte UTF-8 truncation, IPv4/IPv6

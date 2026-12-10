@@ -968,7 +968,7 @@ impl MulticastStatus {
 
     pub fn format_status(&self) -> String {
         let s = self.snapshot();
-        format!(
+        let mut out = format!(
             "IGMP Proxy: {}  Upstream: {}  Downstream: {}\nActive IPv4 Groups: {}\nMLDv2 Proxy: {}  Upstream: {}  Downstream: {}\nActive IPv6 Groups: {}\nPIM-SM: {}  Interfaces: {}  Static RPs: {}  Neighbors: {}\nPIM-SM BSR: {}  Elected BSR: {} (prio {})  Dynamic RP Prefixes: {}\n",
             if s.igmp_proxy_enabled { "enabled" } else { "disabled" },
             s.upstream_iface.as_deref().unwrap_or("-"),
@@ -986,7 +986,24 @@ impl MulticastStatus {
             s.pim_bsr_elected.as_deref().unwrap_or("-"),
             s.pim_bsr_priority,
             s.pim_bsr_rp_set.len(),
-        )
+        );
+        if !s.mld_active_groups.is_empty() {
+            let grps: Vec<String> = s.mld_active_groups.keys().cloned().collect();
+            out.push_str("  IPv6 Groups: ");
+            out.push_str(&grps.join(", "));
+            out.push('\n');
+        }
+        if !s.pim_neighbors.is_empty() {
+            let nbrs: Vec<String> = s
+                .pim_neighbors
+                .iter()
+                .map(|(ip, ifn)| format!("{ip} ({ifn})"))
+                .collect();
+            out.push_str("  PIM Neighbors: ");
+            out.push_str(&nbrs.join(", "));
+            out.push('\n');
+        }
+        out
     }
 }
 
@@ -1107,6 +1124,17 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
         let mut mif_map: BTreeMap<String, u16> = BTreeMap::new();
         let mut mld_upstream_mifi: u16 = 0;
         let mut mld_iface_indices: Vec<u32> = Vec::new();
+        for (ifn, icfg) in &mld.interface {
+            if icfg.role == IgmpProxyRole::Disabled {
+                continue;
+            }
+            if let Ok(c_if) = std::ffi::CString::new(ifn.as_str()) {
+                let ifidx = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
+                if ifidx != 0 {
+                    mld_iface_indices.push(ifidx);
+                }
+            }
+        }
         let mroute6_fd = mld_sock.as_ref().map(|s| s.as_raw_fd());
         if let Some(fd6) = mroute6_fd {
             let one: libc::c_int = 1;
@@ -1128,7 +1156,6 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
                     if let Ok(c_if) = std::ffi::CString::new(ifn.as_str()) {
                         let ifidx = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
                         if ifidx != 0 {
-                            mld_iface_indices.push(ifidx);
                             let ctl = Mif6Ctl {
                                 mif6c_mifi: next_mif,
                                 mif6c_flags: 0,
@@ -1315,18 +1342,73 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
             }
         };
 
+        let resolve_iface_v4 = |ifn: &str| -> Option<Ipv4Addr> {
+            let addrs: Option<&[String]> = config
+                .interfaces
+                .ethernet
+                .get(ifn)
+                .map(|c| c.address.as_slice())
+                .or_else(|| config.interfaces.bridge.get(ifn).map(|c| c.address.as_slice()))
+                .or_else(|| config.interfaces.bonding.get(ifn).map(|c| c.address.as_slice()))
+                .or_else(|| config.interfaces.tunnel.get(ifn).map(|c| c.address.as_slice()));
+            addrs.and_then(|list| {
+                list.iter()
+                    .find_map(|a| a.split('/').next().and_then(|ip| ip.parse::<Ipv4Addr>().ok()))
+            })
+        };
+        let igmp_iface_ips: Vec<Ipv4Addr> = igmp
+            .interface
+            .iter()
+            .filter(|(_, c)| c.role != IgmpProxyRole::Disabled)
+            .filter_map(|(ifn, _)| resolve_iface_v4(ifn))
+            .collect();
+        let pim_iface_ips: Vec<Ipv4Addr> = pim
+            .interface
+            .iter()
+            .filter_map(|ifn| resolve_iface_v4(ifn))
+            .collect();
+
         if let Some(s) = &igmp_sock {
             let _ = s.set_nonblocking(true);
-            let _ = s.join_multicast_v4(&ALL_ROUTERS_MCAST, &Ipv4Addr::UNSPECIFIED);
-            let _ = s.join_multicast_v4(&IGMPV3_REPORT_MCAST, &Ipv4Addr::UNSPECIFIED);
+            let _ = s.set_multicast_loop_v4(false);
+            if igmp_iface_ips.is_empty() {
+                let _ = s.join_multicast_v4(&ALL_ROUTERS_MCAST, &Ipv4Addr::UNSPECIFIED);
+                let _ = s.join_multicast_v4(&IGMPV3_REPORT_MCAST, &Ipv4Addr::UNSPECIFIED);
+            } else {
+                for &ip in &igmp_iface_ips {
+                    let _ = s.join_multicast_v4(&ALL_ROUTERS_MCAST, &ip);
+                    let _ = s.join_multicast_v4(&IGMPV3_REPORT_MCAST, &ip);
+                }
+            }
         }
         if let Some(s) = &pim_sock {
             let _ = s.set_nonblocking(true);
-            let _ = s.join_multicast_v4(&ALL_PIM_ROUTERS, &Ipv4Addr::UNSPECIFIED);
+            let _ = s.set_multicast_loop_v4(false);
+            let _ = s.set_multicast_ttl_v4(1);
+            if pim_iface_ips.is_empty() {
+                let _ = s.join_multicast_v4(&ALL_PIM_ROUTERS, &Ipv4Addr::UNSPECIFIED);
+            } else {
+                for &ip in &pim_iface_ips {
+                    let _ = s.join_multicast_v4(&ALL_PIM_ROUTERS, &ip);
+                }
+            }
         }
         if let Some(s) = &mld_sock {
             let _ = s.set_nonblocking(true);
+            let _ = s.set_multicast_loop_v6(false);
             let _ = s.set_multicast_hops_v6(1);
+            // RFC 3810 §5.1 / RFC 2711: MLDv2 Queries require IPv6 Hop-by-Hop Router Alert (0x0000).
+            const IPV6_HOPOPTS: libc::c_int = 54;
+            let hopopts_ra: [u8; 8] = [0, 0, 5, 2, 0, 0, 1, 0];
+            unsafe {
+                libc::setsockopt(
+                    s.as_raw_fd(),
+                    libc::IPPROTO_IPV6,
+                    IPV6_HOPOPTS,
+                    hopopts_ra.as_ptr() as *const libc::c_void,
+                    hopopts_ra.len() as libc::socklen_t,
+                );
+            }
             for &ifidx in &mld_iface_indices {
                 let _ = s.join_multicast_v6(&ALL_ROUTERS_MCAST_V6, ifidx);
                 let _ = s.join_multicast_v6(&MLDV2_REPORT_MCAST_V6, ifidx);
@@ -1377,17 +1459,32 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
             if tick % 30 == 0 {
                 if let Some(s) = &igmp_sock {
                     let dst = std::net::SocketAddrV4::new(ALL_SYSTEMS_MCAST, 0);
-                    let _ = s.send_to(&query_pkt, &dst.into());
+                    if igmp_iface_ips.is_empty() {
+                        let _ = s.send_to(&query_pkt, &dst.into());
+                    } else {
+                        for &ip in &igmp_iface_ips {
+                            let _ = s.set_multicast_if_v4(&ip);
+                            let _ = s.send_to(&query_pkt, &dst.into());
+                        }
+                    }
                 }
                 if let Some(s) = &mld_sock {
                     for &ifidx in &mld_iface_indices {
+                        let _ = s.set_multicast_if_v6(ifidx);
                         let dst = std::net::SocketAddrV6::new(ALL_NODES_MCAST_V6, 0, 0, ifidx);
                         let _ = s.send_to(&mld_query_pkt, &dst.into());
                     }
                 }
                 if let Some(s) = &pim_sock {
                     let dst = std::net::SocketAddrV4::new(ALL_PIM_ROUTERS, 0);
-                    let _ = s.send_to(&pim_hello, &dst.into());
+                    if pim_iface_ips.is_empty() {
+                        let _ = s.send_to(&pim_hello, &dst.into());
+                    } else {
+                        for &ip in &pim_iface_ips {
+                            let _ = s.set_multicast_if_v4(&ip);
+                            let _ = s.send_to(&pim_hello, &dst.into());
+                        }
+                    }
                 }
             }
             if tick % 60 == 0
@@ -1414,7 +1511,14 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
                         });
                         bsr_frag_tag = bsr_frag_tag.wrapping_add(1).max(1);
                         let dst = std::net::SocketAddrV4::new(ALL_PIM_ROUTERS, 0);
-                        let _ = s.send_to(&bsm, &dst.into());
+                        if pim_iface_ips.is_empty() {
+                            let _ = s.send_to(&bsm, &dst.into());
+                        } else {
+                            for &ip in &pim_iface_ips {
+                                let _ = s.set_multicast_if_v4(&ip);
+                                let _ = s.send_to(&bsm, &dst.into());
+                            }
+                        }
                     }
                 }
                 if bsr.candidate_rp
@@ -1492,11 +1596,15 @@ pub async fn run_multicast_daemon(config: Config, status: MulticastStatus, logge
                 }
             }
             if let Some(s) = &mld_sock {
-                let mut ubuf: [std::mem::MaybeUninit<u8>; 2048] =
-                    unsafe { std::mem::MaybeUninit::uninit().assume_init() };
-                if let Ok((n, src)) = s.recv_from(&mut ubuf)
-                    && n >= 8
-                {
+                for _ in 0..64 {
+                    let mut ubuf: [std::mem::MaybeUninit<u8>; 2048] =
+                        unsafe { std::mem::MaybeUninit::uninit().assume_init() };
+                    let Ok((n, src)) = s.recv_from(&mut ubuf) else {
+                        break;
+                    };
+                    if n < 8 {
+                        continue;
+                    }
                     let slice = unsafe {
                         std::slice::from_raw_parts(ubuf.as_ptr() as *const u8, n)
                     };

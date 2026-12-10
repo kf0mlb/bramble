@@ -107,6 +107,7 @@ impl Config {
         for ddns in c.service.ddns.values_mut() {
             blank(&mut ddns.token);
         }
+        blank(&mut c.service.api.acme.dns.api_token);
         for user in c.service.snmp.v3.user.values_mut() {
             blank(&mut user.auth_password);
             blank(&mut user.priv_password);
@@ -1317,10 +1318,16 @@ impl Config {
             ));
         }
         for d in &self.service.api.acme.domain {
-            if d.is_empty()
-                || d.chars().any(char::is_whitespace)
-                || !d.contains('.')
-                || d.parse::<std::net::IpAddr>().is_ok()
+            let check_dom = d.strip_prefix("*.").unwrap_or(d);
+            if d.starts_with("*.") && self.service.api.acme.challenge != AcmeChallengeType::Dns01 {
+                return Err(ConfigError::Validation(format!(
+                    "service api acme wildcard domain `{d}` requires `challenge dns-01`"
+                )));
+            }
+            if check_dom.is_empty()
+                || check_dom.chars().any(char::is_whitespace)
+                || !check_dom.contains('.')
+                || check_dom.parse::<std::net::IpAddr>().is_ok()
             {
                 return Err(ConfigError::Validation(format!(
                     "service api acme domain `{d}` must be a valid FQDN"
@@ -1332,12 +1339,48 @@ impl Config {
                 "service api acme http-port must be 1-65535".into(),
             ));
         }
+        if self.service.api.acme.tls_alpn_port == 0 {
+            return Err(ConfigError::Validation(
+                "service api acme tls-alpn-port must be 1-65535".into(),
+            ));
+        }
         if let Some(url) = &self.service.api.acme.directory_url
             && !(url.starts_with("https://") || url.starts_with("http://"))
         {
             return Err(ConfigError::Validation(format!(
                 "service api acme directory-url `{url}` must start with https:// or http://"
             )));
+        }
+        if self.service.api.acme.enable && self.service.api.acme.challenge == AcmeChallengeType::Dns01
+        {
+            let dns = &self.service.api.acme.dns;
+            let Some(provider) = dns.provider else {
+                return Err(ConfigError::Validation(
+                    "service api acme with `challenge dns-01` requires `dns provider <cloudflare|duckdns|webhook>`".into(),
+                ));
+            };
+            match provider {
+                AcmeDnsProvider::Cloudflare | AcmeDnsProvider::Duckdns => {
+                    if dns.api_token.as_deref().is_none_or(|t| t.trim().is_empty()) {
+                        return Err(ConfigError::Validation(format!(
+                            "service api acme dns provider `{}` requires `dns api-token`",
+                            provider.as_str()
+                        )));
+                    }
+                }
+                AcmeDnsProvider::Webhook => {
+                    let Some(url) = dns.webhook_url.as_deref() else {
+                        return Err(ConfigError::Validation(
+                            "service api acme dns provider `webhook` requires `dns webhook-url`".into(),
+                        ));
+                    };
+                    if !(url.starts_with("https://") || url.starts_with("http://")) {
+                        return Err(ConfigError::Validation(format!(
+                            "service api acme dns webhook-url `{url}` must start with https:// or http://"
+                        )));
+                    }
+                }
+            }
         }
 
         for (peer_addr, peer) in &self.vpn.ipsec.site_to_site.peer {
@@ -3896,6 +3939,72 @@ impl Default for ApiConfig {
     }
 }
 
+/// ACME challenge validation method (RFC 8555 / RFC 8737).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AcmeChallengeType {
+    #[default]
+    Http01,
+    Dns01,
+    TlsAlpn01,
+}
+
+impl AcmeChallengeType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AcmeChallengeType::Http01 => "http-01",
+            AcmeChallengeType::Dns01 => "dns-01",
+            AcmeChallengeType::TlsAlpn01 => "tls-alpn-01",
+        }
+    }
+}
+
+/// DNS provider backend for ACME `dns-01` validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AcmeDnsProvider {
+    Cloudflare,
+    Duckdns,
+    Webhook,
+}
+
+impl AcmeDnsProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AcmeDnsProvider::Cloudflare => "cloudflare",
+            AcmeDnsProvider::Duckdns => "duckdns",
+            AcmeDnsProvider::Webhook => "webhook",
+        }
+    }
+}
+
+/// DNS-01 provider settings (`service api acme dns`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AcmeDnsConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<AcmeDnsProvider>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
+    pub propagation_delay: u64,
+}
+
+impl Default for AcmeDnsConfig {
+    fn default() -> Self {
+        Self {
+            provider: None,
+            api_token: None,
+            zone_id: None,
+            webhook_url: None,
+            propagation_delay: 20,
+        }
+    }
+}
+
 /// ACME / Let's Encrypt automatic certificate provisioning (`service api acme`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -3909,7 +4018,10 @@ pub struct AcmeConfig {
     pub directory_url: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub staging: bool,
+    pub challenge: AcmeChallengeType,
     pub http_port: u16,
+    pub tls_alpn_port: u16,
+    pub dns: AcmeDnsConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state_dir: Option<String>,
 }
@@ -3922,7 +4034,10 @@ impl Default for AcmeConfig {
             email: None,
             directory_url: None,
             staging: false,
+            challenge: AcmeChallengeType::Http01,
             http_port: 80,
+            tls_alpn_port: 443,
+            dns: AcmeDnsConfig::default(),
             state_dir: None,
         }
     }

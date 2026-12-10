@@ -1,6 +1,6 @@
 ### Lab 2: High Availability — VRRP + Stateful Conntrack Sync (Verified)
 
-> **Status:** Verified **Bramble ↔ Bramble** (failover + preemption with zero dropped packets on Debian client) and **Bramble ↔ MikroTik RouterOS 7.24.7** (`B` → `RM` → `B`), `RFC 3768` compliant.
+> **Status:** Verified & Automated (2026-12-08) via `tests/vbox/test_suite.py` (`vrrp`, `client_vrrp`, `ros_vrrp`) — **Bramble ↔ Bramble** (failover + preemption with `Debian Client` reaching VIP `10.88.0.1`) and **Bramble ↔ MikroTik RouterOS 7.24.7** (`B` → `RM`), `RFC 3768` compliant.
 
 - **VMs:** `bramble-1` + `bramble-2` (or `mikrotik-2`), plus `client1` (Debian VM on DHCP)
 - **Wiring:**

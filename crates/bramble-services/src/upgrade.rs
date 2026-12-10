@@ -349,10 +349,22 @@ pub fn apply_upgrade_from_source_opts(
     opts: &UpgradeOptions,
 ) -> Result<UpgradeOutcome, ServiceError> {
     let raw = fetch_bundle_bytes_opts(source, opts)?;
-    if let Some(expected) = &opts.expected_bundle_sha256 {
-        verify_bundle_digest(&raw, expected)?;
+    apply_upgrade_from_bytes(&raw, config_dir, opts.expected_bundle_sha256.as_deref())
+}
+
+/// Flash an in-memory `.tar.gz` upgrade bundle to the inactive A/B slot.
+///
+/// Used both by CLI `update system image` (after fetching bytes) and by the Web UI
+/// `POST /api/v1/system/upgrade` upload handler.
+pub fn apply_upgrade_from_bytes(
+    raw: &[u8],
+    config_dir: &Path,
+    expected_bundle_sha256: Option<&str>,
+) -> Result<UpgradeOutcome, ServiceError> {
+    if let Some(expected) = expected_bundle_sha256 {
+        verify_bundle_digest(raw, expected)?;
     }
-    let bundle = extract_and_verify_bundle(&raw)?;
+    let bundle = extract_and_verify_bundle(raw)?;
     let active = current_slot();
     let target = active.other();
     let version = bundle.manifest.as_ref().map(|m| m.version.clone());

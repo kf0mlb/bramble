@@ -1,6 +1,7 @@
 ### Lab 1: Core Dynamic Routing (OSPFv2 + eBGP — Bramble ↔ Bramble ↔ MikroTik) (Verified)
 
-> **Status:** Verified **Bramble ↔ Bramble ↔ MikroTik RouterOS 7.24.7** (`Full` OSPFv2 adjacencies, `Established` eBGP sessions, kernel routes installed, and 0% loss ICMP reachability across `10.10.1.0/24` ↔ `10.10.2.0/24` ↔ `10.10.3.0/24`).
+> **Status:** Verified & Automated (2026-12-08) via `tests/vbox/test_suite.py` (`ospf`, `bgp`, `ros_ospf`, `ros_bgp`) — **Bramble ↔ Bramble ↔ MikroTik RouterOS 7.24.7** (`Full` OSPFv2 adjacencies, `Established` eBGP sessions, kernel routes installed, and 0% loss ICMP reachability).
+> **Fixes Made During Automation (`crates/bramble-services/src/ospfv2.rs`):** (1) Master now sends its Exchange DD (`I=0, M=0, MS=1, seq+1, db.headers()`) after Slave ExStart reply; (2) Master transitions `TwoWay → ExStart` on staggered WaitTimer expiry; (3) `LSU → Full` now re-originates and floods `type=transit` Router LSA + Type 2 Network LSA for RouterOS 7 SPF interop.
 
 Standalone 3-router triangle testing OSPFv2 (`RFC 2328`) and eBGP (`RFC 4271`) between two fresh Bramble VMs and one blank MikroTik RouterOS v7 VM.
 

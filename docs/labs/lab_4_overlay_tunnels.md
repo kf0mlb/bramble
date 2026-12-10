@@ -1,6 +1,7 @@
 ### Lab 4: Overlay Tunnels (GRE, VXLAN) & L2 (Bridges, Bonding, VLANs) (Verified)
 
-> **Status:** Verified **Bramble ↔ MikroTik RouterOS 7.24.7** (`br0` + `eth2.10` bridge, `tun0` GRE `10.255.2.1/30` ↔ `10.255.2.2/30`, and `vx0` VXLAN VNI 1000 `10.255.3.1/30` ↔ `10.255.3.2/30`, all passing ICMP with 0% loss after reboot).
+> **Status:** Verified & Automated (2026-12-08) via `tests/vbox/test_suite.py` (`gre`, `vti`, `vxlan`, `vlan`, `ros_gre`, `ros_vxlan`) — **Bramble ↔ Bramble & MikroTik RouterOS 7.24.7** (`tun0` GRE, `vti0` VTI, `tun1` VXLAN VNI 100, and 802.1Q VLAN `vif 100`/`200` passing live ICMP).
+> **Fixes Made During Automation (`crates/bramble-dataplane/src/linux/interfaces.rs`):** `TunnelEncap::Vxlan` now always sets `InfoVxlan::Port(tun.port.unwrap_or(4789))` so VXLAN uses RFC 7348 standard UDP/4789 instead of Linux's legacy UDP/8472 default (caught by RouterOS 7 interop).
 
 Standalone overlay + L2 lab from fresh VMs.
 

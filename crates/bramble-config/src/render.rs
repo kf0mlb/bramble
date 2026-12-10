@@ -1946,12 +1946,20 @@ pub fn render_curly(config: &Config) -> String {
         }
         let api = &config.service.api;
         let acme = &api.acme;
+        let has_acme_dns = acme.dns.provider.is_some()
+            || acme.dns.api_token.is_some()
+            || acme.dns.zone_id.is_some()
+            || acme.dns.webhook_url.is_some()
+            || acme.dns.propagation_delay != 20;
         let has_acme = acme.enable
             || !acme.domain.is_empty()
             || acme.email.is_some()
             || acme.directory_url.is_some()
             || acme.staging
+            || acme.challenge != crate::schema::AcmeChallengeType::Http01
             || acme.http_port != 80
+            || acme.tls_alpn_port != 443
+            || has_acme_dns
             || acme.state_dir.is_some();
         if api.enable
             || api.listen_address.is_some()
@@ -1989,8 +1997,33 @@ pub fn render_curly(config: &Config) -> String {
                 if acme.staging {
                     writeln!(out, "            staging true").ok();
                 }
+                if acme.challenge != crate::schema::AcmeChallengeType::Http01 {
+                    writeln!(out, "            challenge {}", acme.challenge.as_str()).ok();
+                }
                 if acme.http_port != 80 {
                     writeln!(out, "            http-port {}", acme.http_port).ok();
+                }
+                if acme.tls_alpn_port != 443 {
+                    writeln!(out, "            tls-alpn-port {}", acme.tls_alpn_port).ok();
+                }
+                if has_acme_dns {
+                    writeln!(out, "            dns {{").ok();
+                    if let Some(p) = acme.dns.provider {
+                        writeln!(out, "                provider {}", p.as_str()).ok();
+                    }
+                    if acme.dns.api_token.is_some() {
+                        writeln!(out, "                api-token \"********\"").ok();
+                    }
+                    if let Some(z) = &acme.dns.zone_id {
+                        writeln!(out, "                zone-id {}", quote(z)).ok();
+                    }
+                    if let Some(w) = &acme.dns.webhook_url {
+                        writeln!(out, "                webhook-url {}", quote(w)).ok();
+                    }
+                    if acme.dns.propagation_delay != 20 {
+                        writeln!(out, "                propagation-delay {}", acme.dns.propagation_delay).ok();
+                    }
+                    writeln!(out, "            }}").ok();
                 }
                 if let Some(sd) = &acme.state_dir {
                     writeln!(out, "            state-dir {}", quote(sd)).ok();
@@ -3682,8 +3715,34 @@ pub fn render_commands(config: &Config) -> String {
     if acme.staging {
         writeln!(out, "set service api acme staging true").ok();
     }
+    if acme.challenge != crate::schema::AcmeChallengeType::Http01 {
+        writeln!(out, "set service api acme challenge {}", acme.challenge.as_str()).ok();
+    }
     if acme.http_port != 80 {
         writeln!(out, "set service api acme http-port {}", acme.http_port).ok();
+    }
+    if acme.tls_alpn_port != 443 {
+        writeln!(out, "set service api acme tls-alpn-port {}", acme.tls_alpn_port).ok();
+    }
+    if let Some(p) = acme.dns.provider {
+        writeln!(out, "set service api acme dns provider {}", p.as_str()).ok();
+    }
+    if let Some(tok) = &acme.dns.api_token {
+        writeln!(out, "set service api acme dns api-token {}", quote(tok)).ok();
+    }
+    if let Some(z) = &acme.dns.zone_id {
+        writeln!(out, "set service api acme dns zone-id {}", quote(z)).ok();
+    }
+    if let Some(w) = &acme.dns.webhook_url {
+        writeln!(out, "set service api acme dns webhook-url {}", quote(w)).ok();
+    }
+    if acme.dns.propagation_delay != 20 {
+        writeln!(
+            out,
+            "set service api acme dns propagation-delay {}",
+            acme.dns.propagation_delay
+        )
+        .ok();
     }
     if let Some(sd) = &acme.state_dir {
         writeln!(out, "set service api acme state-dir {}", quote(sd)).ok();

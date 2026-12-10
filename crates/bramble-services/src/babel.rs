@@ -919,6 +919,7 @@ pub async fn run_babel_daemon(config: Config, status: DynamicRoutingStatus, logg
 
         let mut engine = BabelEngine::new(rid, allow_v4_via_v6);
         let mut installed: HashMap<String, (IpAddr, u32)> = HashMap::new();
+        let mut local_subnets: HashSet<String> = HashSet::new();
         let mut hello_seqno = 1u16;
         let mut pc = 1u32;
         let mut buf = [0u8; 2048];
@@ -942,10 +943,25 @@ pub async fn run_babel_daemon(config: Config, status: DynamicRoutingStatus, logg
                         }
                     }
 
-                    // Collect redistributed prefixes (connected + static).
+                    // Collect redistributed prefixes (connected + static) and per-interface link-local IPs.
                     let mut local_prefixes: Vec<(u8, IpAddr, u8)> = Vec::new();
+                    let runtime = runtime_interface_addrs(&logger).await;
+                    let mut iface_ll_v6: HashMap<String, Ipv6Addr> = HashMap::new();
+                    local_subnets.clear();
+                    for (ifn, cfg_addrs) in addressable_interfaces(&config) {
+                        for raw in cfg_addrs.iter().chain(runtime.get(&ifn).into_iter().flatten()) {
+                            if let Some((v4, plen)) = parse_v4_cidr(raw) {
+                                local_subnets.insert(format!("{}/{plen}", v4_network(v4, plen)));
+                            } else if let Some((v6, plen)) = parse_v6_cidr(raw) {
+                                if (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                                    iface_ll_v6.entry(ifn.clone()).or_insert(v6);
+                                } else if !v6.is_loopback() {
+                                    local_subnets.insert(format!("{}/{plen}", v6_network(v6, plen)));
+                                }
+                            }
+                        }
+                    }
                     if redist_conn {
-                        let runtime = runtime_interface_addrs(&logger).await;
                         for (ifn, cfg_addrs) in addressable_interfaces(&config) {
                             for raw in cfg_addrs.iter().chain(runtime.get(&ifn).into_iter().flatten()) {
                                 if let Some((v4, plen)) = parse_v4_cidr(raw) {
@@ -1043,12 +1059,16 @@ pub async fn run_babel_daemon(config: Config, status: DynamicRoutingStatus, logg
 
                         let bytes = if let Some(key) = &hmac_key {
                             pc = pc.wrapping_add(1);
+                            let src_ll = iface_ll_v6
+                                .get(ifn)
+                                .copied()
+                                .unwrap_or(Ipv6Addr::UNSPECIFIED);
                             sign_babel_packet(
                                 &tlvs,
                                 key.as_bytes(),
                                 pc,
                                 hmac_key_id.as_bytes(),
-                                Ipv6Addr::UNSPECIFIED,
+                                src_ll,
                                 BABEL_PORT,
                                 BABEL_MCAST_ADDR,
                                 BABEL_PORT,
@@ -1097,6 +1117,10 @@ pub async fn run_babel_daemon(config: Config, status: DynamicRoutingStatus, logg
                     for act in actions {
                         match act {
                             BabelAction::Install { prefix, next_hop, scope_id } => {
+                                if local_subnets.contains(&prefix) {
+                                    // Never overwrite directly connected kernel interface routes.
+                                    continue;
+                                }
                                 if installed.get(&prefix) != Some(&(next_hop, scope_id)) {
                                     if let Some((old_gw, _)) = installed.remove(&prefix) {
                                         let _ = bramble_dataplane::withdraw_dynamic_route_async(

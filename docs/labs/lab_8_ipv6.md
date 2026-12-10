@@ -1,4 +1,6 @@
-### Lab 8: IPv6 (RA + DHCPv6-PD), QoS (SQM/CAKE + HTB) & Telemetry
+### Lab 8: IPv6 (RA + DHCPv6-PD), QoS (SQM/CAKE + HTB) & Telemetry (Verified)
+
+> **Status:** Verified & Automated (2026-12-08) via `tests/vbox/test_suite.py` (`lab8_ipv6_qos_telemetry`) — verified IPv6 RA + `Debian Client` IPv6 ping, HTB/FQ-CoDel/IFB ingress & egress QoS qdiscs, live Prometheus `/metrics` HTTP 200 scrape, and SNMP configuration.
 
 Standalone IPv6, QoS, and observability lab from a fresh `bramble-1` VM.
 

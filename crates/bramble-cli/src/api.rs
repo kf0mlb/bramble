@@ -336,34 +336,47 @@ fn build_telemetry_snapshot(
 struct TlsStream {
     io: TcpStream,
     conn: rustls::ServerConnection,
+    write_buf: Vec<u8>,
+    write_pos: usize,
+    read_stash: Vec<u8>,
+    read_stash_pos: usize,
 }
 
 impl TlsStream {
     fn new(io: TcpStream, cfg: Arc<rustls::ServerConfig>) -> io::Result<Self> {
         let conn = rustls::ServerConnection::new(cfg)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        Ok(Self { io, conn })
+        Ok(Self {
+            io,
+            conn,
+            write_buf: Vec::new(),
+            write_pos: 0,
+            read_stash: Vec::new(),
+            read_stash_pos: 0,
+        })
     }
 
     fn flush_tls(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.conn.wants_write() {
-            let mut out = Vec::new();
-            if let Err(e) = self.conn.write_tls(&mut out) {
-                return Poll::Ready(Err(e));
-            }
-            let mut written = 0;
-            while written < out.len() {
-                match Pin::new(&mut self.io).poll_write(cx, &out[written..]) {
+        loop {
+            while self.write_pos < self.write_buf.len() {
+                match Pin::new(&mut self.io).poll_write(cx, &self.write_buf[self.write_pos..]) {
                     Poll::Ready(Ok(0)) => {
                         return Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero)));
                     }
-                    Poll::Ready(Ok(n)) => written += n,
+                    Poll::Ready(Ok(n)) => self.write_pos += n,
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                     Poll::Pending => return Poll::Pending,
                 }
             }
+            self.write_buf.clear();
+            self.write_pos = 0;
+            if !self.conn.wants_write() {
+                return Poll::Ready(Ok(()));
+            }
+            if let Err(e) = self.conn.write_tls(&mut self.write_buf) {
+                return Poll::Ready(Err(e));
+            }
         }
-        Poll::Ready(Ok(()))
     }
 }
 
@@ -389,10 +402,25 @@ impl AsyncRead for TlsStream {
                 Err(e) => return Poll::Ready(Err(e)),
             }
 
+            // First feed any stashed ciphertext that `read_tls` could not absorb previously.
+            if me.read_stash_pos < me.read_stash.len() {
+                let mut slice = &me.read_stash[me.read_stash_pos..];
+                let consumed = me.conn.read_tls(&mut slice)?;
+                me.read_stash_pos += consumed;
+                if me.read_stash_pos >= me.read_stash.len() {
+                    me.read_stash.clear();
+                    me.read_stash_pos = 0;
+                }
+                me.conn
+                    .process_new_packets()
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                continue;
+            }
+
             if !me.conn.wants_read() {
                 return Poll::Ready(Ok(()));
             }
-            let mut tmp = [0u8; 8192];
+            let mut tmp = [0u8; 16384];
             let mut rbuf = ReadBuf::new(&mut tmp);
             match Pin::new(&mut me.io).poll_read(cx, &mut rbuf) {
                 Poll::Ready(Ok(())) => {
@@ -401,10 +429,17 @@ impl AsyncRead for TlsStream {
                         return Poll::Ready(Ok(()));
                     }
                     let mut slice = filled;
-                    me.conn.read_tls(&mut slice)?;
-                    me.conn
-                        .process_new_packets()
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                    let consumed = me.conn.read_tls(&mut slice)?;
+                    if !slice.is_empty() {
+                        me.read_stash.clear();
+                        me.read_stash.extend_from_slice(slice);
+                        me.read_stash_pos = 0;
+                    }
+                    if consumed > 0 {
+                        me.conn
+                            .process_new_packets()
+                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                    }
                 }
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => return Poll::Pending,
@@ -459,6 +494,52 @@ fn build_tls_config(
     Ok(Arc::new(cfg))
 }
 
+const MAX_HEADER_BYTES: usize = 32 * 1024;
+const MAX_DEFAULT_BODY_BYTES: usize = 1024 * 1024;
+const MAX_UPGRADE_BODY_BYTES: usize = 256 * 1024 * 1024;
+
+fn find_header_end(buf: &[u8]) -> Option<(usize, usize)> {
+    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        return Some((pos, pos + 4));
+    }
+    if let Some(pos) = buf.windows(2).position(|w| w == b"\n\n") {
+        return Some((pos, pos + 2));
+    }
+    None
+}
+
+async fn read_body_bytes<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    initial: &[u8],
+    content_length: usize,
+    expect_continue: bool,
+) -> Result<Vec<u8>, ()> {
+    let mut body = Vec::with_capacity(content_length.max(initial.len()));
+    body.extend_from_slice(initial);
+    if body.len() >= content_length {
+        if content_length > 0 {
+            body.truncate(content_length);
+        }
+        return Ok(body);
+    }
+    if expect_continue {
+        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
+    }
+    let mut chunk = vec![0u8; 65536];
+    while body.len() < content_length {
+        let remaining = content_length - body.len();
+        let to_read = remaining.min(chunk.len());
+        let Ok(n) = stream.read(&mut chunk[..to_read]).await else {
+            return Err(());
+        };
+        if n == 0 {
+            return Err(());
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    Ok(body)
+}
+
 async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     mut stream: S,
     secret: [u8; 32],
@@ -469,23 +550,38 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     traffic_history: crate::sysmon::TrafficHistory,
     sys_metrics: crate::sysmon::SystemMetricsHistory,
 ) {
-    let mut buf = vec![0u8; 65536];
-    let Ok(n) = stream.read(&mut buf).await else {
-        return;
+    let mut raw_buf = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 8192];
+    let (head_end, body_start) = loop {
+        if let Some(pos) = find_header_end(&raw_buf) {
+            break pos;
+        }
+        if raw_buf.len() >= MAX_HEADER_BYTES {
+            let _ = stream
+                .write_all(&err_resp("431 Request Header Fields Too Large", "headers too large", cors.as_deref()))
+                .await;
+            return;
+        }
+        let Ok(n) = stream.read(&mut tmp).await else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        raw_buf.extend_from_slice(&tmp[..n]);
     };
-    if n == 0 {
-        return;
-    }
-    let raw = String::from_utf8_lossy(&buf[..n]);
-    let Some((head, body)) = raw.split_once("\r\n\r\n").or_else(|| raw.split_once("\n\n")) else {
-        return;
-    };
+
+    let head = String::from_utf8_lossy(&raw_buf[..head_end]).into_owned();
+    let initial_body = &raw_buf[body_start..];
     let mut lines = head.lines();
     let req_line = lines.next().unwrap_or("");
     let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("/");
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let method = parts.next().unwrap_or("").to_owned();
+    let target = parts.next().unwrap_or("/").to_owned();
+    let (path, query) = target
+        .split_once('?')
+        .map(|(p, q)| (p.to_owned(), q.to_owned()))
+        .unwrap_or_else(|| (target.clone(), String::new()));
 
     let mut headers: HashMap<String, String> = HashMap::new();
     for line in lines {
@@ -493,6 +589,13 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
         }
     }
+    let content_length: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let expect_continue = headers
+        .get("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"));
 
     let cors_ref = cors.as_deref();
     if method == "OPTIONS" {
@@ -512,7 +615,17 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 
     // Public login endpoint
     if method == "POST" && path == "/api/v1/auth/login" {
-        let Ok(req) = serde_json::from_str::<LoginReq>(body) else {
+        if content_length > MAX_DEFAULT_BODY_BYTES {
+            let _ = stream
+                .write_all(&err_resp("413 Payload Too Large", "login payload too large", cors_ref))
+                .await;
+            return;
+        }
+        let Ok(body_bytes) = read_body_bytes(&mut stream, initial_body, content_length, expect_continue).await else {
+            return;
+        };
+        let body = String::from_utf8_lossy(&body_bytes);
+        let Ok(req) = serde_json::from_str::<LoginReq>(&body) else {
             let _ = stream
                 .write_all(&err_resp("400 Bad Request", "invalid JSON login payload", cors_ref))
                 .await;
@@ -602,7 +715,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             .await;
         return;
     };
-    let required = required_api_level(method, path);
+    let required = required_api_level(&method, &path);
     if !level.allows(required) {
         let _ = stream
             .write_all(&err_resp(
@@ -649,7 +762,70 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         return;
     }
 
-    let reply = match (method, path) {
+    // Read full request body after authentication & RBAC have succeeded.
+    let max_body = if method == "POST" && path == "/api/v1/system/upgrade" {
+        MAX_UPGRADE_BODY_BYTES
+    } else {
+        MAX_DEFAULT_BODY_BYTES
+    };
+    if content_length > max_body {
+        let _ = stream
+            .write_all(&err_resp(
+                "413 Payload Too Large",
+                &format!("request body exceeds limit ({} MiB)", max_body / (1024 * 1024)),
+                cors_ref,
+            ))
+            .await;
+        return;
+    }
+    let Ok(body_bytes) = read_body_bytes(&mut stream, initial_body, content_length, expect_continue).await else {
+        let _ = stream
+            .write_all(&err_resp("400 Bad Request", "incomplete request body", cors_ref))
+            .await;
+        return;
+    };
+    let body_str = if path == "/api/v1/system/upgrade" {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&body_bytes).into_owned()
+    };
+    let body = body_str.as_str();
+
+    // Admin reboot: flush the HTTP response before calling `reboot(2)`.
+    if method == "POST" && path == "/api/v1/system/reboot" {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = stream
+                .write_all(&err_resp(
+                    "400 Bad Request",
+                    "reboot is only supported on Linux hardware",
+                    cors_ref,
+                ))
+                .await;
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(svc) = services.as_ref() {
+                svc.logger()
+                    .warn("system", format!("reboot initiated via Web UI by `{auth_user}`"));
+            }
+            let reply = json_resp(
+                "200 OK",
+                &serde_json::json!({ "status": "rebooting" }).to_string(),
+                cors_ref,
+            );
+            let _ = stream.write_all(&reply).await;
+            let _ = stream.flush().await;
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let _ = crate::exec_power(true);
+            });
+            return;
+        }
+    }
+
+    let reply = match (method.as_str(), path.as_str()) {
         ("GET", "/api/v1/config") => {
             let guard = store.lock().expect("config store lock");
             // `redacted()` before serializing: the raw `Config` carries password hashes, WireGuard
@@ -1186,6 +1362,80 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             };
             json_resp("200 OK", &payload.to_string(), cors_ref)
         }
+        ("GET", "/api/v1/system/image") => {
+            let active = bramble_services::upgrade::current_slot();
+            let config_dir = config_path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let pending = bramble_services::upgrade::read_pending_upgrade(config_dir).map(|p| {
+                serde_json::json!({
+                    "target_slot": p.target_slot.label(),
+                    "previous_slot": p.previous_slot.label(),
+                    "version": p.version,
+                })
+            });
+            let payload = serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "active_slot": active.label(),
+                "inactive_slot": active.other().label(),
+                "pending": pending,
+            });
+            json_resp("200 OK", &payload.to_string(), cors_ref)
+        }
+        ("POST", "/api/v1/system/upgrade") => {
+            if body_bytes.is_empty() {
+                err_resp("400 Bad Request", "empty upgrade bundle upload", cors_ref)
+            } else {
+                let expected_sha = query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("sha256="))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let config_dir = config_path
+                    .as_deref()
+                    .and_then(|p| p.parent())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .to_path_buf();
+                let res = tokio::task::spawn_blocking(move || {
+                    bramble_services::upgrade::apply_upgrade_from_bytes(
+                        &body_bytes,
+                        &config_dir,
+                        expected_sha.as_deref(),
+                    )
+                })
+                .await;
+                match res {
+                    Ok(Ok(outcome)) => {
+                        if let Some(svc) = services.as_ref() {
+                            svc.logger().info(
+                                "upgrade",
+                                format!(
+                                    "flashed {} to slot {} via Web UI ({} bytes vmlinuz, {} bytes initramfs)",
+                                    outcome.version.as_deref().unwrap_or("unknown"),
+                                    outcome.target_slot.label(),
+                                    outcome.vmlinuz_bytes,
+                                    outcome.initramfs_bytes
+                                ),
+                            );
+                        }
+                        let payload = serde_json::json!({
+                            "active_slot": outcome.active_slot.label(),
+                            "target_slot": outcome.target_slot.label(),
+                            "version": outcome.version,
+                            "vmlinuz_bytes": outcome.vmlinuz_bytes,
+                            "initramfs_bytes": outcome.initramfs_bytes,
+                        });
+                        json_resp("200 OK", &payload.to_string(), cors_ref)
+                    }
+                    Ok(Err(e)) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+                    Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+                }
+            }
+        }
         ("GET", "/api/v1/logs") => {
             let entries = services
                 .map(|s| s.logger().recent(Some(100)))
@@ -1207,6 +1457,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     };
 
     let _ = stream.write_all(&reply).await;
+    let _ = stream.flush().await;
 }
 
 /// Run the REST & WebSocket API server when `service.api.enable` is true.
@@ -1382,6 +1633,9 @@ mod tests {
         assert!(WEBUI_HTML.contains("/api/v1/config/commit-confirm"));
         assert!(WEBUI_HTML.contains("/api/v1/config/confirm"));
         assert!(WEBUI_HTML.contains("confirm-pill"));
+        assert!(WEBUI_HTML.contains("/api/v1/system/image"));
+        assert!(WEBUI_HTML.contains("/api/v1/system/upgrade"));
+        assert!(WEBUI_HTML.contains("/api/v1/system/reboot"));
     }
 
     #[test]
@@ -1393,6 +1647,18 @@ mod tests {
         assert_eq!(
             required_api_level("POST", "/api/v1/config/confirm"),
             UserLevel::Admin
+        );
+        assert_eq!(
+            required_api_level("POST", "/api/v1/system/upgrade"),
+            UserLevel::Admin
+        );
+        assert_eq!(
+            required_api_level("POST", "/api/v1/system/reboot"),
+            UserLevel::Admin
+        );
+        assert_eq!(
+            required_api_level("GET", "/api/v1/system/image"),
+            UserLevel::ReadOnly
         );
     }
 

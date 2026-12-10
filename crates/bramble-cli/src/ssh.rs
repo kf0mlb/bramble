@@ -117,6 +117,37 @@ fn send_crlf(session: &mut Session, channel: ChannelId, text: &str) {
     let _ = session.data(channel, CryptoVec::from(normalized));
 }
 
+impl BrambleSshHandler {
+    fn redraw_line(
+        &self,
+        session: &mut Session,
+        channel: ChannelId,
+        old_cur: usize,
+        new_buf: &str,
+        new_cur: usize,
+    ) {
+        let rendered = self
+            .shells
+            .get(&channel)
+            .map(|s| {
+                let guard = s.lock().expect("shell lock");
+                crate::highlight::highlight_line(&guard, new_buf)
+            })
+            .unwrap_or_else(|| new_buf.to_owned());
+        let mut seq = String::with_capacity(rendered.len() + 32);
+        if old_cur > 0 {
+            seq.push_str(&format!("\x1b[{old_cur}D"));
+        }
+        seq.push_str(&rendered);
+        seq.push_str("\x1b[K");
+        let tail_len = new_buf.len().saturating_sub(new_cur);
+        if tail_len > 0 {
+            seq.push_str(&format!("\x1b[{tail_len}D"));
+        }
+        let _ = session.data(channel, CryptoVec::from(seq));
+    }
+}
+
 fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) {
     let ends_with_space = buf.ends_with(char::is_whitespace);
     let mut parts: Vec<String> = buf.split_whitespace().map(str::to_owned).collect();
@@ -471,12 +502,7 @@ impl Handler for BrambleSshHandler {
                                 *buf = new_line.clone();
                             }
                             self.cursor_pos.insert(channel, new_line.len());
-                            let clear = format!(
-                                "{}\x1b[K{}",
-                                "\x1b[D".repeat(old_cur),
-                                new_line
-                            );
-                            let _ = session.data(channel, CryptoVec::from(clear));
+                            self.redraw_line(session, channel, old_cur, &new_line, new_line.len());
                         }
                     } else if byte == b'D' {
                         let cur = self.cursor_pos.get(&channel).copied().unwrap_or(0);
@@ -542,13 +568,8 @@ impl Handler for BrambleSshHandler {
                             && let Some(buf) = self.line_buffers.get_mut(&channel)
                         {
                             buf.remove(cur);
-                            let tail = &buf[cur..];
-                            let redraw = if tail.is_empty() {
-                                "\x1b[K".to_string()
-                            } else {
-                                format!("{tail}\x1b[K\x1b[{}D", tail.len())
-                            };
-                            let _ = session.data(channel, CryptoVec::from(redraw));
+                            let updated = buf.clone();
+                            self.redraw_line(session, channel, cur, &updated, cur);
                         }
                     }
                     continue;
@@ -819,23 +840,40 @@ impl Handler for BrambleSshHandler {
                         .get(&channel)
                         .cloned()
                         .unwrap_or_default();
-                    let (insert, matches, prompt) = {
+                    let (insert, matches, prompt, colored_matches, colored_buf) = {
                         let guard = shell.lock().expect("shell lock");
                         let (ins, m) = ssh_complete(&guard, &buf_copy);
-                        (ins, m, guard.prompt())
+                        let cm: Vec<String> = m
+                            .iter()
+                            .map(|c| crate::highlight::highlight_candidate(&guard, &buf_copy, c))
+                            .collect();
+                        let cb = crate::highlight::highlight_line(&guard, &buf_copy);
+                        (ins, m, guard.prompt(), cm, cb)
                     };
                     if let Some(suffix) = insert {
-                        if let Some(buf) = self.line_buffers.get_mut(&channel) {
+                        let old_cur = self
+                            .cursor_pos
+                            .get(&channel)
+                            .copied()
+                            .unwrap_or(buf_copy.len());
+                        let updated = if let Some(buf) = self.line_buffers.get_mut(&channel) {
                             buf.push_str(&suffix);
                             self.cursor_pos.insert(channel, buf.len());
-                        }
-                        let _ = session.data(channel, CryptoVec::from(suffix));
+                            buf.clone()
+                        } else {
+                            buf_copy
+                        };
+                        self.redraw_line(session, channel, old_cur, &updated, updated.len());
                     } else if !matches.is_empty() {
                         send_crlf(session, channel, "\n");
-                        for m in &matches {
+                        for m in &colored_matches {
                             send_crlf(session, channel, &format!("  {m}\n"));
                         }
-                        send_crlf(session, channel, &format!("{prompt}{buf_copy}"));
+                        send_crlf(
+                            session,
+                            channel,
+                            &format!("{}{colored_buf}", crate::colorize_prompt(&prompt)),
+                        );
                         self.cursor_pos.insert(channel, buf_copy.len());
                     }
                 }
@@ -853,15 +891,9 @@ impl Handler for BrambleSshHandler {
                     {
                         buf.remove(cur - 1);
                         let new_cur = cur - 1;
+                        let updated = buf.clone();
                         self.cursor_pos.insert(channel, new_cur);
-                        let tail = &buf[new_cur..];
-                        let move_back = if tail.is_empty() {
-                            String::new()
-                        } else {
-                            format!("\x1b[{}D", tail.len())
-                        };
-                        let seq = format!("\x08\x1b[K{tail}{move_back}");
-                        let _ = session.data(channel, CryptoVec::from(seq));
+                        self.redraw_line(session, channel, cur, &updated, new_cur);
                     }
                 }
                 0x03 => {
@@ -874,7 +906,7 @@ impl Handler for BrambleSshHandler {
                         .get(&channel)
                         .map(|s| s.lock().expect("shell lock").prompt())
                         .unwrap_or_else(|| "bramble> ".into());
-                    send_crlf(session, channel, &format!("^C\n{p}"));
+                    send_crlf(session, channel, &format!("^C\n{}", crate::colorize_prompt(&p)));
                 }
                 0x04 => {
                     if self
@@ -898,19 +930,10 @@ impl Handler for BrambleSshHandler {
                     if let Some(buf) = self.line_buffers.get_mut(&channel) {
                         let idx = cur.min(buf.len());
                         buf.insert(idx, b as char);
-                        self.cursor_pos.insert(channel, idx + 1);
-                        let tail = &buf[idx + 1..];
-                        if tail.is_empty() {
-                            let _ = session.data(channel, CryptoVec::from(&[b][..]));
-                        } else {
-                            let seq = format!(
-                                "{}{}\x1b[{}D",
-                                b as char,
-                                tail,
-                                tail.len()
-                            );
-                            let _ = session.data(channel, CryptoVec::from(seq));
-                        }
+                        let new_cur = idx + 1;
+                        let updated = buf.clone();
+                        self.cursor_pos.insert(channel, new_cur);
+                        self.redraw_line(session, channel, cur, &updated, new_cur);
                     }
                 }
                 _ => {}

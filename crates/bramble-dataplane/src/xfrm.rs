@@ -187,6 +187,13 @@ fn push_lifetime_cfg(buf: &mut Vec<u8>, hard_secs: u64) {
     buf.extend_from_slice(&inf.to_ne_bytes()); // hard_use_expires_seconds
 }
 
+/// Encode an `XFRM_MSG_NEWSA` netlink message (creates a new kernel SA).
+pub fn encode_newsa_msg(sa: &XfrmSaSpec, seq: u32) -> Vec<u8> {
+    let mut msg = encode_updsa_msg(sa, seq);
+    msg[4..6].copy_from_slice(&XFRM_MSG_NEWSA.to_ne_bytes());
+    msg
+}
+
 /// Encode an `XFRM_MSG_UPDSA` netlink message.
 pub fn encode_updsa_msg(sa: &XfrmSaSpec, seq: u32) -> Vec<u8> {
     let (saddr, family) = ip_to_xfrm_addr(sa.src);
@@ -385,9 +392,19 @@ pub fn parse_usersa_info(payload: &[u8]) -> Option<KernelXfrmSa> {
 }
 
 /// Install or update an XFRM SA in the Linux kernel.
+///
+/// Linux `XFRM_MSG_UPDSA` returns `ESRCH` when no SA with that SPI exists yet,
+/// so we send `XFRM_MSG_NEWSA` first and fall back to `XFRM_MSG_UPDSA` if it already exists.
 pub fn upsert_sa(sa: &XfrmSaSpec) -> Result<(), DataplaneError> {
-    let msg = encode_updsa_msg(sa, 1);
-    send_xfrm_ack(&msg)
+    let msg = encode_newsa_msg(sa, 1);
+    match send_xfrm_ack(&msg) {
+        Ok(()) => Ok(()),
+        Err(DataplaneError::Netlink(ref s)) if s.contains("File exists") => {
+            let upd = encode_updsa_msg(sa, 1);
+            send_xfrm_ack(&upd)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Delete an XFRM SA from the Linux kernel.

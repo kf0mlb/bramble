@@ -137,14 +137,14 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
     let mut zone_chains = Vec::new();
     for from_z in &all_zones {
         for to_z in &all_zones {
-            if from_z == to_z {
-                continue;
-            }
             let explicit: Option<&PolicyConfig> = config
                 .firewall
                 .policies
                 .get(from_z)
                 .and_then(|targets| targets.get(to_z));
+            if from_z == to_z && (from_z == "local" || explicit.is_none()) {
+                continue;
+            }
 
             let default_action = match explicit {
                 Some(p) => p.default_action,

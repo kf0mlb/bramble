@@ -8,10 +8,10 @@ pub mod store;
 pub use path::{PathOption, complete_path, complete_path_options};
 pub use render::{render_commands, render_curly, render_diff, render_json};
 pub use schema::{
-    Config, ConfigError, DdnsConfig, DdnsProvider, EdlConfig, FirewallAction,
-    FlowtableOffloadMode, GeoIpConfig, NetflowConfig, NetflowVersion, NetwatchHostConfig,
-    NetwatchMode, QosInterfaceConfig, REDACTED, SyslogHostConfig, SyslogLevel, SystemConfig,
-    UserLevel, hash_password, verify_password,
+    AcmeChallengeType, AcmeConfig, AcmeDnsConfig, AcmeDnsProvider, Config, ConfigError, DdnsConfig,
+    DdnsProvider, EdlConfig, FirewallAction, FlowtableOffloadMode, GeoIpConfig, NetflowConfig,
+    NetflowVersion, NetwatchHostConfig, NetwatchMode, QosInterfaceConfig, REDACTED,
+    SyslogHostConfig, SyslogLevel, SystemConfig, UserLevel, hash_password, verify_password,
 };
 pub use store::{ConfigStore, Revision};
 

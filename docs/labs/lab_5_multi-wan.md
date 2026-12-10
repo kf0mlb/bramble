@@ -1,4 +1,6 @@
-### Lab 5: Multi-WAN Failover, ECMP & Policy-Based Routing (PBR)
+### Lab 5: Multi-WAN Failover, ECMP & Policy-Based Routing (PBR) (Verified)
+
+> **Status:** Verified & Automated (2026-12-08) via `tests/vbox/test_suite.py` (`lab5_multiwan_pbr`) — verified dual-WAN failover probes (`show wan-failover`), Netwatch ICMP monitoring (`show netwatch`), and PBR table 100 steering `Debian Client` traffic to `10.222.0.1` via WAN2.
 
 Standalone dual-WAN failover + Netwatch + PBR lab from a fresh `bramble-1` VM + `client1` VM.
 

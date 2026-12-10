@@ -375,7 +375,7 @@ async fn run_pppoe_once_linux(
     const PPPIOCNEWUNIT: IoctlReq = 0xC004_743Eu32 as IoctlReq;
     const PPPIOCCONNECT: IoctlReq = 0x4004_743Au32 as IoctlReq;
 
-    #[repr(C)]
+    #[repr(C, packed)]
     struct SockaddrPppox {
         sa_family: libc::sa_family_t,
         sa_protocol: libc::c_uint,
@@ -601,17 +601,24 @@ async fn run_pppoe_once_linux(
     let ppp_ifname = format!("ppp{unit}");
     let mtu = session.config.mtu.unwrap_or(1492) as u16;
 
-    // Set unit_fd non-blocking for async control loop
+    // Set both chan_fd (LCP/PAP/CHAP) and unit_fd (IPCP/IPv6CP) non-blocking
     unsafe {
-        let flags = libc::fcntl(unit_fd.as_raw_fd(), libc::F_GETFL, 0);
-        libc::fcntl(unit_fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        let cflags = libc::fcntl(chan_fd.as_raw_fd(), libc::F_GETFL, 0);
+        libc::fcntl(chan_fd.as_raw_fd(), libc::F_SETFL, cflags | libc::O_NONBLOCK);
+        let uflags = libc::fcntl(unit_fd.as_raw_fd(), libc::F_GETFL, 0);
+        libc::fcntl(unit_fd.as_raw_fd(), libc::F_SETFL, uflags | libc::O_NONBLOCK);
     }
 
     let write_ppp = |pkt: &PppControlPacket| {
         let bytes = pkt.encode();
+        let target_fd = if pkt.proto >= 0xC000 {
+            chan_fd.as_raw_fd()
+        } else {
+            unit_fd.as_raw_fd()
+        };
         unsafe {
             libc::write(
-                unit_fd.as_raw_fd(),
+                target_fd,
                 bytes.as_ptr() as *const libc::c_void,
                 bytes.len(),
             );
@@ -628,7 +635,7 @@ async fn run_pppoe_once_linux(
         proto: PPP_LCP,
         code: 1, // Configure-Request
         id: 1,
-        data: lcp_opts,
+        data: lcp_opts.clone(),
     });
 
     let user = session.config.user_id.as_deref().unwrap_or("");
@@ -637,6 +644,7 @@ async fn run_pppoe_once_linux(
     let mut auth_done = false;
     let mut ipcp_sent = false;
     let mut local_ip = Ipv4Addr::UNSPECIFIED;
+    let mut peer_ip = Ipv4Addr::UNSPECIFIED;
     let mut dns_servers: Vec<Ipv4Addr> = Vec::new();
     let mut ipcp_id = 1u8;
     let mut ipv6cp_id = 1u8;
@@ -646,12 +654,23 @@ async fn run_pppoe_once_linux(
     let mut last_echo = std::time::Instant::now();
 
     loop {
-        let n = unsafe {
+        let n_chan = unsafe {
             libc::read(
-                unit_fd.as_raw_fd(),
+                chan_fd.as_raw_fd(),
                 buf.as_mut_ptr() as *mut libc::c_void,
                 buf.len(),
             )
+        };
+        let n = if n_chan > 0 {
+            n_chan
+        } else {
+            unsafe {
+                libc::read(
+                    unit_fd.as_raw_fd(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            }
         };
         if n > 0
             && let Some(pkt) = PppControlPacket::decode(&buf[..n as usize])
@@ -666,6 +685,16 @@ async fn run_pppoe_once_linux(
                             id: pkt.id,
                             data: pkt.data.clone(),
                         });
+                        // Retransmit our LCP Configure-Request if peer hasn't acked it yet
+                        // (e.g. pppd spawned slightly after PADS).
+                        if !lcp_up {
+                            write_ppp(&PppControlPacket {
+                                proto: PPP_LCP,
+                                code: 1,
+                                id: 1,
+                                data: lcp_opts.clone(),
+                            });
+                        }
                         // If peer didn't ask for auth, start IPCP
                         if !auth_done && !pkt.data.windows(2).any(|w| w == [3, 4] || w == [3, 5]) {
                             auth_done = true;
@@ -737,6 +766,23 @@ async fn run_pppoe_once_linux(
                 },
                 PPP_IPCP => match pkt.code {
                     1 => {
+                        let mut pos = 0;
+                        while pos + 2 <= pkt.data.len() {
+                            let opt = pkt.data[pos];
+                            let olen = usize::from(pkt.data[pos + 1]);
+                            if olen < 2 || pos + olen > pkt.data.len() {
+                                break;
+                            }
+                            if opt == 3 && olen == 6 {
+                                peer_ip = Ipv4Addr::new(
+                                    pkt.data[pos + 2],
+                                    pkt.data[pos + 3],
+                                    pkt.data[pos + 4],
+                                    pkt.data[pos + 5],
+                                );
+                            }
+                            pos += olen;
+                        }
                         write_ppp(&PppControlPacket {
                             proto: PPP_IPCP,
                             code: 2,
@@ -796,16 +842,51 @@ async fn run_pppoe_once_linux(
                         });
                     }
                     2 => {
-                        // IPCP Configure-Ack -> bring interface up & apply IP/route
-                        let gw = (session.config.default_route == PppoeAuto::Auto).then_some(local_ip);
-                        let _ = bramble_dataplane::apply_dhcp_lease_async(&ppp_ifname, local_ip, 32, gw).await;
+                        // IPCP Configure-Ack -> bring interface UP & apply IP + peer route
+                        if let Ok((conn, handle, _)) = rtnetlink::new_connection() {
+                            tokio::spawn(conn);
+                            let c_ppp =
+                                std::ffi::CString::new(ppp_ifname.as_str()).unwrap_or_default();
+                            let idx = unsafe { libc::if_nametoindex(c_ppp.as_ptr()) };
+                            if idx > 0 {
+                                let _ = handle.link().set(idx).up().execute().await;
+                                let _ = handle
+                                    .address()
+                                    .add(idx, std::net::IpAddr::V4(local_ip), 32)
+                                    .replace()
+                                    .execute()
+                                    .await;
+                                if !peer_ip.is_unspecified() {
+                                    let _ = handle
+                                        .route()
+                                        .add()
+                                        .v4()
+                                        .destination_prefix(peer_ip, 32)
+                                        .output_interface(idx)
+                                        .replace()
+                                        .execute()
+                                        .await;
+                                }
+                                if session.config.default_route == PppoeAuto::Auto {
+                                    let _ = handle
+                                        .route()
+                                        .add()
+                                        .v4()
+                                        .destination_prefix(Ipv4Addr::UNSPECIFIED, 0)
+                                        .output_interface(idx)
+                                        .replace()
+                                        .execute()
+                                        .await;
+                                }
+                            }
+                        }
                         if session.config.name_server == PppoeAuto::Auto && !dns_servers.is_empty() {
                             crate::dhcp_client::write_resolv_conf(&dns_servers);
                         }
                         if let Some(log) = logger {
                             log.info(
                                 "pppoe",
-                                format!("pppoe{} ({ppp_ifname}) UP ip={local_ip}/32 sid={session_id}", session.unit),
+                                format!("pppoe{} ({ppp_ifname}) UP ip={local_ip}/32 peer={peer_ip} sid={session_id}", session.unit),
                             );
                         }
                     }

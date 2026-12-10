@@ -599,7 +599,7 @@ fn build_usm_report(
         ],
     };
     let (flags, mac_len) = match auth {
-        Some((alg, _)) => (0x01u8, if alg == "sha1" { 12usize } else { 16usize }),
+        Some((alg, _)) => (0x01u8, if alg == "sha1" { 12usize } else { 24usize }),
         None => (0x00u8, 0usize),
     };
     let placeholder = vec![0u8; mac_len];
@@ -636,7 +636,7 @@ fn build_usm_report(
         } else {
             let mut m = <HmacSha256 as Mac>::new_from_slice(key).ok()?;
             m.update(&pkt);
-            m.finalize().into_bytes()[..16].to_vec()
+            m.finalize().into_bytes()[..24].to_vec()
         };
         if let Some(pos) = pkt.windows(mac_len).position(|w| w == placeholder.as_slice()) {
             pkt[pos..pos + mac_len].copy_from_slice(&mac);
@@ -772,7 +772,7 @@ fn handle_snmp_packet(
             } else {
                 let mut m = <HmacSha256 as Mac>::new_from_slice(&auth_key).ok()?;
                 m.update(&zeroed);
-                ct_eq(&m.finalize().into_bytes()[..16], auth_param.as_slice())
+                ct_eq(&m.finalize().into_bytes()[..24], auth_param.as_slice())
             };
             if !valid {
                 status.auth_failures.fetch_add(1, Ordering::Relaxed);
@@ -853,7 +853,7 @@ fn handle_snmp_packet(
         };
 
         let mac_len = if auth_flag {
-            if ucfg.auth_type == "sha1" { 12 } else { 16 }
+            if ucfg.auth_type == "sha1" { 12 } else { 24 }
         } else {
             0
         };
@@ -889,7 +889,7 @@ fn handle_snmp_packet(
             } else {
                 let mut m = <HmacSha256 as Mac>::new_from_slice(&auth_key).ok()?;
                 m.update(&pkt);
-                m.finalize().into_bytes()[..16].to_vec()
+                m.finalize().into_bytes()[..24].to_vec()
             };
             if let Some(pos) = pkt.windows(mac_len).position(|w| w == placeholder.as_slice()) {
                 pkt[pos..pos + mac_len].copy_from_slice(&mac);
@@ -1062,7 +1062,7 @@ mod tests {
 
         // 2. SNMPv3 request with stale engineTime (>150s) -> Report usmStatsNotInTimeWindows (.2.0)
         let auth_key = snmpv3_localize_key("sha256", "authpass123", engine);
-        let placeholder = vec![0u8; 16];
+        let placeholder = vec![0u8; 24];
         let usm = BerValue::Sequence(vec![
             BerValue::OctetString(engine.to_vec()),
             BerValue::Integer(1),
@@ -1105,10 +1105,10 @@ mod tests {
         mac.update(&req_bytes);
         let sig = mac.finalize().into_bytes();
         let pos = req_bytes
-            .windows(16)
+            .windows(24)
             .position(|w| w == placeholder.as_slice())
             .unwrap();
-        req_bytes[pos..pos + 16].copy_from_slice(&sig[..16]);
+        req_bytes[pos..pos + 24].copy_from_slice(&sig[..24]);
 
         let rep = handle_snmp_packet(
             &req_bytes,
