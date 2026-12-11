@@ -1,8 +1,6 @@
 ---
 description: Idiomatic Go conventions, error handling, concurrency, and verification
-globs:
-  - "**/*.go"
-  - "**/go.mod"
+globs: "**/*.go, **/go.mod"
 ---
 
 # Go Standards

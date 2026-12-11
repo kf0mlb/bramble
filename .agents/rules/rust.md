@@ -1,8 +1,6 @@
 ---
 description: Rust idioms, error handling, memory safety, and verification rules
-globs:
-  - "**/*.rs"
-  - "**/Cargo.toml"
+globs: "**/*.rs, **/Cargo.toml"
 ---
 
 # Rust Standards

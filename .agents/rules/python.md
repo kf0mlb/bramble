@@ -1,7 +1,6 @@
 ---
 description: Python coding standards, data tooling, and safety rules
-globs:
-  - "**/*.py"
+globs: "**/*.py"
 ---
 
 # Python Standards
