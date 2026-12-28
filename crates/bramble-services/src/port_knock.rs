@@ -597,7 +597,9 @@ async fn run_linux_packet_loop(status: PortKnockStatus, logger: LogRingBuffer) {
         libc::fcntl(raw.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
     }
 
-    let async_fd = match AsyncFd::register(raw) {
+    // SAFETY: `raw` is an `OwnedFd` whose ownership transfers into `AsyncFd`, so the fd
+    // remains open and unique for the entire lifetime of the registration.
+    let async_fd = match unsafe { AsyncFd::register(raw) } {
         Ok(afd) => afd,
         Err(e) => {
             logger.warn(
