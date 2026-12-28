@@ -26,7 +26,7 @@ bramble# commit
 | `cors-allow-origin` | unset | Sent as `Access-Control-Allow-Origin`. `*` disables origin isolation — use a specific origin. |
 
 > [!NOTE]
-> Without ACME configured, the listener speaks **plain HTTP** — bind it to a management interface and reach it over WireGuard or an SSH tunnel. To terminate **HTTPS** automatically via Let's Encrypt / ACMEv2 (`RFC 8555` / `RFC 8737`), configure `set service api acme enable true` using `http-01`, `dns-01` (Cloudflare, DuckDNS, or generic webhook), or `tls-alpn-01`. See the [ACME Guide](../ACME.md).
+> By default, the API serves **HTTPS** using the first available identity: **ACMEv2** (`service api acme`), **static PEM files** (`service api tls cert`/`key`), or an **auto-generated persistent self-signed ECDSA P-256 certificate** stored under `/config/tls/`. To explicitly serve plain HTTP (for lab automation), set `set service api allow-insecure-http true`. See the [ACME Guide](../ACME.md).
 
 ---
 
@@ -128,6 +128,8 @@ All `read-only`, all `GET`.
 | :--- | :--- |
 | `/api/v1/system/status` | Hostname, uptime, load, memory, disk |
 | `/api/v1/system/metrics` | Live CPU, memory, and system telemetry snapshot |
+| `/api/v1/system/audit` | Persistent configuration audit log entries (`/config/audit.jsonl`) |
+| `/api/v1/system/auth-lockouts` | Active SSH/API authentication IP lockouts & failure counts |
 | `/api/v1/system/image` | Running version, active/inactive A/B slot, and pending upgrade status |
 | `/api/v1/interfaces` | Kernel interface state and counters |
 | `/api/v1/routes` | Kernel routing table, including protocol tags |
@@ -148,13 +150,15 @@ All `read-only`, all `GET`.
 
 | Method | Path | Level | Body |
 | :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/auth/change-password` | read-only | `{ "current_password": "...", "new_password": "..." }` — rotates own password and clears `must_change_password` |
 | `POST` | `/api/v1/dhcp/clear` | operator | `{ "target": "all" \| "<ip>" \| "<mac>" }` |
 | `POST` | `/api/v1/firewall/port-knocking/clear` | operator | `{ "profile": "<name>" }` (optional — omits to clear all profiles) |
 | `POST` | `/api/v1/tools/ping` | operator | `{ "host": "1.1.1.1" }` |
 | `POST` | `/api/v1/tools/traceroute` | operator | `{ "host": "1.1.1.1" }` |
 | `POST` | `/api/v1/diag/pcap` | operator | `{ "interface": "eth0", "filter": "tcp port 443", "max_packets": 200, "duration_secs": 5 }` (returns `.pcap`) |
 | `POST` | `/api/v1/acme/renew` | admin | none — triggers immediate ACME certificate renewal |
-| `POST` | `/api/v1/system/upgrade` | admin | Raw `.tar.gz` update bundle body (optional `?sha256=<digest>` query parameter) — verifies and flashes the inactive A/B slot |
+| `POST` | `/api/v1/system/upgrade` | admin | Raw `.tar.gz` update bundle body (optional `?sha256=<digest>&allow_unsigned=true`) — verifies Ed25519 `manifest.sig` and flashes the inactive A/B slot |
+| `POST` | `/api/v1/system/auth-lockouts/clear` | admin | `{ "source_ip": "..." }` (optional — omits to clear all IP lockouts) |
 | `POST` | `/api/v1/system/reboot` | admin | none — flushes response and reboots the router (Linux hardware only) |
 | `POST` | `/api/v1/tools/wg-keygen` | operator | none — returns a fresh X25519 keypair |
 | `POST` | `/api/v1/cli/complete` | read-only | `{ "prefix": ["interfaces", "ethernet"] }` |

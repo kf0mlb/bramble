@@ -25,10 +25,15 @@ const BATCH_MAGIC: &[u8; 4] = b"BCTS";
 /// rejected outright rather than accepted for compatibility - accepting them would leave the
 /// hole open for anyone who simply sends the old version byte.
 const BATCH_VERSION: u8 = 2;
+/// Version 3 encrypts the conntrack record payload with ChaCha20-Poly1305 (12-byte random nonce,
+/// 16-byte Poly1305 tag, header authenticated as AAD) using a key derived from `secret`.
+const BATCH_VERSION_V3: u8 = 3;
 const RECORD_LEN: usize = 34;
 /// Bytes before the records: magic(4) | version(1) | count(2) | unix seconds(8).
 const BATCH_HEADER_LEN: usize = 15;
 const BATCH_TAG_LEN: usize = 32;
+const V3_NONCE_LEN: usize = 12;
+const V3_TAG_LEN: usize = 16;
 /// How far a batch's timestamp may sit from our clock. Long enough to tolerate a second or two
 /// of drift between HA peers, short enough that a captured batch is not worth replaying.
 const BATCH_MAX_SKEW_SECS: u64 = 30;
@@ -245,6 +250,144 @@ pub fn decode_conntrack_batch(
     secret: &[u8],
 ) -> Result<Vec<ConntrackSyncEntry>, BatchReject> {
     decode_conntrack_batch_at(buf, secret, unix_now())
+}
+
+fn derive_v3_aead_key(secret: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"bramble-ctsync-v3:");
+    hasher.update(secret);
+    let digest = hasher.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&digest);
+    key
+}
+
+/// Encode and encrypt a batch using `BCTS` v3 (ChaCha20-Poly1305 with header as AAD).
+pub fn encode_conntrack_batch_v3_at(
+    entries: &[ConntrackSyncEntry],
+    secret: &[u8],
+    now_unix: u64,
+) -> Vec<u8> {
+    use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    let entries = &entries[..entries.len().min(36)];
+    let mut header = Vec::with_capacity(BATCH_HEADER_LEN);
+    header.extend_from_slice(BATCH_MAGIC);
+    header.push(BATCH_VERSION_V3);
+    header.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+    header.extend_from_slice(&now_unix.to_be_bytes());
+
+    let mut payload = Vec::with_capacity(entries.len() * RECORD_LEN + V3_TAG_LEN);
+    for e in entries {
+        payload.push(e.proto);
+        payload.extend_from_slice(&e.src_ip.octets());
+        payload.extend_from_slice(&e.dst_ip.octets());
+        payload.extend_from_slice(&e.src_port.to_be_bytes());
+        payload.extend_from_slice(&e.dst_port.to_be_bytes());
+        payload.extend_from_slice(&e.reply_src_ip.octets());
+        payload.extend_from_slice(&e.reply_dst_ip.octets());
+        payload.extend_from_slice(&e.reply_src_port.to_be_bytes());
+        payload.extend_from_slice(&e.reply_dst_port.to_be_bytes());
+        payload.extend_from_slice(&e.timeout_secs.to_be_bytes());
+        payload.push(e.tcp_state);
+        payload.extend_from_slice(&e.mark.to_be_bytes());
+    }
+
+    let mut nonce_bytes = [0u8; V3_NONCE_LEN];
+    let rng = SystemRandom::new();
+    rng.fill(&mut nonce_bytes).expect("system rng");
+
+    let key_bytes = derive_v3_aead_key(secret);
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key_bytes).expect("aead key"));
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce_bytes),
+        Aad::from(&header),
+        &mut payload,
+    )
+    .expect("chacha20-poly1305 seal");
+
+    let mut out = Vec::with_capacity(BATCH_HEADER_LEN + V3_NONCE_LEN + payload.len());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&payload);
+    out
+}
+
+pub fn encode_conntrack_batch_v3(entries: &[ConntrackSyncEntry], secret: &[u8]) -> Vec<u8> {
+    encode_conntrack_batch_v3_at(entries, secret, unix_now())
+}
+
+/// Decrypt and authenticate a `BCTS` v3 ChaCha20-Poly1305 batch.
+pub fn decode_conntrack_batch_v3_at(
+    buf: &[u8],
+    secret: &[u8],
+    now_unix: u64,
+) -> Result<Vec<ConntrackSyncEntry>, BatchReject> {
+    use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+
+    if buf.len() < BATCH_HEADER_LEN + V3_NONCE_LEN + V3_TAG_LEN
+        || &buf[0..4] != BATCH_MAGIC
+        || buf[4] != BATCH_VERSION_V3
+    {
+        return Err(BatchReject::Malformed);
+    }
+    let count = usize::from(u16::from_be_bytes([buf[5], buf[6]]));
+    let expected_len = BATCH_HEADER_LEN + V3_NONCE_LEN + count * RECORD_LEN + V3_TAG_LEN;
+    if buf.len() < expected_len {
+        return Err(BatchReject::Malformed);
+    }
+
+    let header = &buf[..BATCH_HEADER_LEN];
+    let mut nonce_bytes = [0u8; V3_NONCE_LEN];
+    nonce_bytes.copy_from_slice(&buf[BATCH_HEADER_LEN..BATCH_HEADER_LEN + V3_NONCE_LEN]);
+    let mut ciphertext =
+        buf[BATCH_HEADER_LEN + V3_NONCE_LEN..expected_len].to_vec();
+
+    let key_bytes = derive_v3_aead_key(secret);
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key_bytes).expect("aead key"));
+    let plain = key
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::from(header),
+            &mut ciphertext,
+        )
+        .map_err(|_| BatchReject::BadTag)?;
+
+    let stamp = u64::from_be_bytes([
+        header[7], header[8], header[9], header[10], header[11], header[12], header[13], header[14],
+    ]);
+    if now_unix.abs_diff(stamp) > BATCH_MAX_SKEW_SECS {
+        return Err(BatchReject::Stale);
+    }
+
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let r = &plain[i * RECORD_LEN..(i + 1) * RECORD_LEN];
+        out.push(ConntrackSyncEntry {
+            proto: r[0],
+            src_ip: Ipv4Addr::new(r[1], r[2], r[3], r[4]),
+            dst_ip: Ipv4Addr::new(r[5], r[6], r[7], r[8]),
+            src_port: u16::from_be_bytes([r[9], r[10]]),
+            dst_port: u16::from_be_bytes([r[11], r[12]]),
+            reply_src_ip: Ipv4Addr::new(r[13], r[14], r[15], r[16]),
+            reply_dst_ip: Ipv4Addr::new(r[17], r[18], r[19], r[20]),
+            reply_src_port: u16::from_be_bytes([r[21], r[22]]),
+            reply_dst_port: u16::from_be_bytes([r[23], r[24]]),
+            timeout_secs: u32::from_be_bytes([r[25], r[26], r[27], r[28]]),
+            tcp_state: r[29],
+            mark: u32::from_be_bytes([r[30], r[31], r[32], r[33]]),
+        });
+    }
+    Ok(out)
+}
+
+pub fn decode_conntrack_batch_v3(
+    buf: &[u8],
+    secret: &[u8],
+) -> Result<Vec<ConntrackSyncEntry>, BatchReject> {
+    decode_conntrack_batch_v3_at(buf, secret, unix_now())
 }
 
 fn tcp_state_code(tok: &str) -> u8 {
@@ -505,11 +648,12 @@ pub async fn run_conntrack_sync(
         .and_then(|s| s.parse().ok())
         .unwrap_or(IpAddr::V4(CONNTRACK_SYNC_MCAST_ADDR));
     let port = cts.port;
+    let encrypted = cts.encryption;
     status.configure(true, cts.interface.clone(), peer_ip.to_string(), port);
 
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (vrrp, &secret);
+        let _ = (vrrp, &secret, encrypted);
         logger.info(
             "conntrack-sync",
             format!(
@@ -588,7 +732,12 @@ pub async fn run_conntrack_sync(
                 if from.ip() != peer_ip {
                     continue;
                 }
-                match decode_conntrack_batch(&buf[..n], &rx_secret) {
+                let decoded = if encrypted {
+                    decode_conntrack_batch_v3(&buf[..n], &rx_secret)
+                } else {
+                    decode_conntrack_batch(&buf[..n], &rx_secret)
+                };
+                match decoded {
                     Ok(entries) if !entries.is_empty() => {
                         inject_conntrack_batch_linux(&entries);
                         rx_status.record_rx(entries.len() as u64);
@@ -640,7 +789,11 @@ pub async fn run_conntrack_sync(
                 continue;
             }
             for chunk in entries.chunks(36) {
-                let pkt = encode_conntrack_batch(chunk, &secret);
+                let pkt = if encrypted {
+                    encode_conntrack_batch_v3(chunk, &secret)
+                } else {
+                    encode_conntrack_batch(chunk, &secret)
+                };
                 if let Err(e) = udp.send_to(&pkt, target).await {
                     status.record_error(format!("send: {e}"));
                 } else {

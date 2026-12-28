@@ -102,6 +102,7 @@ fn main() {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .to_path_buf();
+            mgr.audit_log().set_path(key_dir.join("audit.jsonl"));
             if config_loaded_ok && dataplane_ok && services_ok {
                 if let Some(msg) = bramble_services::upgrade::confirm_boot_ok(&key_dir) {
                     eprintln!("{msg}");

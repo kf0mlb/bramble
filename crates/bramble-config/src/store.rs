@@ -177,6 +177,15 @@ impl ConfigStore {
         self.candidate = self.running.clone();
     }
 
+    /// Replace both `running` and `candidate` with a validated configuration (used for
+    /// out-of-band account password rotation).
+    pub fn replace_running_and_candidate(&mut self, next: Config) -> Result<(), ConfigError> {
+        next.validate()?;
+        self.running = next.clone();
+        self.candidate = next;
+        Ok(())
+    }
+
     /// Validate and promote `candidate` to `running`, recording the previous
     /// running config in the rollback history. Returns the new revision ID if
     /// changes were committed, or `None` if there were no changes.

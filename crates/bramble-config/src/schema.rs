@@ -1350,6 +1350,12 @@ impl Config {
             }
         }
 
+        if self.service.api.tls_cert.is_some() != self.service.api.tls_key.is_some() {
+            return Err(ConfigError::Validation(
+                "service api tls requires both `cert` and `key` paths to be set".into(),
+            ));
+        }
+
         if self.service.api.acme.enable && self.service.api.acme.domain.is_empty() {
             return Err(ConfigError::Validation(
                 "service api acme requires at least one domain when enabled".into(),
@@ -1580,6 +1586,9 @@ pub struct UserConfig {
     /// Privilege level. Defaults to [`UserLevel::Admin`] so that configurations written before
     /// levels existed keep working unchanged.
     pub level: UserLevel,
+    /// Require the user to rotate their password on next login (set on the seeded `admin` account).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub must_change_password: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2547,6 +2556,10 @@ impl Default for VrrpGroupConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Stateful conntrack synchronization across VRRP HA peers (`service conntrack-sync`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -2559,12 +2572,12 @@ pub struct ConntrackSyncConfig {
     pub peer_address: Option<String>,
     pub port: u16,
     pub sync_interval_secs: u64,
-    /// Shared secret authenticating the sync stream. Every batch carries an HMAC-SHA256 over
-    /// its contents; a receiver with no secret, or the wrong one, drops the batch. Without
-    /// this, anything that can reach the port could write entries straight into the kernel's
-    /// conntrack table and walk through a stateful firewall.
+    /// Shared secret authenticating (and encrypting in v3) the sync stream.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
+    /// Encrypt sync batches with ChaCha20-Poly1305 (v3, default `true`). Set `false` for v2 HMAC-only.
+    #[serde(default = "default_true")]
+    pub encryption: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disable: bool,
 }
@@ -2578,6 +2591,7 @@ impl Default for ConntrackSyncConfig {
             port: 3780,
             sync_interval_secs: 1,
             secret: None,
+            encryption: true,
             disable: false,
         }
     }
@@ -4018,6 +4032,15 @@ pub struct ApiConfig {
     pub port: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cors_allow_origin: Option<String>,
+    /// Permit plaintext HTTP when neither ACME nor static TLS is configured (default `false`: auto-generates persistent self-signed TLS).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_insecure_http: bool,
+    /// Optional path to a static PEM certificate chain file (`service api tls cert`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_cert: Option<String>,
+    /// Optional path to a static PEM private key file (`service api tls key`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_key: Option<String>,
     pub acme: AcmeConfig,
 }
 
@@ -4028,6 +4051,9 @@ impl Default for ApiConfig {
             listen_address: None,
             port: 8080,
             cors_allow_origin: None,
+            allow_insecure_http: false,
+            tls_cert: None,
+            tls_key: None,
             acme: AcmeConfig::default(),
         }
     }

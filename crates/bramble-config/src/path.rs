@@ -119,10 +119,16 @@ fn set_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                     "password" => {
                         let plain = need(path, 4, "password")?;
                         user.encrypted_password = Some(hash_password(plain)?);
+                        user.must_change_password = false;
                     }
                     "encrypted-password" => {
                         user.encrypted_password =
                             Some(need(path, 4, "encrypted-password")?.to_owned());
+                        user.must_change_password = false;
+                    }
+                    "must-change-password" => {
+                        user.must_change_password =
+                            parse_bool_flag(path, 4, "must-change-password")?;
                     }
                     "level" => {
                         user.level =
@@ -226,6 +232,7 @@ fn delete_system(config: &mut Config, path: &[String]) -> Result<(), ConfigError
                 } else if let Some(user) = config.system.login.user.get_mut(username) {
                     match path[3].as_str() {
                         "password" | "encrypted-password" => user.encrypted_password = None,
+                        "must-change-password" => user.must_change_password = false,
                         // Deleting the level restores the default, which is `admin`.
                         "level" => user.level = crate::schema::UserLevel::default(),
                         "ssh-key" => {
@@ -4747,6 +4754,19 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                     }
                     cts.secret = Some(sec.to_owned());
                 }
+                "encryption" => {
+                    cts.encryption = match path.get(2).map(String::as_str) {
+                        None | Some("enable" | "true") => true,
+                        Some("disable" | "false") => false,
+                        Some(other) => {
+                            return Err(ConfigError::InvalidValue {
+                                field: "service conntrack-sync encryption".into(),
+                                value: other.into(),
+                                reason: "expected enable or disable".into(),
+                            });
+                        }
+                    };
+                }
                 "disable" => cts.disable = parse_bool_flag(path, 2, "service conntrack-sync disable")?,
                 other => return Err(ConfigError::InvalidPath(format!("conntrack-sync {other}"))),
             }
@@ -4940,6 +4960,19 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 config.service.api.cors_allow_origin =
                     Some(need(path, 2, "cors-allow-origin")?.to_owned());
             }
+            "allow-insecure-http" => {
+                config.service.api.allow_insecure_http =
+                    parse_bool_flag(path, 2, "allow-insecure-http")?;
+            }
+            "tls" => match need(path, 2, "cert|key")? {
+                "cert" => {
+                    config.service.api.tls_cert = Some(need(path, 3, "PEM cert path")?.to_owned());
+                }
+                "key" => {
+                    config.service.api.tls_key = Some(need(path, 3, "PEM key path")?.to_owned());
+                }
+                other => return Err(ConfigError::InvalidPath(format!("service api tls {other}"))),
+            },
             "acme" => match need(path, 2, "acme field")? {
                 "enable" => {
                     config.service.api.acme.enable = parse_bool_flag(path, 3, "acme enable")?;
@@ -5306,6 +5339,7 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     "port" => cts.port = 3780,
                     "sync-interval" => cts.sync_interval_secs = 1,
                     "secret" => cts.secret = None,
+                    "encryption" => cts.encryption = true,
                     "disable" => cts.disable = false,
                     other => return Err(ConfigError::InvalidPath(format!("conntrack-sync {other}"))),
                 }
@@ -5423,6 +5457,23 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
                     "listen-address" => config.service.api.listen_address = None,
                     "port" => config.service.api.port = 8080,
                     "cors-allow-origin" => config.service.api.cors_allow_origin = None,
+                    "allow-insecure-http" => config.service.api.allow_insecure_http = false,
+                    "tls" => {
+                        if path.len() == 2 {
+                            config.service.api.tls_cert = None;
+                            config.service.api.tls_key = None;
+                        } else {
+                            match path[2].as_str() {
+                                "cert" => config.service.api.tls_cert = None,
+                                "key" => config.service.api.tls_key = None,
+                                other => {
+                                    return Err(ConfigError::InvalidPath(format!(
+                                        "service api tls {other}"
+                                    )));
+                                }
+                            }
+                        }
+                    }
                     "acme" => {
                         if path.len() == 2 {
                             config.service.api.acme = Default::default();
@@ -5957,6 +6008,14 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("password", "Set user password (hashed with Argon2)"),
             PathOption::new("ssh-key", "Add OpenSSH public key for key auth"),
             PathOption::new("level", "Privilege level (admin, operator, read-only)"),
+            PathOption::new(
+                "must-change-password",
+                "Force password change on next login (true | false)",
+            ),
+        ],
+        ["system", "login", "user", _, "must-change-password"] => vec![
+            PathOption::new("true", "Require password rotation on next login"),
+            PathOption::new("false", "No forced password rotation"),
         ],
         ["system", "login", "user", _, "password"] => {
             vec![PathOption::new("<password>", "Plaintext password (hashed on set)")]
@@ -7134,7 +7193,20 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("listen-address", "Local IP to bind (default 0.0.0.0)"),
             PathOption::new("port", "TCP listen port (default 8080)"),
             PathOption::new("cors-allow-origin", "CORS Access-Control-Allow-Origin header"),
+            PathOption::new(
+                "allow-insecure-http",
+                "Allow plaintext HTTP instead of default self-signed HTTPS (default false)",
+            ),
+            PathOption::new("tls", "Static PEM certificate and private key paths"),
             PathOption::new("acme", "ACME / Let's Encrypt automatic TLS certificates"),
+        ],
+        ["service", "api", "allow-insecure-http"] => vec![
+            PathOption::new("true", "Permit plaintext HTTP when ACME/static TLS are unset"),
+            PathOption::new("false", "Require HTTPS (default; auto-generates self-signed cert)"),
+        ],
+        ["service", "api", "tls"] => vec![
+            PathOption::new("cert", "Path to PEM certificate chain file"),
+            PathOption::new("key", "Path to PEM private key file (PKCS#8)"),
         ],
         ["service", "api", "acme"] => vec![
             PathOption::new("enable", "Enable ACME automatic TLS provisioning"),
@@ -7249,8 +7321,13 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("peer-address", "Unicast peer IP (omit for multicast 225.0.0.50)"),
             PathOption::new("port", "UDP sync port (default 3780)"),
             PathOption::new("sync-interval", "Sync interval in seconds (default 1)"),
-            PathOption::new("secret", "Shared secret authenticating the sync stream (>= 16 chars, required)"),
+            PathOption::new("secret", "Shared secret authenticating/encrypting the sync stream (>= 16 chars)"),
+            PathOption::new("encryption", "ChaCha20-Poly1305 v3 wire encryption (enable | disable, default enable)"),
             PathOption::new("disable", "Disable conntrack synchronization"),
+        ],
+        ["service", "conntrack-sync", "encryption"] => vec![
+            PathOption::new("enable", "Encrypt sync batches with ChaCha20-Poly1305 (default)"),
+            PathOption::new("disable", "Use v2 HMAC-SHA256 authentication only"),
         ],
         ["service", "qos"] => vec![PathOption::new("interface", "Interface to shape")],
         ["service", "qos", "interface"] => config

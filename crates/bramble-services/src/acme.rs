@@ -499,6 +499,143 @@ pub fn build_tls_alpn01_cert_der(domain: &str, key_auth: &str) -> Result<(Vec<u8
     Ok((cert_der, pkcs8_der))
 }
 
+/// Generate a long-lived self-signed ECDSA P-256 X.509 v3 certificate for default HTTPS
+/// termination on the REST API & Web UI when neither ACME nor a static cert is configured.
+pub fn build_self_signed_tls_cert(
+    cn: &str,
+    san_ips: &[std::net::IpAddr],
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let pkcs8_der = generate_ecdsa_p256_pkcs8()?;
+    let rng = SystemRandom::new();
+    let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8_der, &rng)
+        .map_err(|e| format!("invalid ECDSA PKCS#8 key for self-signed TLS: {e}"))?;
+
+    let version = der_tlv(0xa0, &der_tlv(0x02, &[0x02])); // v3
+    let mut serial = [0u8; 8];
+    ring::rand::SecureRandom::fill(&rng, &mut serial)
+        .map_err(|_| "failed to generate self-signed serial".to_string())?;
+    serial[0] &= 0x7f;
+    if serial[0] == 0 {
+        serial[0] = 1;
+    }
+    let serial_der = der_tlv(0x02, &serial);
+
+    let sig_alg = der_seq(&[der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])]);
+    let cn_val = if cn.trim().is_empty() { "bramble" } else { cn.trim() };
+    let cn_attr = der_seq(&[
+        der_oid(&[0x55, 0x04, 0x03]),
+        der_tlv(0x0c, cn_val.as_bytes()),
+    ]);
+    let name = der_seq(&[der_set(&[cn_attr])]);
+
+    let now = Utc::now();
+    let not_before = (now - chrono::Duration::hours(1))
+        .format("%y%m%d%H%M%SZ")
+        .to_string();
+    let not_after = (now + chrono::Duration::days(3650))
+        .format("%y%m%d%H%M%SZ")
+        .to_string();
+    let validity = der_seq(&[
+        der_tlv(0x17, not_before.as_bytes()),
+        der_tlv(0x17, not_after.as_bytes()),
+    ]);
+
+    let spki_alg = der_seq(&[
+        der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
+        der_oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
+    ]);
+    let spki = der_seq(&[spki_alg, der_bit_string(kp.public_key().as_ref())]);
+
+    let mut san_entries = vec![
+        der_tlv(0x82, cn_val.as_bytes()),
+        der_tlv(0x82, b"localhost"),
+        der_tlv(0x87, &[127, 0, 0, 1]),
+    ];
+    for ip in san_ips {
+        match ip {
+            std::net::IpAddr::V4(v4) if !v4.is_unspecified() => {
+                san_entries.push(der_tlv(0x87, &v4.octets()));
+            }
+            std::net::IpAddr::V6(v6) if !v6.is_unspecified() => {
+                san_entries.push(der_tlv(0x87, &v6.octets()));
+            }
+            _ => {}
+        }
+    }
+    let san_ext = der_seq(&[
+        der_oid(&[0x55, 0x1d, 0x11]),
+        der_tlv(0x04, &der_seq(&san_entries)),
+    ]);
+    let extensions = der_tlv(0xa3, &der_seq(&[san_ext]));
+
+    let tbs = der_seq(&[
+        version,
+        serial_der,
+        sig_alg.clone(),
+        name.clone(),
+        validity,
+        name,
+        spki,
+        extensions,
+    ]);
+    let sig = kp
+        .sign(&rng, &tbs)
+        .map_err(|_| "failed to sign self-signed certificate".to_string())?;
+    let cert_der = der_seq(&[tbs, sig_alg, der_bit_string(sig.as_ref())]);
+    Ok((cert_der, pkcs8_der))
+}
+
+/// Load a static PEM certificate chain and PKCS#8 private key from disk.
+pub fn load_static_tls_files(
+    cert_path: &str,
+    key_path: &str,
+) -> Result<(Vec<Vec<u8>>, Vec<u8>), String> {
+    let cert_pem = std::fs::read_to_string(cert_path)
+        .map_err(|e| format!("failed to read TLS cert `{cert_path}`: {e}"))?;
+    let key_pem = std::fs::read_to_string(key_path)
+        .map_err(|e| format!("failed to read TLS key `{key_path}`: {e}"))?;
+    let certs = parse_pem_blocks(&cert_pem, "CERTIFICATE");
+    if certs.is_empty() {
+        return Err(format!("no CERTIFICATE blocks found in `{cert_path}`"));
+    }
+    let keys = parse_pem_blocks(&key_pem, "PRIVATE KEY");
+    let key = keys
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("no PKCS#8 PRIVATE KEY block found in `{key_path}`"))?;
+    Ok((certs, key))
+}
+
+/// Load a persistent self-signed TLS identity from `tls_dir` (`cert.pem` + `key.pem`),
+/// generating and saving one (`0700` dir, `0600` key) on first boot.
+pub fn load_or_generate_self_signed_tls(
+    tls_dir: &Path,
+    cn: &str,
+    listen_ip: Option<std::net::IpAddr>,
+) -> Result<(Vec<Vec<u8>>, Vec<u8>), String> {
+    let cert_path = tls_dir.join("cert.pem");
+    let key_path = tls_dir.join("key.pem");
+    if let (Ok(cert_pem), Ok(key_pem)) = (
+        std::fs::read_to_string(&cert_path),
+        std::fs::read_to_string(&key_path),
+    ) {
+        let certs = parse_pem_blocks(&cert_pem, "CERTIFICATE");
+        let keys = parse_pem_blocks(&key_pem, "PRIVATE KEY");
+        if !certs.is_empty()
+            && let Some(key) = keys.into_iter().next()
+        {
+            return Ok((certs, key));
+        }
+    }
+    let san_ips: Vec<std::net::IpAddr> = listen_ip.into_iter().collect();
+    let (cert_der, key_der) = build_self_signed_tls_cert(cn, &san_ips)?;
+    let cert_pem = encode_pem("CERTIFICATE", &cert_der);
+    let key_pem = encode_pem("PRIVATE KEY", &key_der);
+    let _ = write_secret(&key_path, key_pem.as_bytes());
+    let _ = std::fs::write(&cert_path, cert_pem.as_bytes());
+    Ok((vec![cert_der], key_der))
+}
+
 // ---------------------------------------------------------------------------
 // ACMEv2 HTTP Client (blocking via ureq inside spawn_blocking)
 // ---------------------------------------------------------------------------

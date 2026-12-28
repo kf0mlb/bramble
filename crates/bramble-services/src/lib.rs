@@ -1,6 +1,8 @@
 //! Built-in network services (DHCPv4 server, DNS forwarder, WireGuard, WAN DHCP client, NTP).
 
 pub mod acme;
+pub mod audit;
+pub mod auth_limit;
 pub mod babel;
 pub mod bfd;
 pub mod bgp;

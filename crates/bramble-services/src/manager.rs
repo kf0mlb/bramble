@@ -9,6 +9,8 @@ use tokio::task::JoinHandle;
 
 use crate::ServiceError;
 use crate::acme::{AcmeStatus, run_acme_manager};
+use crate::audit::AuditLog;
+use crate::auth_limit::AuthLimiter;
 use crate::conntrack_sync::{ConntrackSyncStatus, run_conntrack_sync};
 use crate::ddns::{DdnsStatus, run_ddns_updater};
 use crate::dhcp::{DhcpHaOptions, compile_pools, run_dhcp_lease_sync, run_dhcp_server_with_ha};
@@ -130,6 +132,8 @@ pub struct ServiceManager {
     edl_status: EdlStatus,
     geoip_status: GeoIpStatus,
     port_knock_status: PortKnockStatus,
+    auth_limiter: AuthLimiter,
+    audit_log: AuditLog,
     ddns_status: DdnsStatus,
     acme_status: AcmeStatus,
     netflow_status: NetflowStatus,
@@ -163,6 +167,8 @@ impl ServiceManager {
             edl_status: EdlStatus::new(),
             geoip_status: GeoIpStatus::new(),
             port_knock_status: PortKnockStatus::new(),
+            auth_limiter: AuthLimiter::new(),
+            audit_log: AuditLog::new(),
             ddns_status: DdnsStatus::new(),
             acme_status: AcmeStatus::new(),
             netflow_status: NetflowStatus::new(),
@@ -204,6 +210,14 @@ impl ServiceManager {
 
     pub fn port_knock_status(&self) -> &PortKnockStatus {
         &self.port_knock_status
+    }
+
+    pub fn auth_limiter(&self) -> &AuthLimiter {
+        &self.auth_limiter
+    }
+
+    pub fn audit_log(&self) -> &AuditLog {
+        &self.audit_log
     }
 
     pub fn wan_failover_status(&self) -> &WanFailoverStatus {

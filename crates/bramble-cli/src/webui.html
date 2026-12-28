@@ -636,11 +636,33 @@ async function doLogin() {
     sessionStorage.setItem('bramble_level', myLevel);
     document.getElementById('login-overlay').classList.add('hidden');
     applyLevelChrome();
+    if (data.must_change_password) {
+      openForcePasswordChangeModal(password);
+      return;
+    }
     connectWs();
     renderTab();
   } catch (e) {
     document.getElementById('login-err').textContent = e.message;
   }
+}
+
+function openForcePasswordChangeModal(currentPassword) {
+  const body = `<p class="full" style="color:var(--warn);font-size:12px;margin:0 0 8px 0">You signed in with a default or expired password. Set a new password (min 8 characters) before continuing.</p>`
+    + `<div class="modal-field full"><label>New Password</label><input id="m-fpw-1" type="password" placeholder="At least 8 characters" /></div>`
+    + `<div class="modal-field full"><label>Confirm New Password</label><input id="m-fpw-2" type="password" placeholder="Repeat new password" /></div>`;
+  openFormModal('Password Change Required', body, async () => {
+    const p1 = val('m-fpw-1'), p2 = val('m-fpw-2');
+    if (p1.length < 8) throw new Error('Password must be at least 8 characters');
+    if (p1 !== p2) throw new Error('Passwords do not match');
+    await api('/api/v1/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: p1 }),
+    });
+    toast('Password updated');
+    connectWs();
+    renderTab();
+  });
 }
 
 function logout() {

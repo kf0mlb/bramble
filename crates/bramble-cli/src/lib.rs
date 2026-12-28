@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bramble_config::{
-    Config, ConfigStore, PathOption, UserLevel, complete_path_options, render_json,
+    Config, ConfigStore, PathOption, UserLevel, complete_path_options, hash_password, render_json,
     verify_password,
 };
 use bramble_dataplane::{DataplaneError, compile_firewall_plan};
@@ -58,6 +58,10 @@ pub struct ShellState {
     /// always been. The SSH and console paths overwrite it with the real level once the user
     /// authenticates.
     pub level: UserLevel,
+    /// Authenticated username driving this shell (used for audit logs and forced password change).
+    pub auth_user: Option<String>,
+    /// Audit source tag (`"console"` or `"ssh:<ip>"`).
+    pub audit_source: String,
 }
 
 /// Minimum privilege required by an operational command, keyed on its first token.
@@ -126,12 +130,76 @@ impl ShellState {
             services,
             dry_run: false,
             level: UserLevel::Admin,
+            auth_user: None,
+            audit_source: "console".into(),
         }
     }
 
     /// Set the privilege level for this shell, normally straight after authentication.
     pub fn set_level(&mut self, level: UserLevel) {
         self.level = level;
+    }
+
+    /// Record the authenticated username and source channel (`"console"` or `"ssh:<ip>"`).
+    pub fn set_session_context(&mut self, user: Option<String>, source: String) {
+        self.auth_user = user;
+        self.audit_source = source;
+    }
+
+    fn must_change_password(&self) -> bool {
+        let Some(user) = self.auth_user.as_deref() else {
+            return false;
+        };
+        let guard = self.store.lock().expect("config store lock");
+        guard
+            .running()
+            .system
+            .login
+            .user
+            .get(user)
+            .is_some_and(|u| u.must_change_password)
+    }
+
+    fn rotate_own_password(&self, new_password: &str) -> Result<String, String> {
+        let Some(user) = self.auth_user.clone() else {
+            return Err("no authenticated user in this session".into());
+        };
+        if new_password.len() < 8 {
+            return Err("new password must be at least 8 characters".into());
+        }
+        let hashed = hash_password(new_password).map_err(|e| e.to_string())?;
+        let mut guard = self.store.lock().expect("config store lock");
+        let cur_same = guard
+            .running()
+            .system
+            .login
+            .user
+            .get(&user)
+            .and_then(|u| u.encrypted_password.as_deref())
+            .is_some_and(|h| verify_password(h, new_password));
+        if cur_same {
+            return Err("new password must differ from the current password".into());
+        }
+        let mut next = guard.running().clone();
+        if let Some(u) = next.system.login.user.get_mut(&user) {
+            u.encrypted_password = Some(hashed.clone());
+            u.must_change_password = false;
+        }
+        let _ = guard.replace_running_and_candidate(next);
+        if let Some(path) = &self.config_path {
+            let _ = guard.save_json_file(path);
+        }
+        if let Some(svc) = &self.services {
+            svc.audit_log().record(
+                Some(svc.logger()),
+                &user,
+                &self.audit_source,
+                "password-change",
+                None,
+                "rotated account password",
+            );
+        }
+        Ok(format!("Password updated for `{user}`.\n"))
     }
 
     /// Look up `username`'s configured level, falling back to [`UserLevel::Admin`] for an account
@@ -214,6 +282,23 @@ impl ShellState {
         let tokens = tokenize(cmd_part)?;
         if tokens.is_empty() {
             return Ok(Some(String::new()));
+        }
+
+        // Enforce forced password rotation before allowing any other command (e.g. over SSH).
+        if self.must_change_password() {
+            if tokens[0] == "exit" || tokens[0] == "quit" {
+                return Ok(None);
+            }
+            if tokens[0] == "passwd" {
+                let new_pw = tokens
+                    .get(1)
+                    .ok_or_else(|| "usage: passwd <new-password> (minimum 8 characters)".to_owned())?;
+                return Ok(Some(self.rotate_own_password(new_pw)?));
+            }
+            return Err(
+                "Password change required before continuing. Run: passwd <new-password> (min 8 chars)"
+                    .into(),
+            );
         }
 
         // Contextual `?` or `help ...` at any command level.
@@ -455,6 +540,14 @@ impl ShellState {
                     PathOption {
                         name: "commit".into(),
                         description: "Show commit revision history for rollback",
+                    },
+                    PathOption {
+                        name: "audit".into(),
+                        description: "Show persistent configuration audit log",
+                    },
+                    PathOption {
+                        name: "auth-lockouts".into(),
+                        description: "Show active SSH/API authentication IP lockouts",
                     },
                 ]),
                 2 if matches!(prefix[1].as_str(), "configuration" | "config" | "conf") => {
@@ -723,7 +816,15 @@ impl ShellState {
                         name: "log".into(),
                         description: "Clear in-memory system log ring buffer",
                     },
+                    PathOption {
+                        name: "system".into(),
+                        description: "Clear system runtime state (auth-lockouts)",
+                    },
                 ]),
+                2 if prefix[1] == "system" => format_options(&[PathOption {
+                    name: "auth-lockouts".into(),
+                    description: "Clear SSH/API authentication IP lockouts (optional IP)",
+                }]),
                 2 if prefix[1] == "dhcp" => format_options(&[PathOption {
                     name: "leases".into(),
                     description: "Clear active DHCPv4 leases",
@@ -802,6 +903,10 @@ impl ShellState {
                             PathOption {
                                 name: "allow-insecure-transport".into(),
                                 description: "Permit a plaintext http:// source (refused by default)",
+                            },
+                            PathOption {
+                                name: "allow-unsigned".into(),
+                                description: "Permit flashing an unsigned bundle without manifest.sig (dev only)",
                             },
                         ])
                     }
@@ -926,7 +1031,7 @@ impl ShellState {
     }
 
     fn exec_update_operational(&self, args: &[String]) -> Result<String, String> {
-        const USAGE: &str = "usage: update system image <url|file> [sha256 <digest>] [allow-insecure-transport]";
+        const USAGE: &str = "usage: update system image <url|file> [sha256 <digest>] [allow-insecure-transport] [allow-unsigned]";
         if !matches!(
             (args.first().map(String::as_str), args.get(1).map(String::as_str)),
             (Some("system"), Some("image"))
@@ -958,6 +1063,10 @@ impl ShellState {
                     opts.allow_insecure_transport = true;
                     i += 1;
                 }
+                "allow-unsigned" => {
+                    opts.allow_unsigned = true;
+                    i += 1;
+                }
                 other => return Err(format!("unexpected `{other}`; {USAGE}")),
             }
         }
@@ -981,13 +1090,11 @@ impl ShellState {
             })?;
         }
 
-        if opts.expected_bundle_sha256.is_none() {
+        if opts.allow_unsigned {
             if let Some(svc) = &self.services {
                 svc.logger().warn(
                     "upgrade",
-                    format!(
-                        "flashing {source} with no pinned sha256: bundle integrity is self-attested and not authenticated"
-                    ),
+                    format!("flashing {source} with `allow-unsigned` override: Ed25519 signature check bypassed"),
                 );
             }
         }
@@ -1069,8 +1176,18 @@ impl ShellState {
                     )),
                 }
             }
+            Some("system")
+                if matches!(args.get(1).map(String::as_str), Some("auth-lockouts")) =>
+            {
+                let Some(svc) = &self.services else {
+                    return Ok("Service manager not active.\n".into());
+                };
+                let target = args.get(2).map(String::as_str);
+                let cleared = svc.auth_limiter().clear(target);
+                Ok(format!("Cleared {cleared} authentication lockout entry(ies).\n"))
+            }
             _ => Err(
-                "usage: clear <dhcp leases [all | <ip|mac>] | firewall <statistics | port-knocking [profile]> | log>"
+                "usage: clear <dhcp leases [all | <ip|mac>] | firewall <statistics | port-knocking [profile]> | system auth-lockouts [ip] | log>"
                     .into(),
             ),
         }
@@ -1166,6 +1283,50 @@ impl ShellState {
             Some("system") if matches!(args.get(1).map(String::as_str), Some("commit" | "commits")) => {
                 Ok(self.show_system_commit())
             }
+            Some("system") if matches!(args.get(1).map(String::as_str), Some("audit")) => {
+                let limit: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(50);
+                let Some(svc) = &self.services else {
+                    return Ok("Audit log not active.\n".into());
+                };
+                let entries = svc.audit_log().recent(limit);
+                if entries.is_empty() {
+                    return Ok("No configuration audit entries recorded.\n".into());
+                }
+                let mut out = String::from("Timestamp             User         Source             Action          Rev\n");
+                for e in entries {
+                    let rev = e.revision.map_or_else(|| "-".into(), |r| r.to_string());
+                    writeln!(
+                        out,
+                        "{:<21} {:<12} {:<18} {:<15} {}",
+                        e.timestamp, e.user, e.source, e.action, rev
+                    )
+                    .ok();
+                }
+                Ok(out)
+            }
+            Some("system") if matches!(args.get(1).map(String::as_str), Some("auth-lockouts")) => {
+                let Some(svc) = &self.services else {
+                    return Ok("Auth limiter not active.\n".into());
+                };
+                let list = svc.auth_limiter().list();
+                if list.is_empty() {
+                    return Ok("No active authentication lockouts or recent failures.\n".into());
+                }
+                let mut out = String::from("Source IP         Locked  Remaining  RecentFails  TotalFails\n");
+                for item in list {
+                    writeln!(
+                        out,
+                        "{:<17} {:<7} {:<10} {:<12} {}",
+                        item.source_ip,
+                        if item.locked { "yes" } else { "no" },
+                        format!("{}s", item.remaining_secs),
+                        item.recent_failures,
+                        item.total_failures
+                    )
+                    .ok();
+                }
+                Ok(out)
+            }
             Some("system") if matches!(args.get(1).map(String::as_str), Some("status")) => {
                 let hostname = self
                     .store
@@ -1257,18 +1418,22 @@ impl ShellState {
                     return Ok("REST & WebSocket API is disabled.\n".into());
                 }
                 let bind = api.listen_address.as_deref().unwrap_or("0.0.0.0");
-                let scheme = if self
+                let (scheme, tls_mode) = if self
                     .services
                     .as_deref()
                     .and_then(|s| s.acme_status().tls_identity())
                     .is_some()
                 {
-                    "https"
+                    ("https", "acme")
+                } else if api.tls_cert.is_some() && api.tls_key.is_some() {
+                    ("https", "static")
+                } else if api.allow_insecure_http {
+                    ("http", "plain-http (allow-insecure-http)")
                 } else {
-                    "http"
+                    ("https", "self-signed")
                 };
                 Ok(format!(
-                    "REST & WebSocket API: {scheme}://{bind}:{}/api/v1 (ws: /api/v1/ws)\n",
+                    "REST & WebSocket API: {scheme}://{bind}:{}/api/v1 (ws: /api/v1/ws, tls: {tls_mode})\n",
                     api.port
                 ))
             }
@@ -1794,6 +1959,7 @@ impl ShellState {
             "compare" => Ok(Some(self.store.lock().expect("config store lock").compare())),
             "commit" => {
                 let mut guard = self.store.lock().expect("config store lock");
+                let diff = guard.compare();
                 match guard.commit().map_err(|e| e.to_string())? {
                     Some(rev) => {
                         let note = if self.dry_run {
@@ -1803,6 +1969,14 @@ impl ShellState {
                         };
                         if let Some(svc) = &self.services {
                             svc.reconcile(guard.running()).map_err(|e| e.to_string())?;
+                            svc.audit_log().record(
+                                Some(svc.logger()),
+                                self.auth_user.as_deref().unwrap_or("console"),
+                                &self.audit_source,
+                                "commit",
+                                Some(rev),
+                                &diff,
+                            );
                         }
                         let _ = self.confirm_tracker.confirm();
                         Ok(Some(format!("Committed revision {rev}.{note}\n")))
@@ -1819,6 +1993,7 @@ impl ShellState {
                     return Err("commit-confirm minutes must be >= 1".into());
                 }
                 let mut guard = self.store.lock().expect("config store lock");
+                let diff = guard.compare();
                 match guard.commit().map_err(|e| e.to_string())? {
                     Some(rev) => {
                         let note = if self.dry_run {
@@ -1828,6 +2003,14 @@ impl ShellState {
                         };
                         if let Some(svc) = &self.services {
                             svc.reconcile(guard.running()).map_err(|e| e.to_string())?;
+                            svc.audit_log().record(
+                                Some(svc.logger()),
+                                self.auth_user.as_deref().unwrap_or("console"),
+                                &self.audit_source,
+                                "commit-confirm",
+                                Some(rev),
+                                &diff,
+                            );
                         }
                         let dur = Duration::from_secs(mins * 60);
                         let armed = self.confirm_tracker.arm(dur, rev);
@@ -1877,6 +2060,16 @@ impl ShellState {
                 let mut guard = self.store.lock().expect("config store lock");
                 guard.rollback(rev).map_err(|e| e.to_string())?;
                 let note = apply_dataplane(guard.running())?;
+                if let Some(svc) = &self.services {
+                    svc.audit_log().record(
+                        Some(svc.logger()),
+                        self.auth_user.as_deref().unwrap_or("console"),
+                        &self.audit_source,
+                        "rollback",
+                        Some(rev),
+                        &format!("rolled back to revision {rev}"),
+                    );
+                }
                 Ok(Some(format!("Rolled back to revision {rev}.{note}\n")))
             }
             "save" => {
@@ -2148,7 +2341,7 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
                 "configuration",
             ]),
             2 => match eff_parts[1].as_str() {
-                "system" => words(&["status", "image", "commit"]),
+                "system" => words(&["status", "image", "commit", "audit", "auth-lockouts"]),
                 "firewall" | "fw" => words(&["statistics", "edl", "geoip", "port-knocking"]),
                 "dns" => words(&["blocklist"]),
                 "dhcp" => words(&["leases"]),
@@ -2162,10 +2355,11 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
             _ => Vec::new(),
         },
         (Mode::Operational, Some("clear")) => match eff_parts.len() {
-            1 => words(&["dhcp", "firewall", "log"]),
+            1 => words(&["dhcp", "firewall", "log", "system"]),
             2 => match eff_parts[1].as_str() {
                 "dhcp" => words(&["leases"]),
                 "firewall" | "fw" => words(&["statistics", "port-knocking"]),
+                "system" => words(&["auth-lockouts"]),
                 _ => Vec::new(),
             },
             // `clear dhcp leases <ip|mac>` also takes a free-form target.
@@ -2192,7 +2386,7 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
                 if last == Some("sha256") {
                     Vec::new()
                 } else {
-                    words(&["sha256", "allow-insecure-transport"])
+                    words(&["sha256", "allow-insecure-transport", "allow-unsigned"])
                 }
             }
             _ => Vec::new(),
@@ -2254,7 +2448,11 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
 ///
 /// Returns the authenticated account's name, or `None` when no accounts are configured and the
 /// console is therefore unauthenticated.
-fn console_login(store: &Arc<Mutex<ConfigStore>>) -> Option<String> {
+fn console_login(
+    store: &Arc<Mutex<ConfigStore>>,
+    config_path: Option<&PathBuf>,
+    services: Option<&Arc<ServiceManager>>,
+) -> Option<String> {
     let pre_login = {
         let guard = store.lock().expect("config store lock");
         let login = &guard.running().system.login;
@@ -2290,7 +2488,7 @@ fn console_login(store: &Arc<Mutex<ConfigStore>>) -> Option<String> {
         let _ = std::io::stdout().flush();
         let pass = read_password_from_stdin();
 
-        let valid = {
+        let (valid, must_change) = {
             let guard = store.lock().expect("config store lock");
             guard
                 .running()
@@ -2298,11 +2496,78 @@ fn console_login(store: &Arc<Mutex<ConfigStore>>) -> Option<String> {
                 .login
                 .user
                 .get(user)
-                .and_then(|u| u.encrypted_password.as_deref())
-                .is_some_and(|hash| verify_password(hash, &pass))
+                .map(|u| {
+                    let ok = u
+                        .encrypted_password
+                        .as_deref()
+                        .is_some_and(|hash| verify_password(hash, &pass));
+                    (ok, u.must_change_password)
+                })
+                .unwrap_or((false, false))
         };
         if valid {
+            if let Some(svc) = services {
+                svc.auth_limiter().record_console_success();
+            }
+            if must_change {
+                println!("Password change required for `{user}` before continuing.");
+                loop {
+                    print!("New password (min 8 chars): ");
+                    let _ = std::io::stdout().flush();
+                    let new1 = read_password_from_stdin();
+                    if new1.len() < 8 {
+                        println!("Password must be at least 8 characters.");
+                        continue;
+                    }
+                    if new1 == pass {
+                        println!("New password must differ from the current password.");
+                        continue;
+                    }
+                    print!("Confirm new password: ");
+                    let _ = std::io::stdout().flush();
+                    let new2 = read_password_from_stdin();
+                    if new1 != new2 {
+                        println!("Passwords do not match. Try again.");
+                        continue;
+                    }
+                    match hash_password(&new1) {
+                        Ok(hashed) => {
+                            let mut guard = store.lock().expect("config store lock");
+                            let mut next = guard.running().clone();
+                            if let Some(u) = next.system.login.user.get_mut(user) {
+                                u.encrypted_password = Some(hashed);
+                                u.must_change_password = false;
+                            }
+                            let _ = guard.replace_running_and_candidate(next);
+                            if let Some(p) = config_path {
+                                let _ = guard.save_json_file(p);
+                            }
+                            if let Some(svc) = services {
+                                svc.audit_log().record(
+                                    Some(svc.logger()),
+                                    user,
+                                    "console",
+                                    "password-change",
+                                    None,
+                                    "rotated default password on first console login",
+                                );
+                            }
+                            println!("Password updated and saved.");
+                            break;
+                        }
+                        Err(e) => println!("Failed to hash password: {e}"),
+                    }
+                }
+            }
             return Some(user.to_owned());
+        }
+        if let Some(svc) = services {
+            let delay = svc.auth_limiter().record_console_failure();
+            svc.logger().warn(
+                "console",
+                format!("rejected console login for user `{user}` (delay {}s)", delay.as_secs()),
+            );
+            std::thread::sleep(delay);
         }
         println!("Login incorrect.");
     }
@@ -2344,7 +2609,7 @@ pub fn run_repl(
     services: Option<Arc<ServiceManager>>,
 ) -> Result<(), String> {
     loop {
-        let console_user = console_login(&store);
+        let console_user = console_login(&store, config_path.as_ref(), services.as_ref());
         {
             let guard = store.lock().expect("config store lock");
             let b = &guard.running().system.login.banner;
@@ -2362,6 +2627,7 @@ pub fn run_repl(
         );
         if let Some(user) = &console_user {
             shell.set_level(ShellState::level_for_user(&store, user));
+            shell.set_session_context(Some(user.clone()), "console".into());
         }
         let state = Arc::new(Mutex::new(shell));
         let helper = BrambleHelper {

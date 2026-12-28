@@ -159,7 +159,8 @@ cat > "$CFG_DIR/running.json" <<EOF
     "login": {
       "user": {
         "admin": {
-          "encrypted_password": "$ADMIN_HASH"
+          "encrypted_password": "$ADMIN_HASH",
+          "must_change_password": true
         }
       }
     },
@@ -280,7 +281,13 @@ cat > "$BUNDLE_DIR/manifest.json" <<EOF
 }
 EOF
 UPDATE_TAR="$OUT_DIR/bramble-update-x86_64.tar.gz"
-tar -C "$BUNDLE_DIR" -czf "$UPDATE_TAR" vmlinuz initramfs.cpio.gz manifest.json
+if [[ -n "${BRAMBLE_SIGNING_KEY:-}" && -f "${BRAMBLE_SIGNING_KEY}" ]]; then
+    python3 "$ROOT_DIR/scripts/sign_manifest.py" "$BRAMBLE_SIGNING_KEY" "$BUNDLE_DIR/manifest.json" "$BUNDLE_DIR/manifest.sig"
+    tar -C "$BUNDLE_DIR" -czf "$UPDATE_TAR" vmlinuz initramfs.cpio.gz manifest.json manifest.sig
+else
+    echo "WARNING: BRAMBLE_SIGNING_KEY not set — building unsigned dev bundle (requires allow-unsigned to flash)"
+    tar -C "$BUNDLE_DIR" -czf "$UPDATE_TAR" vmlinuz initramfs.cpio.gz manifest.json
+fi
 
 # Digest of the whole archive. manifest.json travels *inside* the bundle, so it proves only that
 # the bundle is internally consistent. This digest is what an operator pins out of band:

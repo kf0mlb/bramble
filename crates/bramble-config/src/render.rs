@@ -199,6 +199,9 @@ pub fn render_curly(config: &Config) -> String {
                 writeln!(out, "            encrypted-password <redacted>").ok();
             }
             writeln!(out, "            level {}", user.level.as_str()).ok();
+            if user.must_change_password {
+                writeln!(out, "            must-change-password true").ok();
+            }
             for k in &user.ssh_keys {
                 writeln!(out, "            ssh-key {}", quote(k)).ok();
             }
@@ -1881,6 +1884,9 @@ pub fn render_curly(config: &Config) -> String {
             if cts.secret.is_some() {
                 writeln!(out, "        secret \"********\"").ok();
             }
+            if !cts.encryption {
+                writeln!(out, "        encryption disable").ok();
+            }
             if cts.disable {
                 writeln!(out, "        disable").ok();
             }
@@ -1996,6 +2002,9 @@ pub fn render_curly(config: &Config) -> String {
             || api.listen_address.is_some()
             || api.port != 8080
             || api.cors_allow_origin.is_some()
+            || api.allow_insecure_http
+            || api.tls_cert.is_some()
+            || api.tls_key.is_some()
             || has_acme
         {
             writeln!(out, "    api {{").ok();
@@ -2010,6 +2019,19 @@ pub fn render_curly(config: &Config) -> String {
             }
             if let Some(cors) = &api.cors_allow_origin {
                 writeln!(out, "        cors-allow-origin {}", quote(cors)).ok();
+            }
+            if api.allow_insecure_http {
+                writeln!(out, "        allow-insecure-http true").ok();
+            }
+            if api.tls_cert.is_some() || api.tls_key.is_some() {
+                writeln!(out, "        tls {{").ok();
+                if let Some(c) = &api.tls_cert {
+                    writeln!(out, "            cert {}", quote(c)).ok();
+                }
+                if let Some(k) = &api.tls_key {
+                    writeln!(out, "            key {}", quote(k)).ok();
+                }
+                writeln!(out, "        }}").ok();
             }
             if has_acme {
                 writeln!(out, "        acme {{").ok();
@@ -2197,6 +2219,9 @@ pub fn render_commands(config: &Config) -> String {
             user.level.as_str()
         )
         .ok();
+        if user.must_change_password {
+            writeln!(out, "set system login user {uname} must-change-password true").ok();
+        }
         for k in &user.ssh_keys {
             writeln!(out, "set system login user {uname} ssh-key {}", quote(k)).ok();
         }
@@ -3692,6 +3717,9 @@ pub fn render_commands(config: &Config) -> String {
     if let Some(sec) = &cts.secret {
         writeln!(out, "set service conntrack-sync secret {}", quote(sec)).ok();
     }
+    if !cts.encryption {
+        writeln!(out, "set service conntrack-sync encryption disable").ok();
+    }
     if cts.disable {
         writeln!(out, "set service conntrack-sync disable").ok();
     }
@@ -3795,6 +3823,15 @@ pub fn render_commands(config: &Config) -> String {
     }
     if let Some(cors) = &api.cors_allow_origin {
         writeln!(out, "set service api cors-allow-origin {}", quote(cors)).ok();
+    }
+    if api.allow_insecure_http {
+        writeln!(out, "set service api allow-insecure-http true").ok();
+    }
+    if let Some(c) = &api.tls_cert {
+        writeln!(out, "set service api tls cert {}", quote(c)).ok();
+    }
+    if let Some(k) = &api.tls_key {
+        writeln!(out, "set service api tls key {}", quote(k)).ok();
     }
     let acme = &api.acme;
     if acme.enable {

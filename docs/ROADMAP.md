@@ -8,11 +8,12 @@
 
 ### Milestone 15 (1.0.0) — Production Readiness
 See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the full bar and rationale.
-- [ ] TLS on the REST API by default (self-signed fallback + configurable static cert/key alongside ACMEv2)
-- [ ] Signed upgrade bundles verified against a release key embedded in the image
-- [ ] Forced password change on first login for the seeded `admin` account
-- [ ] Authentication rate limiting and lockout on SSH, console, and the API
-- [ ] Configuration audit log recording account, source, and timestamp per commit
+- [x] TLS on the REST API by default (self-signed fallback under `/config/tls/` + configurable static `tls cert`/`key` alongside ACMEv2, plus `allow-insecure-http` opt-in)
+- [x] Signed upgrade bundles verified against an embedded Ed25519 release public key (`manifest.sig`, with `allow-unsigned` dev override and `scripts/sign_manifest.py`)
+- [x] Forced password change on first login for the seeded `admin` account (`must_change_password` across console, SSH `passwd`, REST API `/api/v1/auth/change-password`, and Web UI modal)
+- [x] Authentication rate limiting and lockout (progressive 1–5s delay on physical console without hard lockout; IP lockout on SSH and REST API; `show/clear system auth-lockouts`)
+- [x] Configuration audit log recording account, source, revision, and redacted diff per commit/rollback (`/config/audit.jsonl` + RFC 5424 syslog; `show system audit`, `GET /api/v1/system/audit`)
+- [x] Conntrack-sync v3 wire encryption (`ChaCha20-Poly1305` default-on; optional `service conntrack-sync encryption enable|disable`)
 
 ### Milestone 16 (1.1.0) — New Hardware Platforms
 - [x] Add `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` cross-compilation CI/checks

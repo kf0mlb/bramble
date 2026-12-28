@@ -43,7 +43,10 @@ struct BrambleSshServer {
 impl Server for BrambleSshServer {
     type Handler = BrambleSshHandler;
 
-    fn new_client(&mut self, _peer_addr: Option<SocketAddr>) -> Self::Handler {
+    fn new_client(&mut self, peer_addr: Option<SocketAddr>) -> Self::Handler {
+        let peer_ip = peer_addr
+            .map(|a| a.ip().to_string())
+            .unwrap_or_else(|| "unknown".into());
         BrambleSshHandler {
             store: Arc::clone(&self.store),
             config_path: self.config_path.clone(),
@@ -57,6 +60,7 @@ impl Server for BrambleSshServer {
             cursor_pos: HashMap::new(),
             monitor_tasks: HashMap::new(),
             auth_user: None,
+            peer_ip,
         }
     }
 }
@@ -110,6 +114,7 @@ struct BrambleSshHandler {
     /// Account name russh accepted, recorded so every shell opened on this connection can be
     /// given that account's privilege level.
     auth_user: Option<String>,
+    peer_ip: String,
 }
 
 fn send_crlf(session: &mut Session, channel: ChannelId, text: &str) {
@@ -207,6 +212,20 @@ impl Handler for BrambleSshHandler {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if let Some(svc) = &self.services
+            && let Some(rem) = svc.auth_limiter().check_locked(&self.peer_ip)
+        {
+            svc.logger().warn(
+                "ssh",
+                format!(
+                    "blocked password attempt for `{user}` from locked-out IP {} ({rem}s remaining)",
+                    self.peer_ip
+                ),
+            );
+            return Ok(Auth::Reject {
+                proceed_with_methods: None,
+            });
+        }
         let ok = {
             let guard = self.store.lock().expect("config store lock");
             guard
@@ -221,14 +240,29 @@ impl Handler for BrambleSshHandler {
         if ok {
             self.auth_user = Some(user.to_owned());
             if let Some(svc) = &self.services {
-                svc.logger()
-                    .info("ssh", format!("accepted password for user `{user}`"));
+                svc.auth_limiter().record_success(&self.peer_ip);
+                svc.logger().info(
+                    "ssh",
+                    format!("accepted password for user `{user}` from {}", self.peer_ip),
+                );
             }
             Ok(Auth::Accept)
         } else {
             if let Some(svc) = &self.services {
-                svc.logger()
-                    .warn("ssh", format!("rejected password for user `{user}`"));
+                if let Some(lock_secs) = svc.auth_limiter().record_failure(&self.peer_ip) {
+                    svc.logger().warn(
+                        "ssh",
+                        format!(
+                            "locked out IP {} for {lock_secs}s after repeated failed SSH logins (user `{user}`)",
+                            self.peer_ip
+                        ),
+                    );
+                } else {
+                    svc.logger().warn(
+                        "ssh",
+                        format!("rejected password for user `{user}` from {}", self.peer_ip),
+                    );
+                }
             }
             Ok(Auth::Reject {
                 proceed_with_methods: None,
@@ -291,6 +325,7 @@ impl Handler for BrambleSshHandler {
             Some(user) => ShellState::level_for_user(&self.store, user),
             None => UserLevel::ReadOnly,
         });
+        shell.set_session_context(self.auth_user.clone(), format!("ssh:{}", self.peer_ip));
         self.shells.insert(id, Arc::new(Mutex::new(shell)));
         Ok(true)
     }

@@ -4,12 +4,22 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use base64::Engine;
 use flate2::read::GzDecoder;
+use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tar::Archive;
 
 use crate::ServiceError;
+
+/// Embedded 32-byte Ed25519 release signing public key
+/// (`ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILNrFEfRqTQaCBhN3mZMW/8JimuCfKXvGgL5rYT//1YW`).
+pub const RELEASE_SIGNING_PUBKEY: [u8; 32] = [
+    0xb3, 0x6b, 0x14, 0x47, 0xd1, 0xa9, 0x34, 0x1a, 0x08, 0x18, 0x4d, 0xde, 0x66, 0x4c, 0x5b,
+    0xff, 0x09, 0x8a, 0x6b, 0x82, 0x7c, 0xa5, 0xef, 0x1a, 0x02, 0xf9, 0xad, 0x84, 0xff, 0xff,
+    0x56, 0x16,
+];
 
 /// Active or target A/B boot slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,17 +82,19 @@ pub struct UpgradeManifest {
     pub initramfs_sha256: Option<String>,
 }
 
-/// Transport and pinning options for an upgrade.
+/// Transport, signature, and pinning options for an upgrade.
 ///
-/// Defaults are the safe choice: HTTPS only, and no out-of-band digest supplied.
+/// Defaults are the safe choice: HTTPS only, Ed25519 release signature required, and optional
+/// out-of-band SHA-256 pinning.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpgradeOptions {
     /// Permit a plaintext `http://` download. Off by default because an upgrade bundle fetched
     /// over cleartext HTTP can be replaced wholesale in flight.
     pub allow_insecure_transport: bool,
+    /// Permit flashing a bundle without a valid `manifest.sig` Ed25519 signature (for local dev
+    /// builds only; refused by default).
+    pub allow_unsigned: bool,
     /// SHA-256 of the entire `.tar.gz`, obtained out of band (release notes, signed index, etc.).
-    /// When set it is checked before the archive is opened, and it is the only check in this
-    /// module that provides any tamper resistance.
     pub expected_bundle_sha256: Option<String>,
 }
 
@@ -166,30 +178,52 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Unpack and verify a `.tar.gz` OS upgrade bundle containing `vmlinuz` and `initramfs.cpio.gz`.
+/// Decode a `manifest.sig` payload (either raw 64-byte Ed25519 signature or base64-encoded).
+fn decode_ed25519_sig(raw: &[u8]) -> Result<[u8; 64], ServiceError> {
+    if raw.len() == 64 {
+        let mut out = [0u8; 64];
+        out.copy_from_slice(raw);
+        return Ok(out);
+    }
+    let trimmed = std::str::from_utf8(raw)
+        .map_err(|_| ServiceError::Config("manifest.sig is not 64 raw bytes or valid UTF-8 base64".into()))?
+        .trim();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|e| ServiceError::Config(format!("invalid base64 in manifest.sig: {e}")))?;
+    if decoded.len() != 64 {
+        return Err(ServiceError::Config(format!(
+            "manifest.sig decoded to {} bytes (expected 64)",
+            decoded.len()
+        )));
+    }
+    let mut out = [0u8; 64];
+    out.copy_from_slice(&decoded);
+    Ok(out)
+}
+
+/// Unpack and verify a `.tar.gz` OS upgrade bundle against [`RELEASE_SIGNING_PUBKEY`].
 ///
-/// # This is an integrity check, not an authenticity check
-///
-/// `manifest.json` travels **inside the same tarball** as the payloads it describes, so it is
-/// self-attesting: anyone who can replace the bundle can also replace the manifest and recompute
-/// both digests. What this function detects is accidental corruption — a truncated download, bad
-/// storage, a half-written mirror — not deliberate tampering.
-///
-/// Real tamper resistance requires a *detached* signature verified against a public key embedded
-/// in the running image at build time (ed25519/minisign), which Bramble does not yet implement.
-/// Until it does, the only meaningful anti-tampering control here is
-/// [`UpgradeOptions::expected_bundle_sha256`], a digest the operator obtains from a trusted
-/// channel and pins against the whole archive. Treat the upgrade path as trusted-network-only.
-///
-/// A bundle with no `manifest.json`, or whose manifest omits either digest, is **rejected** —
-/// an unverifiable bundle must never flash silently.
+/// Requires a valid `manifest.sig` Ed25519 signature over `manifest.json` unless `allow_unsigned`
+/// is set.
 pub fn extract_and_verify_bundle(tgz_bytes: &[u8]) -> Result<ExtractedBundle, ServiceError> {
+    extract_and_verify_bundle_with_key(tgz_bytes, &RELEASE_SIGNING_PUBKEY, false)
+}
+
+/// Unpack and verify a `.tar.gz` OS upgrade bundle against a caller-supplied 32-byte Ed25519
+/// public key (or skip signature enforcement when `allow_unsigned` is true).
+pub fn extract_and_verify_bundle_with_key(
+    tgz_bytes: &[u8],
+    pubkey: &[u8; 32],
+    allow_unsigned: bool,
+) -> Result<ExtractedBundle, ServiceError> {
     let gz = GzDecoder::new(tgz_bytes);
     let mut archive = Archive::new(gz);
 
     let mut vmlinuz: Option<Vec<u8>> = None;
     let mut initramfs: Option<Vec<u8>> = None;
-    let mut manifest: Option<UpgradeManifest> = None;
+    let mut manifest_raw: Option<Vec<u8>> = None;
+    let mut manifest_sig: Option<Vec<u8>> = None;
 
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -213,9 +247,12 @@ pub fn extract_and_verify_bundle(tgz_bytes: &[u8]) -> Result<ExtractedBundle, Se
             "manifest.json" => {
                 let mut buf = Vec::new();
                 entry.read_to_end(&mut buf)?;
-                let parsed: UpgradeManifest = serde_json::from_slice(&buf)
-                    .map_err(|e| ServiceError::Config(format!("invalid manifest.json: {e}")))?;
-                manifest = Some(parsed);
+                manifest_raw = Some(buf);
+            }
+            "manifest.sig" => {
+                let mut buf = Vec::new();
+                entry.read_to_end(&mut buf)?;
+                manifest_sig = Some(buf);
             }
             _ => {}
         }
@@ -228,12 +265,32 @@ pub fn extract_and_verify_bundle(tgz_bytes: &[u8]) -> Result<ExtractedBundle, Se
         ServiceError::Config("upgrade bundle is missing `initramfs.cpio.gz`".into())
     })?;
 
-    let m = manifest.ok_or_else(|| {
+    let m_bytes = manifest_raw.ok_or_else(|| {
         ServiceError::Config(
             "upgrade bundle is missing `manifest.json`; refusing to flash an unverifiable image"
                 .into(),
         )
     })?;
+
+    if !allow_unsigned {
+        let sig_raw = manifest_sig.ok_or_else(|| {
+            ServiceError::Config(
+                "upgrade bundle is unsigned (missing `manifest.sig`); refusing to flash without `allow-unsigned`"
+                    .into(),
+            )
+        })?;
+        let sig = decode_ed25519_sig(&sig_raw)?;
+        let verifier = UnparsedPublicKey::new(&ED25519, pubkey);
+        verifier.verify(&m_bytes, &sig).map_err(|_| {
+            ServiceError::Config(
+                "upgrade bundle Ed25519 signature verification failed (`manifest.sig` does not match release key)"
+                    .into(),
+            )
+        })?;
+    }
+
+    let m: UpgradeManifest = serde_json::from_slice(&m_bytes)
+        .map_err(|e| ServiceError::Config(format!("invalid manifest.json: {e}")))?;
 
     if let Some(arch) = &m.arch
         && arch != std::env::consts::ARCH
@@ -349,22 +406,32 @@ pub fn apply_upgrade_from_source_opts(
     opts: &UpgradeOptions,
 ) -> Result<UpgradeOutcome, ServiceError> {
     let raw = fetch_bundle_bytes_opts(source, opts)?;
-    apply_upgrade_from_bytes(&raw, config_dir, opts.expected_bundle_sha256.as_deref())
+    apply_upgrade_from_bytes_opts(&raw, config_dir, opts)
 }
 
-/// Flash an in-memory `.tar.gz` upgrade bundle to the inactive A/B slot.
-///
-/// Used both by CLI `update system image` (after fetching bytes) and by the Web UI
-/// `POST /api/v1/system/upgrade` upload handler.
+/// Flash an in-memory `.tar.gz` upgrade bundle to the inactive A/B slot (signature required).
 pub fn apply_upgrade_from_bytes(
     raw: &[u8],
     config_dir: &Path,
     expected_bundle_sha256: Option<&str>,
 ) -> Result<UpgradeOutcome, ServiceError> {
-    if let Some(expected) = expected_bundle_sha256 {
+    let opts = UpgradeOptions {
+        expected_bundle_sha256: expected_bundle_sha256.map(str::to_owned),
+        ..UpgradeOptions::default()
+    };
+    apply_upgrade_from_bytes_opts(raw, config_dir, &opts)
+}
+
+/// Flash an in-memory `.tar.gz` upgrade bundle to the inactive A/B slot, honouring [`UpgradeOptions`].
+pub fn apply_upgrade_from_bytes_opts(
+    raw: &[u8],
+    config_dir: &Path,
+    opts: &UpgradeOptions,
+) -> Result<UpgradeOutcome, ServiceError> {
+    if let Some(expected) = opts.expected_bundle_sha256.as_deref() {
         verify_bundle_digest(raw, expected)?;
     }
-    let bundle = extract_and_verify_bundle(raw)?;
+    let bundle = extract_and_verify_bundle_with_key(raw, &RELEASE_SIGNING_PUBKEY, opts.allow_unsigned)?;
     let active = current_slot();
     let target = active.other();
     let version = bundle.manifest.as_ref().map(|m| m.version.clone());
@@ -507,6 +574,15 @@ mod tests {
 
     /// Build a `.tar.gz` bundle; `manifest` of `None` omits `manifest.json` entirely.
     fn build_bundle(kernel: &[u8], initrd: &[u8], manifest: Option<&str>) -> Vec<u8> {
+        build_signed_bundle(kernel, initrd, manifest, None)
+    }
+
+    fn build_signed_bundle(
+        kernel: &[u8],
+        initrd: &[u8],
+        manifest: Option<&str>,
+        sig: Option<&[u8]>,
+    ) -> Vec<u8> {
         let mut tar_buf = Vec::new();
         {
             let enc = GzEncoder::new(&mut tar_buf, Compression::default());
@@ -515,6 +591,9 @@ mod tests {
                 vec![("vmlinuz", kernel), ("initramfs.cpio.gz", initrd)];
             if let Some(m) = manifest {
                 entries.push(("manifest.json", m.as_bytes()));
+            }
+            if let Some(s) = sig {
+                entries.push(("manifest.sig", s));
             }
             for (name, data) in entries {
                 let mut hdr = tar::Header::new_gnu();
@@ -543,22 +622,53 @@ mod tests {
     }
 
     #[test]
-    fn bundle_with_correct_hashes_passes() {
+    fn bundle_with_correct_hashes_passes_when_unsigned_allowed() {
         let kernel = b"kernel-payload";
         let initrd = b"initramfs-payload";
         let m = manifest_json(Some(&sha256_hex(kernel)), Some(&sha256_hex(initrd)));
         let tgz = build_bundle(kernel, initrd, Some(&m));
 
-        let extracted = extract_and_verify_bundle(&tgz).expect("valid bundle must verify");
+        // Unsigned bundle must be rejected by default.
+        let err = extract_and_verify_bundle(&tgz).expect_err("unsigned bundle must be rejected");
+        assert!(err.to_string().contains("unsigned"), "got: {err}");
+
+        // Succeeds when allow_unsigned is explicitly enabled.
+        let extracted = extract_and_verify_bundle_with_key(&tgz, &RELEASE_SIGNING_PUBKEY, true)
+            .expect("valid bundle must verify with allow_unsigned");
         assert_eq!(extracted.vmlinuz, kernel);
         assert_eq!(extracted.initramfs, initrd);
         assert_eq!(extracted.manifest.unwrap().version, "9.9.9");
     }
 
     #[test]
+    fn ed25519_signed_bundle_verifies_and_tampered_manifest_is_rejected() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pubkey: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+
+        let kernel = b"kernel-payload";
+        let initrd = b"initramfs-payload";
+        let m = manifest_json(Some(&sha256_hex(kernel)), Some(&sha256_hex(initrd)));
+        let sig = kp.sign(m.as_bytes());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.as_ref());
+
+        let tgz = build_signed_bundle(kernel, initrd, Some(&m), Some(sig_b64.as_bytes()));
+        let extracted = extract_and_verify_bundle_with_key(&tgz, &pubkey, false)
+            .expect("valid Ed25519 signature must pass");
+        assert_eq!(extracted.manifest.unwrap().version, "9.9.9");
+
+        // Wrong key must fail.
+        let err = extract_and_verify_bundle_with_key(&tgz, &RELEASE_SIGNING_PUBKEY, false)
+            .expect_err("wrong release key must fail");
+        assert!(err.to_string().contains("signature verification failed"));
+    }
+
+    #[test]
     fn bundle_without_manifest_is_rejected() {
         let tgz = build_bundle(b"kernel-payload", b"initramfs-payload", None);
-        let err = extract_and_verify_bundle(&tgz)
+        let err = extract_and_verify_bundle_with_key(&tgz, &RELEASE_SIGNING_PUBKEY, true)
             .expect_err("a bundle with no manifest must not flash");
         assert!(
             err.to_string().contains("manifest.json"),
@@ -572,7 +682,7 @@ mod tests {
         let initrd = b"initramfs-payload";
         let m = manifest_json(None, Some(&sha256_hex(initrd)));
         let tgz = build_bundle(kernel, initrd, Some(&m));
-        let err = extract_and_verify_bundle(&tgz)
+        let err = extract_and_verify_bundle_with_key(&tgz, &RELEASE_SIGNING_PUBKEY, true)
             .expect_err("omitted vmlinuz_sha256 must not flash");
         assert!(
             err.to_string().contains("vmlinuz_sha256"),
@@ -586,7 +696,7 @@ mod tests {
         let initrd = b"initramfs-payload";
         let m = manifest_json(Some(&sha256_hex(kernel)), None);
         let tgz = build_bundle(kernel, initrd, Some(&m));
-        let err = extract_and_verify_bundle(&tgz)
+        let err = extract_and_verify_bundle_with_key(&tgz, &RELEASE_SIGNING_PUBKEY, true)
             .expect_err("omitted initramfs_sha256 must not flash");
         assert!(
             err.to_string().contains("initramfs_sha256"),
@@ -601,7 +711,8 @@ mod tests {
         let wrong = sha256_hex(b"something-else");
         let m = manifest_json(Some(&wrong), Some(&sha256_hex(initrd)));
         let tgz = build_bundle(kernel, initrd, Some(&m));
-        let err = extract_and_verify_bundle(&tgz).expect_err("hash mismatch must not flash");
+        let err = extract_and_verify_bundle_with_key(&tgz, &RELEASE_SIGNING_PUBKEY, true)
+            .expect_err("hash mismatch must not flash");
         assert!(
             err.to_string().contains("vmlinuz sha256 mismatch"),
             "unexpected error: {err}"

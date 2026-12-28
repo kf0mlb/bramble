@@ -10,7 +10,9 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use bramble_config::{ConfigStore, UserLevel, render_curly, render_diff, verify_password};
+use bramble_config::{
+    ConfigStore, UserLevel, hash_password, render_curly, render_diff, verify_password,
+};
 use bramble_services::ServiceManager;
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
@@ -131,7 +133,8 @@ pub fn required_api_level(method: &str, path: &str) -> UserLevel {
         | ("POST", "/api/v1/tools/traceroute")
         | ("POST", "/api/v1/diag/pcap") => UserLevel::Operator,
         // Tab completion over the config tree reveals no values.
-        ("POST", "/api/v1/cli/complete") => UserLevel::ReadOnly,
+        ("POST", "/api/v1/cli/complete")
+        | ("POST", "/api/v1/auth/change-password") => UserLevel::ReadOnly,
         ("GET", _) => UserLevel::ReadOnly,
         _ => UserLevel::Admin,
     }
@@ -543,6 +546,7 @@ async fn read_body_bytes<S: AsyncRead + AsyncWrite + Unpin>(
 
 async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     mut stream: S,
+    peer_ip: String,
     secret: [u8; 32],
     store: Arc<Mutex<ConfigStore>>,
     config_path: Option<PathBuf>,
@@ -632,6 +636,22 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 .await;
             return;
         };
+        if let Some(svc) = &services
+            && let Some(rem) = svc.auth_limiter().check_locked(&peer_ip)
+        {
+            svc.logger().warn(
+                "api",
+                format!("blocked login attempt from locked-out IP {peer_ip} ({rem}s remaining)"),
+            );
+            let _ = stream
+                .write_all(&err_resp(
+                    "429 Too Many Requests",
+                    &format!("too many failed login attempts; retry in {rem}s"),
+                    cors_ref,
+                ))
+                .await;
+            return;
+        }
         // A configuration with no users must deny every login, not accept every login. The API is
         // reachable from any zone whose policy allows it, so an empty user table is a lockout to
         // be fixed from the console, never an open door.
@@ -647,12 +667,31 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
         };
         if !authed {
+            if let Some(svc) = &services {
+                if let Some(lock_secs) = svc.auth_limiter().record_failure(&peer_ip) {
+                    svc.logger().warn(
+                        "api",
+                        format!(
+                            "locked out IP {peer_ip} for {lock_secs}s after repeated failed API logins (user `{}`)",
+                            req.username
+                        ),
+                    );
+                } else {
+                    svc.logger().warn(
+                        "api",
+                        format!("rejected API login for user `{}` from {peer_ip}", req.username),
+                    );
+                }
+            }
             let _ = stream
                 .write_all(&err_resp("401 Unauthorized", "invalid credentials", cors_ref))
                 .await;
             return;
         }
-        let level = {
+        if let Some(svc) = &services {
+            svc.auth_limiter().record_success(&peer_ip);
+        }
+        let (level, must_change) = {
             let guard = store.lock().expect("config store lock");
             guard
                 .running()
@@ -660,7 +699,9 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 .login
                 .user
                 .get(&req.username)
-                .map_or(UserLevel::ReadOnly, |u| u.level)
+                .map_or((UserLevel::ReadOnly, false), |u| {
+                    (u.level, u.must_change_password)
+                })
         };
         let token = issue_token(&secret, &req.username, 86_400);
         // `level` is advisory: the Web UI uses it to hide controls. Enforcement happens on every
@@ -669,6 +710,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             "token": token,
             "username": req.username,
             "level": level.as_str(),
+            "must_change_password": must_change,
         })
         .to_string();
         let _ = stream.write_all(&json_resp("200 OK", &resp_body, cors_ref)).await;
@@ -698,9 +740,9 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         return;
     };
 
-    // Resolve the level on every request rather than baking it into the token, so demoting or
-    // deleting an account takes effect at once instead of when its 24-hour token expires.
-    let level = {
+    // Resolve the level and forced password-change flag on every request rather than baking them
+    // into the token, so demoting or deleting an account takes effect at once.
+    let user_meta = {
         let guard = store.lock().expect("config store lock");
         guard
             .running()
@@ -708,14 +750,24 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             .login
             .user
             .get(&auth_user)
-            .map(|u| u.level)
+            .map(|u| (u.level, u.must_change_password))
     };
-    let Some(level) = level else {
+    let Some((level, must_change)) = user_meta else {
         let _ = stream
             .write_all(&err_resp("401 Unauthorized", "account no longer exists", cors_ref))
             .await;
         return;
     };
+    if must_change && !(method == "POST" && path == "/api/v1/auth/change-password") {
+        let _ = stream
+            .write_all(&err_resp(
+                "403 Forbidden",
+                "password change required before accessing the API (POST /api/v1/auth/change-password)",
+                cors_ref,
+            ))
+            .await;
+        return;
+    }
     let required = required_api_level(&method, &path);
     if !level.allows(required) {
         let _ = stream
@@ -827,6 +879,76 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     }
 
     let reply = match (method.as_str(), path.as_str()) {
+        ("POST", "/api/v1/auth/change-password") => {
+            #[derive(Deserialize)]
+            struct ChangePwReq {
+                current_password: String,
+                new_password: String,
+            }
+            match serde_json::from_str::<ChangePwReq>(body) {
+                Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+                Ok(req) => {
+                    if req.new_password.len() < 8 {
+                        err_resp(
+                            "400 Bad Request",
+                            "new password must be at least 8 characters",
+                            cors_ref,
+                        )
+                    } else if req.new_password == req.current_password {
+                        err_resp(
+                            "400 Bad Request",
+                            "new password must differ from current password",
+                            cors_ref,
+                        )
+                    } else {
+                        let cur_ok = {
+                            let guard = store.lock().expect("config store lock");
+                            guard
+                                .running()
+                                .system
+                                .login
+                                .user
+                                .get(&auth_user)
+                                .and_then(|u| u.encrypted_password.as_deref())
+                                .is_some_and(|h| verify_password(h, &req.current_password))
+                        };
+                        if !cur_ok {
+                            err_resp("401 Unauthorized", "current password is incorrect", cors_ref)
+                        } else {
+                            match hash_password(&req.new_password) {
+                                Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
+                                Ok(hashed) => {
+                                    let mut guard = store.lock().expect("config store lock");
+                                    let mut next = guard.running().clone();
+                                    if let Some(u) = next.system.login.user.get_mut(&auth_user) {
+                                        u.encrypted_password = Some(hashed);
+                                        u.must_change_password = false;
+                                    }
+                                    if let Err(e) = guard.replace_running_and_candidate(next) {
+                                        err_resp("500 Internal Server Error", &e.to_string(), cors_ref)
+                                    } else {
+                                        if let Some(p) = &config_path {
+                                            let _ = guard.save_json_file(p);
+                                        }
+                                        if let Some(svc) = &services {
+                                            svc.audit_log().record(
+                                                Some(svc.logger()),
+                                                &auth_user,
+                                                &format!("api:{peer_ip}"),
+                                                "password-change",
+                                                None,
+                                                "rotated account password via API",
+                                            );
+                                        }
+                                        json_resp("200 OK", "{\"changed\":true}", cors_ref)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         ("GET", "/api/v1/config") => {
             let guard = store.lock().expect("config store lock");
             // `redacted()` before serializing: the raw `Config` carries password hashes, WireGuard
@@ -897,16 +1019,32 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             let st = Arc::clone(&store);
             let cp = config_path.clone();
             let sv = services.clone();
+            let diff = {
+                let guard = store.lock().expect("config store lock");
+                guard.compare()
+            };
             match tokio::task::spawn_blocking(move || {
                 apply_commit_and_reconcile(&st, cp.as_ref(), sv.as_ref())
             })
             .await
             {
-                Ok(Ok(rev)) => json_resp(
-                    "200 OK",
-                    &serde_json::json!({ "revision": rev }).to_string(),
-                    cors_ref,
-                ),
+                Ok(Ok(rev)) => {
+                    if let (Some(r), Some(svc)) = (rev, services.as_ref()) {
+                        svc.audit_log().record(
+                            Some(svc.logger()),
+                            &auth_user,
+                            &format!("api:{peer_ip}"),
+                            "commit",
+                            Some(r),
+                            &diff,
+                        );
+                    }
+                    json_resp(
+                        "200 OK",
+                        &serde_json::json!({ "revision": rev }).to_string(),
+                        cors_ref,
+                    )
+                }
                 Ok(Err(e)) => err_resp("400 Bad Request", &e, cors_ref),
                 Err(e) => err_resp("500 Internal Server Error", &e.to_string(), cors_ref),
             }
@@ -1031,6 +1169,51 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         ("GET", "/api/v1/system/metrics") => {
             let snap = sys_metrics.snapshot();
             json_resp("200 OK", &snap.to_string(), cors_ref)
+        }
+        ("GET", "/api/v1/system/audit") => {
+            let entries = services
+                .as_ref()
+                .map(|s| s.audit_log().recent(100))
+                .unwrap_or_default();
+            json_resp(
+                "200 OK",
+                &serde_json::json!({ "entries": entries }).to_string(),
+                cors_ref,
+            )
+        }
+        ("GET", "/api/v1/system/auth-lockouts") => {
+            let lockouts = services
+                .as_ref()
+                .map(|s| s.auth_limiter().list())
+                .unwrap_or_default();
+            json_resp(
+                "200 OK",
+                &serde_json::json!({ "lockouts": lockouts }).to_string(),
+                cors_ref,
+            )
+        }
+        ("POST", "/api/v1/system/auth-lockouts/clear") => {
+            #[derive(Deserialize, Default)]
+            struct ClearLockReq {
+                source_ip: Option<String>,
+            }
+            let req: ClearLockReq = if body.trim().is_empty() {
+                ClearLockReq::default()
+            } else {
+                match serde_json::from_str(body) {
+                    Ok(r) => r,
+                    Err(e) => return err_resp("400 Bad Request", &e.to_string(), cors_ref),
+                }
+            };
+            let cleared = services
+                .as_ref()
+                .map(|s| s.auth_limiter().clear(req.source_ip.as_deref()))
+                .unwrap_or(0);
+            json_resp(
+                "200 OK",
+                &serde_json::json!({ "cleared": cleared }).to_string(),
+                cors_ref,
+            )
         }
         ("GET", "/api/v1/interfaces") => {
             match tokio::task::spawn_blocking(bramble_dataplane::query_interfaces).await {
@@ -1423,17 +1606,33 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+                let allow_unsigned = query
+                    .split('&')
+                    .any(|kv| kv == "allow_unsigned=true" || kv == "allow_unsigned=1");
+                if allow_unsigned
+                    && let Some(svc) = services.as_ref()
+                {
+                    svc.logger().warn(
+                        "upgrade",
+                        "Web UI upgrade requested with allow_unsigned=true: Ed25519 signature check bypassed",
+                    );
+                }
                 let config_dir = config_path
                     .as_deref()
                     .and_then(|p| p.parent())
                     .filter(|p| !p.as_os_str().is_empty())
                     .unwrap_or_else(|| std::path::Path::new("."))
                     .to_path_buf();
+                let opts = bramble_services::upgrade::UpgradeOptions {
+                    allow_unsigned,
+                    expected_bundle_sha256: expected_sha,
+                    ..Default::default()
+                };
                 let res = tokio::task::spawn_blocking(move || {
-                    bramble_services::upgrade::apply_upgrade_from_bytes(
+                    bramble_services::upgrade::apply_upgrade_from_bytes_opts(
                         &body_bytes,
                         &config_dir,
-                        expected_sha.as_deref(),
+                        &opts,
                     )
                 })
                 .await;
@@ -1516,15 +1715,24 @@ pub async fn run_api_server(
     let mut cached_tls: Option<Arc<rustls::ServerConfig>> = None;
 
     loop {
-        let (enable, desired_addr, cors) = {
+        let (enable, desired_addr, cors, allow_insecure_http, tls_cert, tls_key, host_name) = {
             let guard = store.lock().expect("config store lock");
-            let api = &guard.running().service.api;
+            let running = guard.running();
+            let api = &running.service.api;
             let ip: IpAddr = api
                 .listen_address
                 .as_deref()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-            (api.enable, SocketAddr::new(ip, api.port), api.cors_allow_origin.clone())
+            (
+                api.enable,
+                SocketAddr::new(ip, api.port),
+                api.cors_allow_origin.clone(),
+                api.allow_insecure_http,
+                api.tls_cert.clone(),
+                api.tls_key.clone(),
+                running.system.host_name.clone(),
+            )
         };
 
         if !enable {
@@ -1534,15 +1742,54 @@ pub async fn run_api_server(
             continue;
         }
 
-        let live_id = services
-            .as_ref()
-            .and_then(|s| s.acme_status().tls_identity());
+        // TLS precedence: 1) ACMEv2 cert, 2) static cert/key, 3) persistent self-signed cert
+        // under `<config_dir>/tls/` (unless `allow-insecure-http true` is explicitly set).
+        let (live_id, tls_source): (Option<(Vec<Vec<u8>>, Vec<u8>)>, &'static str) =
+            if let Some(id) = services.as_ref().and_then(|s| s.acme_status().tls_identity()) {
+                (Some(id), "ACME")
+            } else if let (Some(cp), Some(kp)) = (tls_cert.as_deref(), tls_key.as_deref()) {
+                match bramble_services::acme::load_static_tls_files(cp, kp) {
+                    Ok(id) => (Some(id), "static"),
+                    Err(e) => {
+                        if let Some(svc) = services.as_ref() {
+                            svc.logger().warn("api", format!("failed to load static TLS: {e}"));
+                        }
+                        (None, "none")
+                    }
+                }
+            } else if allow_insecure_http {
+                (None, "plain-http")
+            } else {
+                let tls_dir = config_path
+                    .as_deref()
+                    .and_then(|p| p.parent())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("/config"))
+                    .join("tls");
+                let listen_ip = (!desired_addr.ip().is_unspecified()).then_some(desired_addr.ip());
+                match bramble_services::acme::load_or_generate_self_signed_tls(
+                    &tls_dir,
+                    &host_name,
+                    listen_ip,
+                ) {
+                    Ok(id) => (Some(id), "self-signed"),
+                    Err(e) => {
+                        if let Some(svc) = services.as_ref() {
+                            svc.logger()
+                                .warn("api", format!("failed to initialize self-signed TLS: {e}"));
+                        }
+                        (None, "none")
+                    }
+                }
+            };
+
         if live_id != cached_identity {
             cached_tls = match &live_id {
                 Some((certs, key)) => match build_tls_config(certs.clone(), key.clone()) {
                     Ok(cfg) => {
                         if let Some(svc) = services.as_ref() {
-                            svc.logger().info("api", "loaded ACME TLS certificate for HTTPS");
+                            svc.logger()
+                                .info("api", format!("loaded {tls_source} TLS certificate for HTTPS"));
                         }
                         Some(cfg)
                     }
@@ -1584,7 +1831,8 @@ pub async fn run_api_server(
 
         if let Some(ref l) = listener {
             match tokio::time::timeout(Duration::from_secs(2), l.accept()).await {
-                Ok(Ok((stream, _))) => {
+                Ok(Ok((stream, peer_addr))) => {
+                    let peer_ip = peer_addr.ip().to_string();
                     let st = Arc::clone(&store);
                     let cp = config_path.clone();
                     let sv = services.clone();
@@ -1594,11 +1842,14 @@ pub async fn run_api_server(
                     if let Some(tls_cfg) = cached_tls.clone() {
                         tokio::spawn(async move {
                             if let Ok(tls) = TlsStream::new(stream, tls_cfg) {
-                                handle_http_client(tls, secret, st, cp, sv, cr, th, sm).await;
+                                handle_http_client(tls, peer_ip, secret, st, cp, sv, cr, th, sm)
+                                    .await;
                             }
                         });
                     } else {
-                        tokio::spawn(handle_http_client(stream, secret, st, cp, sv, cr, th, sm));
+                        tokio::spawn(handle_http_client(
+                            stream, peer_ip, secret, st, cp, sv, cr, th, sm,
+                        ));
                     }
                 }
                 Ok(Err(_)) | Err(_) => {}
