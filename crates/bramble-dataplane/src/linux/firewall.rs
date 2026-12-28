@@ -1063,6 +1063,9 @@ fn add_policy_rule<'a>(
     if let Some(fq) = &cfg.source.fqdn {
         obj_chains.push(format!("obj_fqdn_{fq}_s"));
     }
+    if let Some(pk) = &cfg.source.port_knock {
+        obj_chains.push(format!("obj_pk_{pk}_s"));
+    }
     if let Some(edl) = &cfg.destination.edl {
         obj_chains.push(format!("obj_edl_{edl}_d"));
     }
@@ -1071,6 +1074,9 @@ fn add_policy_rule<'a>(
     }
     if let Some(fq) = &cfg.destination.fqdn {
         obj_chains.push(format!("obj_fqdn_{fq}_d"));
+    }
+    if let Some(pk) = &cfg.destination.port_knock {
+        obj_chains.push(format!("obj_pk_{pk}_d"));
     }
 
     let protos = expand_protocols(cfg.protocol.as_deref())?;

@@ -125,6 +125,7 @@ pub fn required_api_level(method: &str, path: &str) -> UserLevel {
     match (method, path) {
         // Diagnostics and counter resets: no configuration change, no state the box boots from.
         ("POST", "/api/v1/dhcp/clear")
+        | ("POST", "/api/v1/firewall/port-knocking/clear")
         | ("POST", "/api/v1/tools/wg-keygen")
         | ("POST", "/api/v1/tools/ping")
         | ("POST", "/api/v1/tools/traceroute")
@@ -1199,15 +1200,43 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         .collect()
                 })
                 .unwrap_or_default();
+            let port_knock_status = services
+                .as_ref()
+                .map(|s| s.port_knock_status().snapshot())
+                .unwrap_or_default();
             json_resp(
                 "200 OK",
                 &serde_json::json!({
                     "firewall": fw,
                     "statistics": stats,
                     "edl_status": edl_status,
-                    "geoip_status": geoip_status
+                    "geoip_status": geoip_status,
+                    "port_knock_status": port_knock_status
                 })
                 .to_string(),
+                cors_ref,
+            )
+        }
+        ("POST", "/api/v1/firewall/port-knocking/clear") => {
+            #[derive(Deserialize, Default)]
+            struct PkClearReq {
+                profile: Option<String>,
+            }
+            let req: PkClearReq = if body.trim().is_empty() {
+                PkClearReq::default()
+            } else {
+                match serde_json::from_str(body) {
+                    Ok(r) => r,
+                    Err(e) => return err_resp("400 Bad Request", &e.to_string(), cors_ref),
+                }
+            };
+            let cleared = services
+                .as_ref()
+                .map(|s| s.port_knock_status().clear_and_sync(req.profile.as_deref()))
+                .unwrap_or(0);
+            json_resp(
+                "200 OK",
+                &serde_json::json!({ "cleared": cleared }).to_string(),
                 cors_ref,
             )
         }

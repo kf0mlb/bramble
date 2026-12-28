@@ -937,6 +937,8 @@ async function renderTab() {
       const fw = (cfg && cfg.firewall) || fwRes.firewall || {};
       const edlStatus = fwRes.edl_status || [];
       const geoipStatus = fwRes.geoip_status || [];
+      const pkStatus = fwRes.port_knock_status || [];
+      const pkStatusByName = Object.fromEntries(pkStatus.map(p => [p.name, p]));
       const zones = Object.entries(fw.zones || {});
       const zNames = zones.map(([z]) => z);
       const polMap = fw.policies || {};
@@ -955,6 +957,7 @@ async function renderTab() {
         if (ep.fqdn) parts.push('fqdn:' + ep.fqdn);
         if (ep.edl) parts.push('edl:' + ep.edl);
         if (ep.geoip) parts.push('geo:' + ep.geoip);
+        if (ep.port_knock) parts.push('pk:' + ep.port_knock);
         return parts.join(' ') || 'any';
       };
       const fmtTs = (ts) => ts ? new Date(ts * 1000).toLocaleString() : 'never';
@@ -970,6 +973,7 @@ async function renderTab() {
       const geoips = Object.entries(fw.geoip || {});
       const fqdns = Object.entries(fw.fqdn || {});
       const scheds = Object.entries(fw.schedule || {});
+      const pks = Object.entries(fw.port_knocking || {});
       window._fwZones = Object.fromEntries(zones);
       window._fwAddrGroups = Object.fromEntries(addrGroups);
       window._fwPortGroups = Object.fromEntries(portGroups);
@@ -977,6 +981,7 @@ async function renderTab() {
       window._fwGeo = Object.fromEntries(geoips);
       window._fwFqdn = Object.fromEntries(fqdns);
       window._fwSched = Object.fromEntries(scheds);
+      window._fwPortKnock = Object.fromEntries(pks);
       if (activeTab === 'fwsettings') {
         c.innerHTML = pageDesc('Configure global firewall protection presets, flowtable hardware/software acceleration, and interface security zones.')
           + `<div class="card"><div class="card-title">Security Presets &amp; Acceleration</div>
@@ -1033,6 +1038,16 @@ async function renderTab() {
             ${cardHdr('FQDN Address Objects', `<button class="icon-btn primary" title="Add FQDN Object" onclick="openFqdnModal()">+</button>`)}
             <table><thead><tr><th>Name</th><th>Hostnames</th><th>DNS Refresh</th><th class="act-col"></th></tr></thead>
             <tbody>${fqdns.map(([n, f]) => `<tr><td>${esc(n)}</td><td>${esc((f.hostname||[]).join(', ')||'-')}</td><td>${f.refresh_secs||300}s</td>${rowActs(`openFqdnModal('${esc(n)}')`, `confirmDelPath('Delete FQDN ${esc(n)}?', ['firewall','fqdn','${esc(n)}'])`)}</tr>`).join('') || '<tr><td colspan="4">No FQDN objects configured</td></tr>'}</tbody></table>
+          </div>
+          <div class="card">
+            ${cardHdr('Port Knocking Profiles', `<button class="icon-btn" title="Clear All Unlocked IPs" onclick="clearPortKnock('')">Clear All</button> <button class="icon-btn primary" title="Add Port-Knocking Profile" onclick="openPortKnockModal()">+</button>`)}
+            <p style="color:var(--muted);font-size:12px;margin:0 0 10px 0">MikroTik-style staged port knocking: knocking each port in order within the sequence timeout promotes the source IP into a dynamic allowlist for the open duration. Attach profiles via <b>Source Port-Knock</b> in Firewall Policies.</p>
+            <table><thead><tr><th>Name</th><th>Sequence</th><th>Close Seq</th><th>Seq / Open</th><th>Interface</th><th>Active Unlocked IPs</th><th class="act-col"></th></tr></thead>
+            <tbody>${pks.map(([n, p]) => {
+              const st = pkStatusByName[n];
+              const ul = (st && st.unlocked && st.unlocked.length) ? st.unlocked.map(u => `${esc(u.ip)} (${u.remaining_secs}s)`).join(', ') : '-';
+              return `<tr><td>${esc(n)}</td><td>${esc((p.sequence||[]).join(' → ')||'-')}</td><td>${esc((p.close_sequence||[]).join(' → ')||'-')}</td><td>${p.sequence_timeout||15}s / ${p.open_duration||300}s</td><td>${esc(p.interface||'any')}</td><td>${ul}</td>${rowActs(`openPortKnockModal('${esc(n)}')`, `confirmDelPath('Delete port-knocking ${esc(n)}?', ['firewall','port-knocking','${esc(n)}'])`)}</tr>`;
+            }).join('') || '<tr><td colspan="7">No port-knocking profiles configured</td></tr>'}</tbody></table>
           </div>`;
       } else if (activeTab === 'fwschedules') {
         c.innerHTML = pageDesc('Create time-of-day and weekday schedules that can be attached to individual rules on the Policies page.')
@@ -1956,18 +1971,20 @@ function openFwRuleModal(key = '') {
     + selFld('Source FQDN (opt)', 'm-pr-sfqdn', r.source?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
     + selFld('Source EDL (opt)', 'm-pr-sedl', r.source?.edl || '', Object.keys(window._fwEdl || {}), '', 'none')
     + selFld('Source GeoIP (opt)', 'm-pr-sgeo', r.source?.geoip || '', Object.keys(window._fwGeo || {}), '', 'none')
+    + selFld('Source Port-Knock (opt)', 'm-pr-spk', r.source?.port_knock || '', Object.keys(window._fwPortKnock || {}), '', 'none')
     + fld('Dest Address', 'm-pr-daddr', r.destination?.address || '', 'CIDR or any')
     + fld('Dest Port(s)', 'm-pr-dport', (r.destination?.port || []).join(','), 'e.g. 22,443')
     + selFld('Dest FQDN (opt)', 'm-pr-dfqdn', r.destination?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
     + selFld('Dest EDL (opt)', 'm-pr-dedl', r.destination?.edl || '', Object.keys(window._fwEdl || {}), '', 'none')
     + selFld('Dest GeoIP (opt)', 'm-pr-dgeo', r.destination?.geoip || '', Object.keys(window._fwGeo || {}), '', 'none')
+    + selFld('Dest Port-Knock (opt)', 'm-pr-dpk', r.destination?.port_knock || '', Object.keys(window._fwPortKnock || {}), '', 'none')
     + selFld('Schedule (opt)', 'm-pr-sched', r.schedule || '', Object.keys(window._fwSched || {}), '', 'always')
     + fld('Description', 'm-pr-desc', r.description || '', 'Rule description', 'full')
     + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Enable Logging</label></div>`;
   openFormModal(key ? `Edit Firewall Rule #${x.rnum}` : 'Add Firewall Policy Rule', body, async () => {
     const f = val('m-pr-from'), t = val('m-pr-to'), n = val('m-pr-num'), a = val('m-pr-act'), p = val('m-pr-proto');
-    const sa = val('m-pr-saddr'), sp = val('m-pr-sport'), sfq = val('m-pr-sfqdn'), sedl = val('m-pr-sedl'), sgeo = val('m-pr-sgeo');
-    const da = val('m-pr-daddr'), dp = val('m-pr-dport'), dfq = val('m-pr-dfqdn'), dedl = val('m-pr-dedl'), dgeo = val('m-pr-dgeo');
+    const sa = val('m-pr-saddr'), sp = val('m-pr-sport'), sfq = val('m-pr-sfqdn'), sedl = val('m-pr-sedl'), sgeo = val('m-pr-sgeo'), spk = val('m-pr-spk');
+    const da = val('m-pr-daddr'), dp = val('m-pr-dport'), dfq = val('m-pr-dfqdn'), dedl = val('m-pr-dedl'), dgeo = val('m-pr-dgeo'), dpk = val('m-pr-dpk');
     const lim = val('m-pr-limit'), sch = val('m-pr-sched'), desc = val('m-pr-desc'), log = document.getElementById('m-pr-log')?.checked;
     if (!f || !t || !n) throw new Error('From, To, and Rule # required');
     const base = ['firewall', 'policy', 'from', f, 'to', t, 'rule', n];
@@ -1984,6 +2001,8 @@ function openFwRuleModal(key = '') {
     else if (r.source?.edl) await stageDelPath([...base, 'source', 'edl'], true).catch(() => {});
     if (sgeo) await stageSetPath([...base, 'source', 'geoip', sgeo], true);
     else if (r.source?.geoip) await stageDelPath([...base, 'source', 'geoip'], true).catch(() => {});
+    if (spk) await stageSetPath([...base, 'source', 'port-knock', spk], true);
+    else if (r.source?.port_knock) await stageDelPath([...base, 'source', 'port-knock'], true).catch(() => {});
     if (da) await stageSetPath([...base, 'destination', 'address', da], true);
     else if (r.destination?.address) await stageDelPath([...base, 'destination', 'address'], true).catch(() => {});
     if ((r.destination?.port || []).length) await stageDelPath([...base, 'destination', 'port'], true).catch(() => {});
@@ -1994,6 +2013,8 @@ function openFwRuleModal(key = '') {
     else if (r.destination?.edl) await stageDelPath([...base, 'destination', 'edl'], true).catch(() => {});
     if (dgeo) await stageSetPath([...base, 'destination', 'geoip', dgeo], true);
     else if (r.destination?.geoip) await stageDelPath([...base, 'destination', 'geoip'], true).catch(() => {});
+    if (dpk) await stageSetPath([...base, 'destination', 'port-knock', dpk], true);
+    else if (r.destination?.port_knock) await stageDelPath([...base, 'destination', 'port-knock'], true).catch(() => {});
     if (lim) await stageSetPath([...base, 'limit', lim], true);
     else if (r.rate_limit_per_sec != null) await stageDelPath([...base, 'limit'], true).catch(() => {});
     if (sch) await stageSetPath([...base, 'schedule', sch], true);
@@ -2317,6 +2338,38 @@ function openFqdnModal(n = '') {
     for (const h of hs.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'fqdn', name, 'hostname', h], true);
     if (ref) await stageSetPath(['firewall', 'fqdn', name, 'refresh', ref], true);
     toast(`Staged FQDN ${name}`);
+    await renderTab();
+  });
+}
+
+async function clearPortKnock(profile) {
+  try {
+    const r = await api('/api/v1/firewall/port-knocking/clear', { method: 'POST', body: JSON.stringify(profile ? { profile } : {}) });
+    toast(`Cleared ${r.cleared || 0} unlocked IP(s)`);
+    await renderTab();
+  } catch (e) { toast(e.message, true); }
+}
+
+function openPortKnockModal(n = '') {
+  const p = n ? (window._fwPortKnock || {})[n] : null;
+  const body = fld('Profile Name', 'm-pk-n', n, 'ssh-knock')
+    + fld('Interface (opt)', 'm-pk-if', p?.interface || '', 'eth0 (or blank for any)')
+    + fld('Knock Sequence (comma-sep)', 'm-pk-seq', p ? (p.sequence || []).join(', ') : '', '7000/tcp, 8000/udp', 'full')
+    + fld('Close Sequence (opt, comma-sep)', 'm-pk-cseq', p ? (p.close_sequence || []).join(', ') : '', '9000/tcp', 'full')
+    + fld('Sequence Timeout (sec)', 'm-pk-st', p?.sequence_timeout ?? 15, '15')
+    + fld('Open Duration (sec)', 'm-pk-od', p?.open_duration ?? 300, '300')
+    + fld('Description (opt)', 'm-pk-desc', p?.description || '', 'SSH access knock', 'full');
+  openFormModal(n ? `Edit Port-Knocking ${n}` : 'Add Port-Knocking Profile', body, async () => {
+    const name = val('m-pk-n'), seq = val('m-pk-seq'), cseq = val('m-pk-cseq'), st = val('m-pk-st'), od = val('m-pk-od'), ifn = val('m-pk-if'), desc = val('m-pk-desc');
+    if (!name || !seq) throw new Error('Profile name and at least one knock step required');
+    if (n) await stageDelPath(['firewall', 'port-knocking', n], true);
+    for (const s of seq.split(',').map(x => x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'port-knocking', name, 'sequence', s], true);
+    if (cseq) for (const s of cseq.split(',').map(x => x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'port-knocking', name, 'close-sequence', s], true);
+    if (st) await stageSetPath(['firewall', 'port-knocking', name, 'sequence-timeout', st], true);
+    if (od) await stageSetPath(['firewall', 'port-knocking', name, 'open-duration', od], true);
+    if (ifn) await stageSetPath(['firewall', 'port-knocking', name, 'interface', ifn], true);
+    if (desc) await stageSetPath(['firewall', 'port-knocking', name, 'description', desc], true);
+    toast(`Staged port-knocking profile ${name}`);
     await renderTab();
   });
 }

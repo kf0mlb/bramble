@@ -387,6 +387,13 @@ impl Config {
                                 "firewall policy {from_zone}->{to_zone} rule {rnum} {side} references unknown fqdn `{fqdn_name}`"
                             )));
                         }
+                        if let Some(pk_name) = &ep.port_knock
+                            && !self.firewall.port_knocking.contains_key(pk_name)
+                        {
+                            return Err(ConfigError::Validation(format!(
+                                "firewall policy {from_zone}->{to_zone} rule {rnum} {side} references unknown port-knock `{pk_name}`"
+                            )));
+                        }
                     }
                     if let Some(sched_name) = &rule.schedule
                         && !self.firewall.schedule.contains_key(sched_name)
@@ -402,6 +409,37 @@ impl Config {
             if fq.refresh_secs < 30 {
                 return Err(ConfigError::Validation(format!(
                     "firewall fqdn `{name}` refresh-secs must be >= 30"
+                )));
+            }
+        }
+        for (name, pk) in &self.firewall.port_knocking {
+            if pk.sequence.is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "firewall port-knocking `{name}` must define at least one knock in `sequence`"
+                )));
+            }
+            for step in &pk.sequence {
+                if parse_knock_spec(step).is_none() {
+                    return Err(ConfigError::Validation(format!(
+                        "firewall port-knocking `{name}` invalid sequence step `{step}` (expected <port>[/tcp|/udp], port 1..65535)"
+                    )));
+                }
+            }
+            for step in &pk.close_sequence {
+                if parse_knock_spec(step).is_none() {
+                    return Err(ConfigError::Validation(format!(
+                        "firewall port-knocking `{name}` invalid close-sequence step `{step}` (expected <port>[/tcp|/udp], port 1..65535)"
+                    )));
+                }
+            }
+            if pk.sequence_timeout == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "firewall port-knocking `{name}` sequence-timeout must be >= 1"
+                )));
+            }
+            if pk.open_duration == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "firewall port-knocking `{name}` open-duration must be >= 1"
                 )));
             }
         }
@@ -2030,6 +2068,8 @@ pub struct FirewallConfig {
     pub fqdn: BTreeMap<String, FqdnObjectConfig>,
     /// Time-based firewall schedules (`firewall schedule <name>`).
     pub schedule: BTreeMap<String, FirewallScheduleConfig>,
+    /// MikroTik-style staged port-knocking profiles (`firewall port-knocking <name>`).
+    pub port_knocking: BTreeMap<String, PortKnockingConfig>,
     /// Drop excessive new TCP SYN packets on input/forward chains.
     pub syn_flood_protection: bool,
     /// Maximum sustained TCP SYN rate in packets/sec before dropping excess SYNs (default 25).
@@ -2056,6 +2096,7 @@ impl Default for FirewallConfig {
             geoip: BTreeMap::new(),
             fqdn: BTreeMap::new(),
             schedule: BTreeMap::new(),
+            port_knocking: BTreeMap::new(),
             syn_flood_protection: false,
             syn_flood_rate: DEFAULT_SYN_FLOOD_RATE,
             syn_flood_burst: DEFAULT_SYN_FLOOD_BURST,
@@ -2138,6 +2179,57 @@ pub struct FirewallScheduleConfig {
     pub stop_time: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+/// MikroTik-style staged port-knocking profile (`firewall port-knocking <name>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PortKnockingConfig {
+    /// Ordered knock steps (`<port>`, `<port>/tcp`, or `<port>/udp`).
+    pub sequence: Vec<String>,
+    /// Optional ordered close/revoke sequence (`<port>`, `<port>/tcp`, or `<port>/udp`).
+    pub close_sequence: Vec<String>,
+    /// Seconds allowed between consecutive knocks before stage progress expires (default 15).
+    pub sequence_timeout: u64,
+    /// Seconds an unlocked source IP remains in the dynamic allowlist (default 300).
+    pub open_duration: u64,
+    /// Optional ingress interface restriction (e.g. `eth0`); if unset, listens on all interfaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Default for PortKnockingConfig {
+    fn default() -> Self {
+        Self {
+            sequence: Vec::new(),
+            close_sequence: Vec::new(),
+            sequence_timeout: 15,
+            open_duration: 300,
+            interface: None,
+            description: None,
+        }
+    }
+}
+
+/// Parse a knock step specification (`"7000"`, `"7000/tcp"`, `"8000/udp"`) into `(port, normalized_proto)`.
+pub fn parse_knock_spec(spec: &str) -> Option<(u16, &'static str)> {
+    let trimmed = spec.trim();
+    let (port_s, proto_s) = match trimmed.split_once('/') {
+        Some((p, pr)) => (p, pr),
+        None => (trimmed, "tcp"),
+    };
+    let port: u16 = port_s.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let proto = match proto_s.to_ascii_lowercase().as_str() {
+        "tcp" => "tcp",
+        "udp" => "udp",
+        _ => return None,
+    };
+    Some((port, proto))
 }
 
 /// Parse `"HH:MM"` (24-hour) into minutes since midnight (`0..1440`).
@@ -2227,6 +2319,8 @@ pub struct RuleEndpoint {
     pub geoip: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fqdn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port_knock: Option<String>,
 }
 
 /// Source and destination NAT configuration.

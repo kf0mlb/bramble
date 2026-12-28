@@ -1028,6 +1028,10 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             "fqdn" => {
                                 rule.source.fqdn = Some(need(path, 9, "fqdn name")?.to_owned())
                             }
+                            "port-knock" => {
+                                rule.source.port_knock =
+                                    Some(need(path, 9, "port-knock profile")?.to_owned())
+                            }
                             other => {
                                 return Err(ConfigError::InvalidPath(format!("source {other}")));
                             }
@@ -1050,6 +1054,10 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             "fqdn" => {
                                 rule.destination.fqdn =
                                     Some(need(path, 9, "fqdn name")?.to_owned())
+                            }
+                            "port-knock" => {
+                                rule.destination.port_knock =
+                                    Some(need(path, 9, "port-knock profile")?.to_owned())
                             }
                             other => {
                                 return Err(ConfigError::InvalidPath(format!(
@@ -1191,6 +1199,82 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                         entry.description = Some(path[3..].join(" "));
                     }
                     other => return Err(ConfigError::InvalidPath(format!("fqdn {other}"))),
+                }
+            }
+        }
+        "port-knocking" => {
+            let name = need(path, 1, "port-knocking profile name")?.to_owned();
+            let entry = config.firewall.port_knocking.entry(name).or_default();
+            if let Some(prop) = path.get(2) {
+                match prop.as_str() {
+                    "sequence" => {
+                        let raw = need(path, 3, "port[/tcp|/udp]")?;
+                        let Some((port, proto)) = crate::schema::parse_knock_spec(raw) else {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall port-knocking sequence".into(),
+                                value: raw.into(),
+                                reason: "expected <port>[/tcp|/udp] with port 1..65535".into(),
+                            });
+                        };
+                        entry.sequence.push(format!("{port}/{proto}"));
+                    }
+                    "close-sequence" => {
+                        let raw = need(path, 3, "port[/tcp|/udp]")?;
+                        let Some((port, proto)) = crate::schema::parse_knock_spec(raw) else {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall port-knocking close-sequence".into(),
+                                value: raw.into(),
+                                reason: "expected <port>[/tcp|/udp] with port 1..65535".into(),
+                            });
+                        };
+                        entry.close_sequence.push(format!("{port}/{proto}"));
+                    }
+                    "sequence-timeout" => {
+                        let raw = need(path, 3, "seconds (>= 1)")?;
+                        let secs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "firewall port-knocking sequence-timeout".into(),
+                            value: raw.into(),
+                            reason: "expected positive integer seconds".into(),
+                        })?;
+                        if secs == 0 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall port-knocking sequence-timeout".into(),
+                                value: raw.into(),
+                                reason: "must be >= 1".into(),
+                            });
+                        }
+                        entry.sequence_timeout = secs;
+                    }
+                    "open-duration" => {
+                        let raw = need(path, 3, "seconds (>= 1)")?;
+                        let secs: u64 = raw.parse().map_err(|_| ConfigError::InvalidValue {
+                            field: "firewall port-knocking open-duration".into(),
+                            value: raw.into(),
+                            reason: "expected positive integer seconds".into(),
+                        })?;
+                        if secs == 0 {
+                            return Err(ConfigError::InvalidValue {
+                                field: "firewall port-knocking open-duration".into(),
+                                value: raw.into(),
+                                reason: "must be >= 1".into(),
+                            });
+                        }
+                        entry.open_duration = secs;
+                    }
+                    "interface" => {
+                        entry.interface = Some(need(path, 3, "interface name")?.to_owned());
+                    }
+                    "description" => {
+                        if path.len() < 4 {
+                            return Err(ConfigError::MissingValue("description".into()));
+                        }
+                        entry.description = Some(path[3..].join(" "));
+                    }
+                    other => {
+                        return Err(ConfigError::InvalidPath(format!(
+                            "port-knocking {other}"
+                        )));
+                    }
                 }
             }
         }
@@ -1396,6 +1480,7 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                                 Some("edl") => rule.source.edl = None,
                                 Some("geoip") => rule.source.geoip = None,
                                 Some("fqdn") => rule.source.fqdn = None,
+                                Some("port-knock") => rule.source.port_knock = None,
                                 None => rule.source = Default::default(),
                                 Some(other) => {
                                     return Err(ConfigError::InvalidPath(format!("source {other}")));
@@ -1413,6 +1498,7 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                                 Some("edl") => rule.destination.edl = None,
                                 Some("geoip") => rule.destination.geoip = None,
                                 Some("fqdn") => rule.destination.fqdn = None,
+                                Some("port-knock") => rule.destination.port_knock = None,
                                 None => rule.destination = Default::default(),
                                 Some(other) => {
                                     return Err(ConfigError::InvalidPath(format!(
@@ -1446,6 +1532,47 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                 }
             } else {
                 config.firewall.fqdn.clear();
+            }
+        }
+        "port-knocking" => {
+            if let Some(name) = path.get(1) {
+                if path.len() == 2 {
+                    config.firewall.port_knocking.remove(name);
+                } else if let Some(pk) = config.firewall.port_knocking.get_mut(name) {
+                    match path[2].as_str() {
+                        "sequence" => {
+                            if let Some(raw) = path.get(3) {
+                                let norm = crate::schema::parse_knock_spec(raw)
+                                    .map(|(p, pr)| format!("{p}/{pr}"))
+                                    .unwrap_or_else(|| raw.to_owned());
+                                remove_item(&mut pk.sequence, &norm);
+                            } else {
+                                pk.sequence.clear();
+                            }
+                        }
+                        "close-sequence" => {
+                            if let Some(raw) = path.get(3) {
+                                let norm = crate::schema::parse_knock_spec(raw)
+                                    .map(|(p, pr)| format!("{p}/{pr}"))
+                                    .unwrap_or_else(|| raw.to_owned());
+                                remove_item(&mut pk.close_sequence, &norm);
+                            } else {
+                                pk.close_sequence.clear();
+                            }
+                        }
+                        "sequence-timeout" => pk.sequence_timeout = 15,
+                        "open-duration" => pk.open_duration = 300,
+                        "interface" => pk.interface = None,
+                        "description" => pk.description = None,
+                        other => {
+                            return Err(ConfigError::InvalidPath(format!(
+                                "port-knocking {other}"
+                            )));
+                        }
+                    }
+                }
+            } else {
+                config.firewall.port_knocking.clear();
             }
         }
         "group" => match need(path, 1, "group type")? {
@@ -6144,6 +6271,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("geoip", "GeoIP country & ASN prefix sets"),
             PathOption::new("fqdn", "FQDN-based dynamic firewall address objects"),
             PathOption::new("schedule", "Time-based firewall schedules"),
+            PathOption::new("port-knocking", "Staged port-knocking dynamic allowlists"),
             PathOption::new("syn-flood-protection", "SYN-flood rate-limit protection preset"),
             PathOption::new("wan-bogon-protection", "Drop bogon/martian source IPs on WAN"),
             PathOption::new("flowtable-offload", "nf_tables fastpath flowtable offloading"),
@@ -6191,6 +6319,26 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("refresh", "DNS refresh interval in seconds (default 300, min 30)"),
             PathOption::new("description", "FQDN object description"),
         ],
+        ["firewall", "port-knocking"] => config
+            .firewall
+            .port_knocking
+            .keys()
+            .map(|k| PathOption::new(k, "Configured port-knocking profile"))
+            .collect(),
+        ["firewall", "port-knocking", _] => vec![
+            PathOption::new("sequence", "Ordered knock step (<port>[/tcp|/udp], e.g. 7000/tcp)"),
+            PathOption::new("close-sequence", "Optional ordered close/revoke knock step"),
+            PathOption::new("sequence-timeout", "Seconds allowed between consecutive knocks (default 15)"),
+            PathOption::new("open-duration", "Seconds unlocked IP stays allowed (default 300)"),
+            PathOption::new("interface", "Optional ingress interface restriction (e.g. eth0)"),
+            PathOption::new("description", "Port-knocking profile description"),
+        ],
+        ["firewall", "port-knocking", _, "interface"] => config
+            .interfaces
+            .ethernet
+            .keys()
+            .map(|k| PathOption::new(k, "Ethernet interface"))
+            .collect(),
         ["firewall", "schedule"] => config
             .firewall
             .schedule
@@ -6327,6 +6475,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("edl", "Configured External Dynamic List object"),
             PathOption::new("geoip", "Configured GeoIP/ASN object"),
             PathOption::new("fqdn", "Configured FQDN address object"),
+            PathOption::new("port-knock", "Configured port-knocking dynamic allowlist"),
         ],
         ["firewall", "policy", "from", _, "to", _, "rule", _, "source" | "destination", "edl"] => {
             config
@@ -6350,6 +6499,14 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
                 .fqdn
                 .keys()
                 .map(|k| PathOption::new(k, "Configured FQDN address object"))
+                .collect()
+        }
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "source" | "destination", "port-knock"] => {
+            config
+                .firewall
+                .port_knocking
+                .keys()
+                .map(|k| PathOption::new(k, "Configured port-knocking dynamic allowlist"))
                 .collect()
         }
         ["firewall", "policy", "from", _, "to", _, "rule", _, "protocol"] => vec![

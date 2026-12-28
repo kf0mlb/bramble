@@ -24,6 +24,7 @@ use crate::netflow::{NetflowStatus, run_netflow_exporter};
 use crate::netwatch::{NetwatchStatus, run_netwatch_host};
 use crate::ntp::{NtpStatus, run_ntp_sync};
 use crate::ospfv3::{Ospfv3Status, run_ospfv3_daemon};
+use crate::port_knock::{PortKnockStatus, run_port_knock_daemon};
 use crate::pppoe::{collect_pppoe_sessions, run_pppoe_session};
 use crate::reflector::{
     MDNS_MCAST_ADDR, MDNS_PORT, ReflectorStatus, SSDP_MCAST_ADDR, SSDP_PORT,
@@ -128,6 +129,7 @@ pub struct ServiceManager {
     dns_blocklist: DnsBlocklist,
     edl_status: EdlStatus,
     geoip_status: GeoIpStatus,
+    port_knock_status: PortKnockStatus,
     ddns_status: DdnsStatus,
     acme_status: AcmeStatus,
     netflow_status: NetflowStatus,
@@ -160,6 +162,7 @@ impl ServiceManager {
             dns_blocklist: DnsBlocklist::new(),
             edl_status: EdlStatus::new(),
             geoip_status: GeoIpStatus::new(),
+            port_knock_status: PortKnockStatus::new(),
             ddns_status: DdnsStatus::new(),
             acme_status: AcmeStatus::new(),
             netflow_status: NetflowStatus::new(),
@@ -197,6 +200,10 @@ impl ServiceManager {
 
     pub fn edl_status(&self) -> &EdlStatus {
         &self.edl_status
+    }
+
+    pub fn port_knock_status(&self) -> &PortKnockStatus {
+        &self.port_knock_status
     }
 
     pub fn wan_failover_status(&self) -> &WanFailoverStatus {
@@ -484,6 +491,15 @@ impl ServiceManager {
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_fqdn_and_schedule_refresher(cfg_clone, logger).await;
+            }));
+        }
+        self.port_knock_status
+            .configure(&config.firewall.port_knocking);
+        if !config.firewall.port_knocking.is_empty() {
+            let status = self.port_knock_status.clone();
+            let logger = self.logger.clone();
+            tasks.push(self.runtime.spawn(async move {
+                run_port_knock_daemon(status, logger).await;
             }));
         }
 

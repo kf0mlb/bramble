@@ -494,6 +494,10 @@ impl ShellState {
                         name: "geoip".into(),
                         description: "Show GeoIP/ASN prefix set status & counts",
                     },
+                    PathOption {
+                        name: "port-knocking".into(),
+                        description: "Show staged port-knocking profiles & active unlocked IPs",
+                    },
                 ]),
                 2 if prefix[1] == "dns" => format_options(&[PathOption {
                     name: "blocklist".into(),
@@ -738,12 +742,16 @@ impl ShellState {
                         description: "Clear a specific lease by IP or MAC (e.g. 10.10.1.100)",
                     },
                 ]),
-                2 if matches!(prefix[1].as_str(), "firewall" | "fw") => {
-                    format_options(&[PathOption {
+                2 if matches!(prefix[1].as_str(), "firewall" | "fw") => format_options(&[
+                    PathOption {
                         name: "statistics".into(),
                         description: "Reset nf_tables per-rule packet/byte hit counters",
-                    }])
-                }
+                    },
+                    PathOption {
+                        name: "port-knocking".into(),
+                        description: "Clear active port-knocking unlocked IPs (optional profile name)",
+                    },
+                ]),
                 _ => "No further options.\n".into(),
             },
             (Mode::Configuration, Some("rollback")) => format_options(&[PathOption {
@@ -1041,7 +1049,30 @@ impl ShellState {
                 }
                 Ok("Cleared firewall statistics.\n".into())
             }
-            _ => Err("usage: clear <dhcp leases [all | <ip|mac>] | firewall statistics | log>".into()),
+            Some("firewall" | "fw")
+                if matches!(
+                    args.get(1).map(String::as_str),
+                    Some("port-knocking" | "port-knock")
+                ) =>
+            {
+                let Some(svc) = &self.services else {
+                    return Ok("Port-knocking service manager not active.\n".into());
+                };
+                let target = args.get(2).map(String::as_str);
+                let cleared = svc.port_knock_status().clear_and_sync(target);
+                match target {
+                    Some(name) => Ok(format!(
+                        "Cleared {cleared} active unlocked IP(s) for port-knocking profile `{name}`.\n"
+                    )),
+                    None => Ok(format!(
+                        "Cleared {cleared} active unlocked IP(s) across all port-knocking profiles.\n"
+                    )),
+                }
+            }
+            _ => Err(
+                "usage: clear <dhcp leases [all | <ip|mac>] | firewall <statistics | port-knocking [profile]> | log>"
+                    .into(),
+            ),
         }
     }
 
@@ -1551,6 +1582,13 @@ impl ShellState {
                     let tz = guard.running().system.time_zone.clone();
                     drop(guard);
                     return Ok(show_firewall_geoip(self.services.as_deref(), tz.as_deref()));
+                }
+                if matches!(
+                    args.get(1).map(String::as_str),
+                    Some("port-knocking" | "port-knock")
+                ) {
+                    drop(guard);
+                    return Ok(show_firewall_port_knocking(self.services.as_deref()));
                 }
                 if matches!(
                     args.get(1).map(String::as_str),
@@ -2111,7 +2149,7 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
             ]),
             2 => match eff_parts[1].as_str() {
                 "system" => words(&["status", "image", "commit"]),
-                "firewall" | "fw" => words(&["statistics", "edl", "geoip"]),
+                "firewall" | "fw" => words(&["statistics", "edl", "geoip", "port-knocking"]),
                 "dns" => words(&["blocklist"]),
                 "dhcp" => words(&["leases"]),
                 "bandwidth" => words(&["interfaces", "hosts"]),
@@ -2127,7 +2165,7 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
             1 => words(&["dhcp", "firewall", "log"]),
             2 => match eff_parts[1].as_str() {
                 "dhcp" => words(&["leases"]),
-                "firewall" | "fw" => words(&["statistics"]),
+                "firewall" | "fw" => words(&["statistics", "port-knocking"]),
                 _ => Vec::new(),
             },
             // `clear dhcp leases <ip|mac>` also takes a free-form target.
@@ -3057,6 +3095,51 @@ fn show_firewall_geoip(svc: Option<&ServiceManager>, tz_name: Option<&str>) -> S
     out
 }
 
+fn show_firewall_port_knocking(svc: Option<&ServiceManager>) -> String {
+    let Some(svc) = svc else {
+        return "Port-knocking service manager not active.\n".into();
+    };
+    let list = svc.port_knock_status().snapshot();
+    if list.is_empty() {
+        return "No firewall port-knocking profiles configured.\n".into();
+    }
+    let mut out = String::from(
+        "Profile          Interface  Sequence                  SeqTmo  OpenDur  Unlocked  Unlocks\n",
+    );
+    for p in list {
+        writeln!(
+            out,
+            "{:<16} {:<10} {:<25} {:<7} {:<8} {:<9} {}",
+            p.name,
+            p.interface.as_deref().unwrap_or("any"),
+            p.sequence.join(" -> "),
+            format!("{}s", p.sequence_timeout),
+            format!("{}s", p.open_duration),
+            p.unlocked.len(),
+            p.total_unlocks,
+        )
+        .ok();
+        if let Some(desc) = &p.description {
+            writeln!(out, "  description: {desc}").ok();
+        }
+        if !p.close_sequence.is_empty() {
+            writeln!(out, "  close-sequence: {}", p.close_sequence.join(" -> ")).ok();
+        }
+        for u in &p.unlocked {
+            writeln!(out, "  unlocked: {} ({}s remaining)", u.ip, u.remaining_secs).ok();
+        }
+        for s in &p.pending {
+            writeln!(
+                out,
+                "  in-progress: {} (stage {}/{}, {}s remaining)",
+                s.ip, s.stage, s.total_stages, s.remaining_secs
+            )
+            .ok();
+        }
+    }
+    out
+}
+
 fn exec_generate_operational(args: &[String]) -> Result<String, String> {
     match (
         args.first().map(String::as_str),
@@ -3073,7 +3156,7 @@ fn exec_generate_operational(args: &[String]) -> Result<String, String> {
 }
 
 fn operational_help() -> &'static str {
-    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  confirm                         Confirm a pending commit-confirm timer\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show ddns                       Show Dynamic DNS client status\n  show netflow                    Show NetFlow/IPFIX exporter status\n  show qos                        Show SQM/CAKE QoS shaping status\n  show bandwidth [interfaces|hosts]\n                                  Show per-interface or per-host accounting\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show api                        Show REST & WebSocket API server status\n  show acme                       Show ACME / Let's Encrypt TLS certificate status\n  show mdns                       Show mDNS repeater interfaces and relayed packets\n  show ssdp                       Show SSDP relay interfaces and relayed packets\n  show bgp                        Show BGP-4 neighbor summary\n  show ospf                       Show OSPFv2 neighbor table\n  show ospfv3                     Show OSPFv3 (RFC 5340) IPv6 routing status\n  show multicast                  Show IGMP/MLDv2 proxy and PIM-SM / BSR multicast status\n  show rip                        Show RIPv2 learned routes\n  show ripng                      Show RIPng (RFC 2080) IPv6 learned routes\n  show babel                      Show Babel (RFC 8966/9229) neighbors and routes\n  show isis                       Show IS-IS (ISO 10589/RFC 5120) adjacencies and routes\n  show rpki                       Show RPKI-to-Router (RFC 8210) caches and ROA VRP counts\n  show evpn                       Show BGP EVPN (RFC 7432/8365) VNIs and remote MAC/VTEP table\n  show nhrp                       Show NHRP (RFC 2332) multipoint GRE/IPsec overlay cache\n  show mpls                       Show MPLS / LDP (RFC 5036) peers and label table\n  show rsvp-te                    Show RSVP-TE (RFC 3209) traffic-engineered LSPs\n  show segment-routing            Show SR-MPLS Prefix-SIDs and SRv6 Local SIDs/policies\n  show ecmp                       Show ECMP weighted multipath next-hops\n  show wan-failover               Show WAN failover probe state and active uplink\n  show vrrp                       Show VRRP group state and virtual addresses\n  show dns blocklist              Show DNS sinkhole blocklist counts\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show ip address                 Show live kernel interface addresses\n  show firewall                   Show zone-pair firewall policy matrix\n  show firewall statistics        Show per-rule packet/byte hit counters\n  show firewall edl               Show External Dynamic List status & counts\n  show firewall geoip             Show GeoIP/ASN prefix set status & counts\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [commands|json]\n                                  Show running config (curly-brace by default)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live capture; filter tcp|udp|icmp|arp, port <n>, host <ip>\n  update system image <url|file> [sha256 <digest>] [allow-insecure-transport]\n                                  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host> [-c <count>]        Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
+    "Operational commands (append `?` to any command for sub-options):\n  configure                       Enter configuration mode\n  confirm                         Confirm a pending commit-confirm timer\n  show version                    Show Bramble version\n  show date                       Show current system time and timezone\n  show ntp                        Show NTP synchronization status\n  show log [n]                    Show recent system log entries\n  show netwatch                   Show Netwatch link watchdog status\n  show ddns                       Show Dynamic DNS client status\n  show netflow                    Show NetFlow/IPFIX exporter status\n  show qos                        Show SQM/CAKE QoS shaping status\n  show bandwidth [interfaces|hosts]\n                                  Show per-interface or per-host accounting\n  show wireguard                  Show WireGuard interface and peer status\n  show vpn ipsec [sa|status]      Show IPsec VPN status and security associations\n  show snmp                       Show SNMPv2c/v3 agent counters\n  show metrics                    Show Prometheus /metrics exporter status\n  show api                        Show REST & WebSocket API server status\n  show acme                       Show ACME / Let's Encrypt TLS certificate status\n  show mdns                       Show mDNS repeater interfaces and relayed packets\n  show ssdp                       Show SSDP relay interfaces and relayed packets\n  show bgp                        Show BGP-4 neighbor summary\n  show ospf                       Show OSPFv2 neighbor table\n  show ospfv3                     Show OSPFv3 (RFC 5340) IPv6 routing status\n  show multicast                  Show IGMP/MLDv2 proxy and PIM-SM / BSR multicast status\n  show rip                        Show RIPv2 learned routes\n  show ripng                      Show RIPng (RFC 2080) IPv6 learned routes\n  show babel                      Show Babel (RFC 8966/9229) neighbors and routes\n  show isis                       Show IS-IS (ISO 10589/RFC 5120) adjacencies and routes\n  show rpki                       Show RPKI-to-Router (RFC 8210) caches and ROA VRP counts\n  show evpn                       Show BGP EVPN (RFC 7432/8365) VNIs and remote MAC/VTEP table\n  show nhrp                       Show NHRP (RFC 2332) multipoint GRE/IPsec overlay cache\n  show mpls                       Show MPLS / LDP (RFC 5036) peers and label table\n  show rsvp-te                    Show RSVP-TE (RFC 3209) traffic-engineered LSPs\n  show segment-routing            Show SR-MPLS Prefix-SIDs and SRv6 Local SIDs/policies\n  show ecmp                       Show ECMP weighted multipath next-hops\n  show wan-failover               Show WAN failover probe state and active uplink\n  show vrrp                       Show VRRP group state and virtual addresses\n  show dns blocklist              Show DNS sinkhole blocklist counts\n  show system status              Show CPU, memory, disk, and interface counters\n  show system image               Show active A/B boot slot and upgrade state\n  show system commit              Show commit revision history for rollback\n  show interfaces                 Show live kernel interface state\n  show routes | show ip route     Show live kernel routing table\n  show ip address                 Show live kernel interface addresses\n  show firewall                   Show zone-pair firewall policy matrix\n  show firewall statistics        Show per-rule packet/byte hit counters\n  show firewall edl               Show External Dynamic List status & counts\n  show firewall geoip             Show GeoIP/ASN prefix set status & counts\n  show firewall port-knocking     Show staged port-knocking profiles & unlocked IPs\n  show conntrack                  Show active kernel conntrack sessions\n  show dhcp leases                Show active DHCPv4 leases\n  show configuration [commands|json]\n                                  Show running config (curly-brace by default)\n  generate wireguard keypair      Generate a new WireGuard X25519 keypair\n  clear dhcp leases [all|ip|mac]  Clear active DHCPv4 leases\n  clear firewall statistics       Reset nf_tables firewall hit counters\n  clear firewall port-knocking [profile]\n                                  Clear active port-knocking unlocked IPs\n  clear log                       Clear in-memory system log ring buffer\n  monitor system                  Launch live htop-style system & interface TUI\n  monitor traffic <if> [filter]   Live capture; filter tcp|udp|icmp|arp, port <n>, host <ip>\n  update system image <url|file> [sha256 <digest>] [allow-insecure-transport]\n                                  Flash OS upgrade bundle to inactive A/B slot\n  backup config <url|file>        Back up running config (optional passphrase)\n  restore config <url|file>       Restore config from backup (optional passphrase)\n  speedtest [wan|server|client]   Run WAN HTTPS or LAN TCP throughput test\n  ping <host> [-c <count>]        Send ICMP echo requests\n  traceroute <host>               Trace route to host\n  reboot | poweroff               Sync disks and reboot/poweroff system\n  exit                            Exit the shell\n"
 }
 
 fn config_help() -> &'static str {

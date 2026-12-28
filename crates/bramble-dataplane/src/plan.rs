@@ -216,6 +216,13 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         .collect();
     object_names.extend(config.firewall.geoip.keys().map(|k| format!("geo_{k}")));
     object_names.extend(config.firewall.fqdn.keys().map(|k| format!("fqdn_{k}")));
+    object_names.extend(
+        config
+            .firewall
+            .port_knocking
+            .keys()
+            .map(|k| format!("pk_{k}")),
+    );
 
     let mut vrrp_interfaces: Vec<String> = config
         .service
@@ -420,5 +427,19 @@ mod tests {
         assert_eq!(plan.syn_flood_rate, 150);
         assert_eq!(plan.syn_flood_burst, 300);
         assert_eq!(plan.syn_flood_scope, SynFloodScope::WanOnly);
+    }
+
+    #[test]
+    fn port_knocking_profiles_emit_pk_object_chains() {
+        let mut cfg = Config::default();
+        cfg.firewall.port_knocking.insert(
+            "ssh-knock".into(),
+            bramble_config::schema::PortKnockingConfig {
+                sequence: vec!["7000/tcp".into(), "8000/udp".into()],
+                ..Default::default()
+            },
+        );
+        let plan = compile_firewall_plan(&cfg);
+        assert!(plan.object_names.contains(&"pk_ssh-knock".to_string()));
     }
 }

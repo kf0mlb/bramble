@@ -407,6 +407,7 @@ pub fn render_curly(config: &Config) -> String {
         || !config.firewall.geoip.is_empty()
         || !config.firewall.fqdn.is_empty()
         || !config.firewall.schedule.is_empty()
+        || !config.firewall.port_knocking.is_empty()
         || config.firewall.syn_flood_protection
         || config.firewall.syn_flood_rate != crate::schema::DEFAULT_SYN_FLOOD_RATE
         || config.firewall.syn_flood_burst != crate::schema::DEFAULT_SYN_FLOOD_BURST
@@ -501,6 +502,7 @@ pub fn render_curly(config: &Config) -> String {
                         || rule.source.edl.is_some()
                         || rule.source.geoip.is_some()
                         || rule.source.fqdn.is_some()
+                        || rule.source.port_knock.is_some()
                     {
                         writeln!(out, "            source {{").ok();
                         if let Some(addr) = &rule.source.address {
@@ -518,6 +520,9 @@ pub fn render_curly(config: &Config) -> String {
                         if let Some(fq) = &rule.source.fqdn {
                             writeln!(out, "                fqdn {}", quote(fq)).ok();
                         }
+                        if let Some(pk) = &rule.source.port_knock {
+                            writeln!(out, "                port-knock {}", quote(pk)).ok();
+                        }
                         writeln!(out, "            }}").ok();
                     }
                     if rule.destination.address.is_some()
@@ -525,6 +530,7 @@ pub fn render_curly(config: &Config) -> String {
                         || rule.destination.edl.is_some()
                         || rule.destination.geoip.is_some()
                         || rule.destination.fqdn.is_some()
+                        || rule.destination.port_knock.is_some()
                     {
                         writeln!(out, "            destination {{").ok();
                         if let Some(addr) = &rule.destination.address {
@@ -541,6 +547,9 @@ pub fn render_curly(config: &Config) -> String {
                         }
                         if let Some(fq) = &rule.destination.fqdn {
                             writeln!(out, "                fqdn {}", quote(fq)).ok();
+                        }
+                        if let Some(pk) = &rule.destination.port_knock {
+                            writeln!(out, "                port-knock {}", quote(pk)).ok();
                         }
                         writeln!(out, "            }}").ok();
                     }
@@ -592,6 +601,28 @@ pub fn render_curly(config: &Config) -> String {
                 writeln!(out, "        refresh {}", fq.refresh_secs).ok();
             }
             if let Some(desc) = &fq.description {
+                writeln!(out, "        description {}", quote(desc)).ok();
+            }
+            writeln!(out, "    }}").ok();
+        }
+        for (name, pk) in &config.firewall.port_knocking {
+            writeln!(out, "    port-knocking {name} {{").ok();
+            for step in &pk.sequence {
+                writeln!(out, "        sequence {}", quote(step)).ok();
+            }
+            for step in &pk.close_sequence {
+                writeln!(out, "        close-sequence {}", quote(step)).ok();
+            }
+            if pk.sequence_timeout != 15 {
+                writeln!(out, "        sequence-timeout {}", pk.sequence_timeout).ok();
+            }
+            if pk.open_duration != 300 {
+                writeln!(out, "        open-duration {}", pk.open_duration).ok();
+            }
+            if let Some(iface) = &pk.interface {
+                writeln!(out, "        interface {}", quote(iface)).ok();
+            }
+            if let Some(desc) = &pk.description {
                 writeln!(out, "        description {}", quote(desc)).ok();
             }
             writeln!(out, "    }}").ok();
@@ -2446,6 +2477,14 @@ pub fn render_commands(config: &Config) -> String {
                     )
                     .ok();
                 }
+                if let Some(pk) = &rule.source.port_knock {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} source port-knock {}",
+                        quote(pk)
+                    )
+                    .ok();
+                }
                 if let Some(addr) = &rule.destination.address {
                     writeln!(
                         out,
@@ -2483,6 +2522,14 @@ pub fn render_commands(config: &Config) -> String {
                         out,
                         "set firewall policy from {from_z} to {to_z} rule {rnum} destination fqdn {}",
                         quote(fq)
+                    )
+                    .ok();
+                }
+                if let Some(pk) = &rule.destination.port_knock {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} destination port-knock {}",
+                        quote(pk)
                     )
                     .ok();
                 }
@@ -2580,6 +2627,56 @@ pub fn render_commands(config: &Config) -> String {
         }
         if let Some(desc) = &fq.description {
             writeln!(out, "set firewall fqdn {name} description {}", quote(desc)).ok();
+        }
+    }
+    for (name, pk) in &config.firewall.port_knocking {
+        for step in &pk.sequence {
+            writeln!(
+                out,
+                "set firewall port-knocking {name} sequence {}",
+                quote(step)
+            )
+            .ok();
+        }
+        for step in &pk.close_sequence {
+            writeln!(
+                out,
+                "set firewall port-knocking {name} close-sequence {}",
+                quote(step)
+            )
+            .ok();
+        }
+        if pk.sequence_timeout != 15 {
+            writeln!(
+                out,
+                "set firewall port-knocking {name} sequence-timeout {}",
+                pk.sequence_timeout
+            )
+            .ok();
+        }
+        if pk.open_duration != 300 {
+            writeln!(
+                out,
+                "set firewall port-knocking {name} open-duration {}",
+                pk.open_duration
+            )
+            .ok();
+        }
+        if let Some(iface) = &pk.interface {
+            writeln!(
+                out,
+                "set firewall port-knocking {name} interface {}",
+                quote(iface)
+            )
+            .ok();
+        }
+        if let Some(desc) = &pk.description {
+            writeln!(
+                out,
+                "set firewall port-knocking {name} description {}",
+                quote(desc)
+            )
+            .ok();
         }
     }
     for (name, sched) in &config.firewall.schedule {

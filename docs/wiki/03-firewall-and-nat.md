@@ -334,3 +334,80 @@ bramble# set firewall policy from wan to lan rule 10 destination address 10.10.1
 bramble# set firewall policy from wan to lan rule 10 destination port 443
 bramble# commit
 ```
+
+---
+
+## 3.7 Staged Port Knocking (`firewall port-knocking`)
+
+Bramble implements MikroTik-style staged port knocking directly in Rust (`bramble-services::port_knock`). A passive `AF_PACKET` listener inspects inbound TCP SYN and UDP packets *before* `nf_tables` drops them — so knock ports remain completely stealth/closed to scanners — advances per-source-IP stage timers, and promotes IPs that complete the full sequence into a dynamic `nf_tables` allowlist (`obj_pk_<name>_s`) for `open-duration` seconds.
+
+| Parameter | Values | Default | Explanation |
+| :--- | :--- | :--- | :--- |
+| `sequence <port>[/tcp\|/udp]` | Ordered list (`1..65535`) | Required | Knock sequence steps in order (protocol defaults to `tcp`). Each step must arrive within `sequence-timeout` of the previous step. |
+| `close-sequence <port>[/tcp\|/udp]` | Ordered list | Unset | Optional knock sequence that immediately revokes an unlocked IP. |
+| `sequence-timeout <seconds>` | `>= 1` | `15` | Seconds allowed between consecutive knock steps before stage progress expires. |
+| `open-duration <seconds>` | `>= 1` | `300` | Seconds an unlocked IP remains in the dynamic allowlist (`established,related` sessions stay open after expiry). |
+| `interface <ifname>` | Interface name | Any | Optional ingress interface restriction (e.g. `eth0`). |
+| `description <text>` | String | Unset | Optional description. |
+
+**Example 1 (2-knock router SSH unlock on WAN — `wan -> local`):**
+
+```text
+bramble# set firewall port-knocking ssh-knock interface eth0
+bramble# set firewall port-knocking ssh-knock sequence 7000/tcp
+bramble# set firewall port-knocking ssh-knock sequence 8000/udp
+bramble# set firewall port-knocking ssh-knock sequence-timeout 15
+bramble# set firewall port-knocking ssh-knock open-duration 300
+bramble# set firewall port-knocking ssh-knock close-sequence 9000/tcp
+
+bramble# set firewall policy from wan to local rule 10 description "Allow SSH after knock"
+bramble# set firewall policy from wan to local rule 10 action accept
+bramble# set firewall policy from wan to local rule 10 protocol tcp
+bramble# set firewall policy from wan to local rule 10 destination port 22
+bramble# set firewall policy from wan to local rule 10 source port-knock ssh-knock
+bramble# commit
+```
+
+**Example 2 (Port-Forward / DNAT to an internal LAN server behind port knocking — `wan -> lan`):**
+
+Because `nat destination` translates the packet in `prerouting` and the `wan -> lan` forward policy enforces access control afterward, attaching `source port-knock <profile>` to the `wan -> lan` allow rule keeps the forwarded port completely stealth until the client completes the knock sequence against the router's WAN IP:
+
+```text
+# 1. Define the 2-knock profile on WAN
+bramble# set firewall port-knocking lan-srv-knock interface eth0
+bramble# set firewall port-knocking lan-srv-knock sequence 7100/tcp
+bramble# set firewall port-knocking lan-srv-knock sequence 8200/udp
+bramble# set firewall port-knocking lan-srv-knock sequence-timeout 15
+bramble# set firewall port-knocking lan-srv-knock open-duration 60
+bramble# set firewall port-knocking lan-srv-knock description "Unlock internal server 10.10.1.50"
+
+# 2. Port-forward (DNAT) external TCP/2222 to internal server 10.10.1.50:22
+bramble# set nat destination rule 20 description "Port-knocked SSH to internal server"
+bramble# set nat destination rule 20 inbound-interface eth0
+bramble# set nat destination rule 20 protocol tcp
+bramble# set nat destination rule 20 destination port 2222
+bramble# set nat destination rule 20 translation address 10.10.1.50
+bramble# set nat destination rule 20 translation port 22
+
+# 3. Gate the forwarded traffic in `wan -> lan` using the post-DNAT destination IP/port + port-knock profile
+bramble# set firewall policy from wan to lan rule 20 description "Allow SSH to 10.10.1.50 after knock"
+bramble# set firewall policy from wan to lan rule 20 action accept
+bramble# set firewall policy from wan to lan rule 20 protocol tcp
+bramble# set firewall policy from wan to lan rule 20 destination address 10.10.1.50
+bramble# set firewall policy from wan to lan rule 20 destination port 22
+bramble# set firewall policy from wan to lan rule 20 source port-knock lan-srv-knock
+bramble# commit
+```
+
+From a remote client, knock the two ports on the router's WAN IP (`<wan-ip>`), then connect to the forwarded port within `open-duration` seconds (once established, the session stays open via `established,related` even after the 60-second window closes):
+
+```sh
+nc -z -w 1 <wan-ip> 7100
+nc -u -z -w 1 <wan-ip> 8200
+ssh -p 2222 user@<wan-ip>
+```
+
+> [!NOTE]
+> In the `wan -> lan` firewall rule, match the **post-DNAT** internal server IP and port (`10.10.1.50` / `22`), not the external WAN port (`2222`).
+
+Inspect active unlocked IPs and in-progress knock stages with `show firewall port-knocking`, and revoke active entries immediately with `clear firewall port-knocking [profile]`. Also configurable under **Firewall → Objects & Lists → Port Knocking Profiles** in the Web UI.

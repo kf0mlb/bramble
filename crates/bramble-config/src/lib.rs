@@ -1437,4 +1437,51 @@ mod tests {
         let cmds = render_commands(store.running());
         assert!(cmds.contains(&format!("set {base} tunnel 2 remote prefix 10.20.2.0/24")));
     }
+
+    #[test]
+    fn firewall_port_knocking_set_validate_render_and_delete() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("firewall zone wan interface eth0")).unwrap();
+        store.set(&tok("firewall port-knocking ssh-knock sequence 7000")).unwrap();
+        store.set(&tok("firewall port-knocking ssh-knock sequence 8000/udp")).unwrap();
+        store.set(&tok("firewall port-knocking ssh-knock close-sequence 9000/tcp")).unwrap();
+        store.set(&tok("firewall port-knocking ssh-knock sequence-timeout 20")).unwrap();
+        store.set(&tok("firewall port-knocking ssh-knock open-duration 120")).unwrap();
+        store.set(&tok("firewall port-knocking ssh-knock interface eth0")).unwrap();
+        store.set(&tok("firewall port-knocking ssh-knock description SSH knock")).unwrap();
+        store.set(&tok("firewall policy from wan to local rule 10 action accept")).unwrap();
+        store.set(&tok("firewall policy from wan to local rule 10 protocol tcp")).unwrap();
+        store.set(&tok("firewall policy from wan to local rule 10 destination port 22")).unwrap();
+        store.set(&tok("firewall policy from wan to local rule 10 source port-knock ssh-knock")).unwrap();
+        store.commit().expect("port-knocking config should commit");
+
+        let pk = &store.running().firewall.port_knocking["ssh-knock"];
+        assert_eq!(pk.sequence, vec!["7000/tcp", "8000/udp"]);
+        assert_eq!(pk.close_sequence, vec!["9000/tcp"]);
+        assert_eq!(pk.sequence_timeout, 20);
+        assert_eq!(pk.open_duration, 120);
+        assert_eq!(pk.interface.as_deref(), Some("eth0"));
+        assert_eq!(pk.description.as_deref(), Some("SSH knock"));
+
+        let curly = render_curly(store.running());
+        assert!(curly.contains("port-knocking ssh-knock {"));
+        assert!(curly.contains("port-knock ssh-knock"));
+
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set firewall port-knocking ssh-knock sequence 7000/tcp"));
+        assert!(cmds.contains("set firewall port-knocking ssh-knock sequence 8000/udp"));
+        assert!(cmds.contains("set firewall policy from wan to local rule 10 source port-knock ssh-knock"));
+
+        // Unknown port-knock profile referenced in a rule must fail validation.
+        store.set(&tok("firewall policy from wan to local rule 20 action accept")).unwrap();
+        store.set(&tok("firewall policy from wan to local rule 20 source port-knock missing")).unwrap();
+        assert!(store.commit().is_err());
+
+        // Delete rule 20 and delete port-knocking profile cleanly.
+        store.delete(&tok("firewall policy from wan to local rule 20")).unwrap();
+        store.delete(&tok("firewall policy from wan to local rule 10 source port-knock")).unwrap();
+        store.delete(&tok("firewall port-knocking ssh-knock")).unwrap();
+        store.commit().expect("clean delete must commit");
+        assert!(store.running().firewall.port_knocking.is_empty());
+    }
 }

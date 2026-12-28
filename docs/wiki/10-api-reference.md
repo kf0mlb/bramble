@@ -66,7 +66,7 @@ A `token=<token>` query parameter is accepted as well, for the WebSocket endpoin
 | Level | Routes |
 | :--- | :--- |
 | `read-only` | Every `GET`, plus `POST /api/v1/cli/complete` |
-| `operator` | `POST /api/v1/dhcp/clear`, `/tools/ping`, `/tools/traceroute`, `/tools/wg-keygen` |
+| `operator` | `POST /api/v1/dhcp/clear`, `/api/v1/firewall/port-knocking/clear`, `/tools/ping`, `/tools/traceroute`, `/tools/wg-keygen` |
 | `admin` | Everything else, including every `/api/v1/config/*` mutation |
 
 Anything not listed defaults to `admin`, so a route added later is locked down until someone classifies it.
@@ -149,6 +149,7 @@ All `read-only`, all `GET`.
 | Method | Path | Level | Body |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/dhcp/clear` | operator | `{ "target": "all" \| "<ip>" \| "<mac>" }` |
+| `POST` | `/api/v1/firewall/port-knocking/clear` | operator | `{ "profile": "<name>" }` (optional — omits to clear all profiles) |
 | `POST` | `/api/v1/tools/ping` | operator | `{ "host": "1.1.1.1" }` |
 | `POST` | `/api/v1/tools/traceroute` | operator | `{ "host": "1.1.1.1" }` |
 | `POST` | `/api/v1/diag/pcap` | operator | `{ "interface": "eth0", "filter": "tcp port 443", "max_packets": 200, "duration_secs": 5 }` (returns `.pcap`) |

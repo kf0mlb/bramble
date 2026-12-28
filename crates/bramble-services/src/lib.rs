@@ -27,6 +27,7 @@ pub mod nhrp;
 pub mod ntp;
 pub mod ospfv2;
 pub mod ospfv3;
+pub mod port_knock;
 pub mod pppoe;
 pub mod reflector;
 pub mod rip;

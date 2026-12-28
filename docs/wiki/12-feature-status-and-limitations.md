@@ -55,6 +55,7 @@ What actually works, what works partially, and what is configurable but inert. T
 | Overlay tunnels (GRE / VTI / VXLAN) | Complete | Plaintext on the wire unless bound to IPsec |
 | FQDN firewall objects | Complete | `A` and `AAAA` since 0.12.0 |
 | Firewall schedules | Complete | Re-evaluated on a 15-second tick |
+| Staged port knocking | Complete | Pure-Rust `AF_PACKET` stealth listener + `nf_tables` dynamic allowlist (`IPv4`/`IPv6`, TCP SYN & UDP, optional close-sequence) |
 | Conntrack synchronisation | Partial | Authenticated (HMAC-SHA256) since 0.12.0, but still **unencrypted** on the wire |
 | ACME / Let's Encrypt TLS | Complete | `http-01`, `dns-01` (Cloudflare, DuckDNS, Webhook + wildcards), and `tls-alpn-01` (`RFC 8737`); state persists under `/config/acme` with `0600` keys; see [`docs/ACME.md`](../ACME.md) |
 | mDNS / SSDP reflectors | Complete | |
