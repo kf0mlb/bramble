@@ -27,9 +27,12 @@ jobs:
           sudo apt-get install -y \
             musl-tools pkg-config curl bzip2 xz-utils zstd make \
             linux-image-generic busybox-static grub-efi-amd64-bin \
-            dosfstools e2fsprogs mtools parted cpio gzip kmod util-linux
+            dosfstools e2fsprogs mtools parted cpio gzip kmod util-linux \
+            python3-cryptography
 
       - name: Build static musl brambled and OS images
+        env:
+          SIGNING_KEY_CONTENT: ${{ secrets.BRAMBLE_RELEASE_SIGNING_KEY }}
         run: |
           chmod +x scripts/build_musl.sh image/build_image.sh
           KVER="$(ls /lib/modules | grep -E '(-generic|-amd64)$' | sort -V | tail -n1 || true)"
@@ -44,7 +47,14 @@ jobs:
           sudo chmod 0644 /tmp/bramble-vmlinuz
           KERNEL=/tmp/bramble-vmlinuz
           echo "Using KVER=$KVER KERNEL=$SRC_KERNEL (staged at $KERNEL)"
-          BRAMBLE_TARGET=x86_64-unknown-linux-musl KVER="$KVER" KERNEL="$KERNEL" bash image/build_image.sh
+          KEY_FILE=""
+          if [ -n "${SIGNING_KEY_CONTENT:-}" ]; then
+            KEY_FILE="/tmp/bramble-signing.key"
+            printf '%s\n' "$SIGNING_KEY_CONTENT" > "$KEY_FILE"
+            chmod 0600 "$KEY_FILE"
+          fi
+          trap 'rm -f /tmp/bramble-signing.key' EXIT
+          BRAMBLE_SIGNING_KEY="$KEY_FILE" BRAMBLE_TARGET=x86_64-unknown-linux-musl KVER="$KVER" KERNEL="$KERNEL" bash image/build_image.sh
           ls -lh target/image/bramble-x86_64.img target/image/bramble-update-x86_64.tar.gz
 
       - name: Publish assets to Release
