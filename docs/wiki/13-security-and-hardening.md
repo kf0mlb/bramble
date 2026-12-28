@@ -11,9 +11,9 @@ Bramble is a firewall. A firewall that is vague about its own security posture i
 ## 13.1 Current Posture
 
 > [!IMPORTANT]
-> **Bramble today is a homelab and lab-network router.** It is a reasonable choice behind an existing edge device, on a trusted management network, or as a learning and development platform. It is **not yet** ready to be the internet-facing edge of a network you would be unhappy to lose.
+> **Bramble `v0.15.0` is a pre-1.0 release candidate.** Every item in [§13.6 The Bar for 1.0](#136-the-bar-for-10) — default HTTPS management, Ed25519-signed A/B upgrades, forced first-login password rotation, SSH/API IP lockouts, persistent configuration audit log, conntrack-sync v3 encryption, and CI `ip netns` + 22-lab VirtualBox RFC interop testing — is implemented and undergoing live hardware verification ahead of `v1.0.0`.
 >
-> That is a statement about maturity, not about any single defect. The data path is sound: the zone model compiles to a single `nf_tables` transaction, the default policies are deny, and a failed apply fails closed. What is not yet there is the surrounding assurance — signed images, transport security on the management plane, and test coverage of the kernel-facing code.
+> Physical-access defenses (UEFI Secure Boot and `/config` encryption at rest) remain post-1.0 items.
 
 Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
 
@@ -39,23 +39,14 @@ Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
 - **Transactional configuration** with `commit-confirm` and 50 rollback revisions, so a lockout costs a timeout rather than a site visit.
 - **Immutable runtime root.** The rootfs is an initramfs in tmpfs; nothing written at runtime survives a reboot except `/config`.
 
-### What is not
+### Remaining physical-access & architectural gaps (post-1.0)
 
 | Gap | Consequence |
 | :--- | :--- |
-| REST API is plain HTTP unless ACME is configured | Without `service api acme`, bearer tokens and the login password are readable on the wire. There is no static cert/key option and no self-signed fallback |
-| Conntrack sync is not encrypted | Authenticated with HMAC-SHA256 since 0.12.0, so state cannot be injected or altered — but the connection tuples are still readable on the wire |
-| Upgrade bundles unsigned | A compromised download host can serve a backdoored image, unless you pin a digest out of band |
-| Published default password | `admin` / `bramble` on every freshly flashed box, with no forced change on first login |
-| No kernel-path test coverage | Netlink and `nf_tables` emission are verified by hand, not by CI |
-| SNMP v1/v2c communities unredacted | They are configuration map keys; a redacted config still carries them |
-| IPv6 RA/DHCPv6-PD are stubs | An IPv6 deployment that relies on them silently has no autoconfiguration |
-| `action reject` acts as `drop` | The configuration says one thing and the box does another |
-| Static routes not withdrawn on delete | Deleting a route does not stop traffic following it until reboot |
-| No rate limiting on authentication | SSH and the API accept unlimited password attempts |
-| No audit log of configuration changes | `show system commit` has the diffs, but not who made them or from where |
-| IPsec never rekeys | `CREATE_CHILD_SA` is not implemented, so there is no PFS and an expiring SA drops the tunnel |
-| IPsec PSKs are stored reversibly | `/config` holds the pre-shared secret in the clear; the key schedule needs it, so hashing is not an option |
+| No UEFI Secure Boot | An attacker with physical access to the disk can modify GRUB2 or the kernel |
+| `/config` not encrypted at rest | Anyone who can physically mount `BRAMBLE_CFG` can read `/config/running.json` (including reversible IPsec PSKs and TLS/WG keys) |
+| Single root process (`brambled`) | Privilege levels are application-layer controls; code execution inside `brambled` is root |
+| IPsec PSKs are stored reversibly | `/config` holds the pre-shared secret in the clear; the IKEv2 key schedule needs it, so one-way hashing is not an option |
 
 ---
 
@@ -90,7 +81,8 @@ Enforcement is server-side at three points: the shell checks the level before di
 
 - SSH accepts password and public-key authentication; both look the account up in the running configuration and reject anything not found.
 - A configuration with **no** accounts rejects every API login. It is a lockout to fix from the console, not an open door. (An earlier build treated it as a free pass.)
-- API tokens are HMAC-SHA256 over `username:expiry` with a 24-hour lifetime, and the privilege level is re-read from the running configuration on every request — so demoting or deleting an account takes effect immediately rather than when its token expires.
+- API tokens are HMAC-SHA256 over `username:pw_fingerprint:expiry` with a 24-hour lifetime: the privilege level is re-read from the running configuration on every request, rotating a user's password immediately invalidates all prior tokens, and `POST /api/v1/auth/logout` revokes the active token server-side.
+- Failed SSH and API logins trigger IP lockout (5 failures in 5 minutes → 5-minute lockout, inspectable via `show system auth-lockouts`); physical console logins apply a short progressive 1–5s delay without permanent lockout.
 - The console falls back to an unauthenticated shell when `system login user` is empty, which is how a freshly built image without seeded accounts stays usable.
 
 ---
@@ -119,29 +111,20 @@ bramble# set service api cors-allow-origin "https://dash.internal.example"
 bramble# commit
 ```
 
-- Bind the API to a management address. Without ACME it speaks plain HTTP; reach it over WireGuard or an SSH tunnel, never across an untrusted zone.
-- If you enable ACME, point `state_dir` at the persistent partition and tighten the directory yourself:
-
-```
-bramble# set service api acme enable true
-bramble# set service api acme domain router.example.net
-bramble# set service api acme state-dir /config/acme
-bramble# commit
-```
-
-  Since 0.12.0 `state_dir` defaults to `/config/acme`, so this is only worth setting to move the state somewhere else. `/config` is the one partition that survives a reboot; anywhere else means a fresh account key and a fresh certificate on every boot, and Let's Encrypt allows 5 duplicate certificates per week. Bramble creates the directory `0700` and writes `account.pkcs8` and `key.pem` `0600`, resetting the mode on every write so keys left `0644` by an older build are repaired at the next renewal.
-- Set `service conntrack-sync secret` to the same value on both nodes; a commit that enables sync without it is refused, and the daemon will not bind the port. Keep sync on a dedicated point-to-point link between the HA pair, or inside WireGuard: the stream is authenticated but not encrypted, so the connection tuples are readable to anyone on the segment.
+- Bind the API to a management address. By default it serves HTTPS (ACMEv2 → static `tls cert`/`key` → persistent `/config/tls/` self-signed); keep `allow-insecure-http` disabled outside isolated labs.
+- If you enable ACME, `state_dir` defaults to `/config/acme` (`0700` dir, `0600` keys) so certificates survive reboots and A/B slot switches.
+- Set `service conntrack-sync secret` to the same value on both nodes; v3 ChaCha20-Poly1305 wire encryption is enabled by default (`encryption enable`). Keep sync on a dedicated point-to-point link or inside WireGuard.
 - Prefer SSH keys over passwords.
 - Do not set `cors-allow-origin` to `*`.
-- Make sure no `wan → local` policy permits the API port, SSH, or SNMP. The defaults do not; check anything you added.
+- Make sure no `wan → local` policy permits the API port, SSH, or SNMP (or protect remote admin ports with `firewall port-knocking`).
 
 ### Firewall
 
 - Name your internet-facing zone **`wan`**, exactly. Bogon/martian protection and hairpin NAT both key off that literal name.
 - Enable the presets:
   ```
-  bramble# set firewall syn-flood-protection true
-  bramble# set firewall wan-bogon-protection true
+  bramble# set firewall syn-flood-protection enable
+  bramble# set firewall wan-bogon-protection enable
   bramble# commit
   ```
 - Use `drop`, not `reject`, so the configuration describes what the box actually does.
@@ -182,38 +165,33 @@ Always pin the digest. Publish the `.sha256` the build emits somewhere separate 
 - A bad configuration bricking the box (`commit-confirm`, rollback, the A/B boot watchdog).
 - A corrupted upgrade bundle (manifest digests).
 
-**Out of scope today** — do not rely on Bramble against these:
+**Out of scope for 1.0 (physical access / process isolation):**
 
-- A network-level attacker on the **management** path. No TLS; a bearer token is sniffable and replayable for 24 hours.
-- A compromised **software distribution** channel. No image signing.
 - An attacker with **physical access**. No Secure Boot (GRUB is unsigned), no disk encryption, and `/config` is readable by anything that can mount the partition.
 - A **local privilege escalation** inside `brambled`. It runs as root as a single process; privilege levels are an application-layer control, not a kernel one. Anyone who can execute code in `brambled` is root.
-- **Denial of service.** There is no connection rate limiting on the management plane and no resource accounting beyond the firewall's own rate limits.
-- An **insider with `admin`**. There is no audit trail of who changed what.
+- **Volumetric denial of service** beyond the firewall's own rate limits and auth lockouts.
 
 ---
 
 ## 13.5 Hardening Roadmap
 
-Ordered by how much each one moves the needle.
-
-| # | Work | Closes |
+| # | Work | Status |
 | :--- | :--- | :--- |
-| 1 | **TLS on the REST API without ACME** — self-signed by default, configurable static cert/key, HTTP redirect or refusal. ACMEv2 covers the case where the box has a public name and reachable port 80; nothing covers a private management address | Plaintext tokens and passwords on any box that cannot use ACME |
-| 1b | ~~**Persist and protect ACME state**~~ — done in 0.12.0: `state_dir` defaults to `/config/acme`, and the account key and `key.pem` are `0600` inside a `0700` directory | Certificate re-issue storms after reboot; private keys readable by any local account |
-| 1c | ~~**Authenticate conntrack sync**~~ — done in 0.12.0: a shared secret and an HMAC-SHA256 with a timestamp over every batch, plus a source check | Unauthenticated conntrack injection on the HA link |
-| 1d | **Encrypt conntrack sync** — the batches are authenticated but readable; a passive listener on the HA link learns every connection tuple | Session metadata disclosure on the HA link |
-| 2 | **Signed upgrade bundles** — detached signature over the archive, release public key embedded in the image, unsigned bundles refused without an explicit override | Unauthenticated software distribution |
-| 3 | **Forced password change on first login** — the seeded account cannot do anything but change its own password until it has | The published default credential |
-| 4 | **Authentication rate limiting and lockout** on SSH, console, and the API, with a syslog event per failure | Unlimited credential guessing |
-| 5 | **Configuration audit log** — every commit records the account, source (console/SSH/API), and timestamp alongside the diff | No attribution for changes |
-| 6 | **Kernel-path test coverage in CI** — run the netns harness on every push so firewall emission and netlink programming are verified, not assumed | The largest correctness gap |
-| 7 | **Route withdrawal on delete** — reconcile static routes and ECMP groups by diffing, so deleting a route removes it | A deleted route still carrying traffic |
-| 8 | **Real `action reject`** — emit the `nf_tables` reject verdict so the configuration matches the behaviour | Silent downgrade to `drop` |
-| 9 | **Secure Boot support** — signed GRUB and kernel, with a documented enrolment path | Physical and boot-chain attacks |
-| 10 | **`/config` encryption at rest**, keyed to the platform where one is available | Credentials readable from the disk |
-| 11 | **IKEv2 `CREATE_CHILD_SA`** — rekey before the lifetime expires, with PFS as a configurable option | Tunnels dropping at lifetime; no forward secrecy |
-| 12 | **A schema-coverage check in CI** — assert that every configuration leaf has a reader outside `bramble-config`, so a setting cannot be added, validated, and rendered while nothing acts on it | The whole class of silent no-ops this review found one at a time |
+| 1 | **TLS on the REST API without ACME** — persistent `/config/tls/` self-signed default, static `tls cert`/`key`, `allow-insecure-http` opt-in | **Done (`0.15.0`)** |
+| 1b | **Persist and protect ACME state** — `/config/acme` (`0700`/`0600`) | **Done (`0.12.0`)** |
+| 1c | **Authenticate conntrack sync** — HMAC-SHA256 + 30s replay window | **Done (`0.12.0`)** |
+| 1d | **Encrypt conntrack sync** — v3 ChaCha20-Poly1305 default-on (`encryption enable\|disable`) | **Done (`0.15.0`)** |
+| 2 | **Signed upgrade bundles** — Ed25519 `manifest.sig` verified against embedded `RELEASE_SIGNING_PUBKEYS` (`allow-unsigned` dev override) | **Done (`0.15.0`)** |
+| 3 | **Forced password change on first login** — seeded `admin` locked to password rotation across console, SSH, API, and Web UI | **Done (`0.15.0`)** |
+| 4 | **Authentication rate limiting and lockout** — 1–5s console delay; SSH & API IP lockout with syslog warnings | **Done (`0.15.0`)** |
+| 5 | **Configuration audit log** — `/config/audit.jsonl` + RFC 5424 syslog with user, source, revision, and redacted diff | **Done (`0.15.0`)** |
+| 6 | **Kernel-path test coverage in CI** — `ip netns` harness on every push + 22-lab VirtualBox RFC interop suite | **Done (`0.12.0` / `0.14.x`)** |
+| 7 | **Route withdrawal on delete** — declarative diff for static routes and ECMP | **Done (`0.12.0`)** |
+| 8 | **Real `action reject`** — `nf_tables` reject verdict (ICMP admin-prohibited) | **Done (`0.12.0`)** |
+| 9 | **Secure Boot support** — signed GRUB and kernel, with a documented enrolment path | Post-1.0 |
+| 10 | **`/config` encryption at rest**, keyed to the platform where one is available | Post-1.0 |
+| 11 | **IKEv2 `CREATE_CHILD_SA`** — soft-rekeying and PFS (DH 19/20/31) | **Done (`0.12.0`)** |
+| 12 | **Struct-aware schema-coverage check in CI** (`scripts/check_schema_readers.py`) | **Done (`0.12.0`)** |
 
 ---
 

@@ -21,6 +21,10 @@ pub const RELEASE_SIGNING_PUBKEY: [u8; 32] = [
     0x56, 0x16,
 ];
 
+/// Trusted Ed25519 release signing public keys (supports zero-downtime key rotation by adding
+/// a successor key alongside the active key before retiring the old key).
+pub const RELEASE_SIGNING_PUBKEYS: &[[u8; 32]] = &[RELEASE_SIGNING_PUBKEY];
+
 /// Active or target A/B boot slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -207,14 +211,24 @@ fn decode_ed25519_sig(raw: &[u8]) -> Result<[u8; 64], ServiceError> {
 /// Requires a valid `manifest.sig` Ed25519 signature over `manifest.json` unless `allow_unsigned`
 /// is set.
 pub fn extract_and_verify_bundle(tgz_bytes: &[u8]) -> Result<ExtractedBundle, ServiceError> {
-    extract_and_verify_bundle_with_key(tgz_bytes, &RELEASE_SIGNING_PUBKEY, false)
+    extract_and_verify_bundle_with_keys(tgz_bytes, RELEASE_SIGNING_PUBKEYS, false)
 }
 
-/// Unpack and verify a `.tar.gz` OS upgrade bundle against a caller-supplied 32-byte Ed25519
-/// public key (or skip signature enforcement when `allow_unsigned` is true).
+/// Unpack and verify a `.tar.gz` OS upgrade bundle against a single caller-supplied 32-byte
+/// Ed25519 public key (or skip signature enforcement when `allow_unsigned` is true).
 pub fn extract_and_verify_bundle_with_key(
     tgz_bytes: &[u8],
     pubkey: &[u8; 32],
+    allow_unsigned: bool,
+) -> Result<ExtractedBundle, ServiceError> {
+    extract_and_verify_bundle_with_keys(tgz_bytes, &[*pubkey], allow_unsigned)
+}
+
+/// Unpack and verify a `.tar.gz` OS upgrade bundle against any key in `pubkeys` (supports
+/// multi-key rotation) or skip signature enforcement when `allow_unsigned` is true.
+pub fn extract_and_verify_bundle_with_keys(
+    tgz_bytes: &[u8],
+    pubkeys: &[[u8; 32]],
     allow_unsigned: bool,
 ) -> Result<ExtractedBundle, ServiceError> {
     let gz = GzDecoder::new(tgz_bytes);
@@ -280,13 +294,17 @@ pub fn extract_and_verify_bundle_with_key(
             )
         })?;
         let sig = decode_ed25519_sig(&sig_raw)?;
-        let verifier = UnparsedPublicKey::new(&ED25519, pubkey);
-        verifier.verify(&m_bytes, &sig).map_err(|_| {
-            ServiceError::Config(
-                "upgrade bundle Ed25519 signature verification failed (`manifest.sig` does not match release key)"
+        let verified = pubkeys.iter().any(|pk| {
+            UnparsedPublicKey::new(&ED25519, pk)
+                .verify(&m_bytes, &sig)
+                .is_ok()
+        });
+        if !verified {
+            return Err(ServiceError::Config(
+                "upgrade bundle Ed25519 signature verification failed (`manifest.sig` does not match any trusted release key)"
                     .into(),
-            )
-        })?;
+            ));
+        }
     }
 
     let m: UpgradeManifest = serde_json::from_slice(&m_bytes)
@@ -431,7 +449,8 @@ pub fn apply_upgrade_from_bytes_opts(
     if let Some(expected) = opts.expected_bundle_sha256.as_deref() {
         verify_bundle_digest(raw, expected)?;
     }
-    let bundle = extract_and_verify_bundle_with_key(raw, &RELEASE_SIGNING_PUBKEY, opts.allow_unsigned)?;
+    let bundle =
+        extract_and_verify_bundle_with_keys(raw, RELEASE_SIGNING_PUBKEYS, opts.allow_unsigned)?;
     let active = current_slot();
     let target = active.other();
     let version = bundle.manifest.as_ref().map(|m| m.version.clone());

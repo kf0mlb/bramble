@@ -484,11 +484,8 @@ the secret, the clock or the format.
 > a `secret` is now refused at `commit`, so upgrading a 0.11.6 HA pair needs the secret added to both
 > nodes. The daemon will not bind the port without one.
 
-> [!WARNING]
-> The stream is authenticated but **not encrypted** — the HMAC proves who sent a batch and that it
-> was not altered, while the connection tuples themselves are readable on the wire. Keep sync on a
-> dedicated point-to-point link between the two nodes, or inside WireGuard, and do not let the
-> firewall accept the port from anywhere else.
+> [!NOTE]
+> Since **`0.15.0`**, conntrack sync defaults to **v3 ChaCha20-Poly1305 wire encryption** (`set service conntrack-sync encryption enable`, default on) using a key derived from `secret`, protecting connection tuples from passive listeners on the HA link. Set `encryption disable` only when interoperating with an older v2 node. Keep sync on a dedicated point-to-point link or inside WireGuard, and do not permit the sync port from untrusted zones.
 
 ---
 

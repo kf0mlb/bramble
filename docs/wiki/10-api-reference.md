@@ -43,7 +43,7 @@ Content-Type: application/json
 { "token": "eyJ….AbC…", "username": "admin", "level": "admin" }
 ```
 
-The token is an HMAC-SHA256 bearer token over `username:expiry`, valid for **24 hours**. Send it on every other request:
+The token is an HMAC-SHA256 bearer token over `username:pw_fingerprint:expiry`, valid for **24 hours**. Because it binds to a fingerprint of the account's current password hash, rotating a password immediately invalidates all previously issued tokens, and `POST /api/v1/auth/logout` revokes the active token server-side. Send it on every other request:
 
 ```
 Authorization: Bearer <token>
@@ -65,7 +65,7 @@ A `token=<token>` query parameter is accepted as well, for the WebSocket endpoin
 
 | Level | Routes |
 | :--- | :--- |
-| `read-only` | Every `GET`, plus `POST /api/v1/cli/complete` |
+| `read-only` | Every `GET`, plus `POST /api/v1/cli/complete`, `/api/v1/auth/change-password`, `/api/v1/auth/logout` |
 | `operator` | `POST /api/v1/dhcp/clear`, `/api/v1/firewall/port-knocking/clear`, `/tools/ping`, `/tools/traceroute`, `/tools/wg-keygen` |
 | `admin` | Everything else, including every `/api/v1/config/*` mutation |
 
@@ -89,9 +89,7 @@ Anything not listed defaults to `admin`, so a route added later is locked down u
 | `POST` | `/api/v1/config/rollback` | admin | `{ "revision": 7 }` |
 
 > [!IMPORTANT]
-> The `config` object in `GET /api/v1/config` and `/config/candidate` is **redacted**. Password hashes, WireGuard private keys, IPsec pre-shared secrets, PPPoE and DDNS credentials come back as the string `<redacted>`. A field that is set reads `"<redacted>"`; a field that is unset is absent, so you can still tell *which* secrets exist. Never write a redacted config back — you would overwrite real credentials with the literal placeholder.
->
-> SNMP v1/v2c community strings are map *keys* under `service.snmp.community` and are **not** redacted, because blanking a key would change the structure. Treat a redacted config as still carrying those.
+> The `config` object in `GET /api/v1/config` and `/config/candidate` is **redacted**. Password hashes, WireGuard private keys, IPsec pre-shared secrets, PPPoE/DDNS/ACME credentials, BGP/Babel/IS-IS/NHRP keys, and SNMP v1/v2c community strings come back as `<redacted>` (or `<redacted-N>` for SNMP community map keys). A field that is set reads `"<redacted>"`; a field that is unset is absent, so you can still tell *which* secrets exist. Never write a redacted config back — you would overwrite real credentials with the literal placeholder.
 
 ### Staging a change
 
@@ -150,7 +148,8 @@ All `read-only`, all `GET`.
 
 | Method | Path | Level | Body |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/auth/change-password` | read-only | `{ "current_password": "...", "new_password": "..." }` — rotates own password and clears `must_change_password` |
+| `POST` | `/api/v1/auth/change-password` | read-only | `{ "current_password": "...", "new_password": "..." }` — rotates own password, clears `must_change_password`, and returns a fresh token |
+| `POST` | `/api/v1/auth/logout` | read-only | none — revokes the caller's active bearer token server-side |
 | `POST` | `/api/v1/dhcp/clear` | operator | `{ "target": "all" \| "<ip>" \| "<mac>" }` |
 | `POST` | `/api/v1/firewall/port-knocking/clear` | operator | `{ "profile": "<name>" }` (optional — omits to clear all profiles) |
 | `POST` | `/api/v1/tools/ping` | operator | `{ "host": "1.1.1.1" }` |
@@ -164,7 +163,7 @@ All `read-only`, all `GET`.
 | `POST` | `/api/v1/cli/complete` | read-only | `{ "prefix": ["interfaces", "ethernet"] }` |
 
 > [!NOTE]
-> `/api/v1/tools/wg-keygen` returns the private key in the response. It is generated on demand and not stored, so this is the one place a private key legitimately crosses the API. Over plain HTTP, anyone on the path sees it.
+> `/api/v1/tools/wg-keygen` returns the private key in the response. It is generated on demand and not stored, so this is the one place a private key legitimately crosses the API. Avoid calling it when `allow-insecure-http true` is enabled.
 
 ---
 

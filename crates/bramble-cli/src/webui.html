@@ -655,10 +655,14 @@ function openForcePasswordChangeModal(currentPassword) {
     const p1 = val('m-fpw-1'), p2 = val('m-fpw-2');
     if (p1.length < 8) throw new Error('Password must be at least 8 characters');
     if (p1 !== p2) throw new Error('Passwords do not match');
-    await api('/api/v1/auth/change-password', {
+    const ch = await api('/api/v1/auth/change-password', {
       method: 'POST',
       body: JSON.stringify({ current_password: currentPassword, new_password: p1 }),
     });
+    if (ch && ch.token) {
+      token = ch.token;
+      sessionStorage.setItem('bramble_token', token);
+    }
     toast('Password updated');
     connectWs();
     renderTab();
@@ -666,6 +670,9 @@ function openForcePasswordChangeModal(currentPassword) {
 }
 
 function logout() {
+  if (token) {
+    fetch('/api/v1/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+  }
   token = '';
   myLevel = 'admin';
   sessionStorage.removeItem('bramble_token');

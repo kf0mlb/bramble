@@ -68,13 +68,14 @@ bramble> reboot
 ### Full syntax
 
 ```
-update system image <url|file> [sha256 <digest>] [allow-insecure-transport]
+update system image <url|file> [sha256 <digest>] [allow-insecure-transport] [allow-unsigned]
 ```
 
 | Modifier | Effect |
 | :--- | :--- |
-| `sha256 <digest>` | Pin the whole archive against a 64-character hex SHA-256 you obtained out of band. This is the only check here that detects deliberate substitution. |
+| `sha256 <digest>` | Pin the whole archive against a 64-character hex SHA-256 obtained out of band (defense in depth alongside Ed25519 signing). |
 | `allow-insecure-transport` | Permit a plaintext `http://` source. Refused by default. |
+| `allow-unsigned` | Permit flashing a local development bundle without a valid `manifest.sig` Ed25519 signature (refused by default and logged as a warning). |
 
 `update system image` requires `level admin`.
 
@@ -83,38 +84,31 @@ update system image <url|file> [sha256 <digest>] [allow-insecure-transport]
 Administrators can also upload a `.tar.gz` update bundle directly from the Web UI (**System → System & Access → Firmware Upgrade**), which calls:
 
 - `GET /api/v1/system/image` — displays the running version, active/inactive A/B slot, and any pending upgrade.
-- `POST /api/v1/system/upgrade` (with optional `?sha256=<64-char-hex>` query parameter) — streams the raw `.tar.gz` bundle, runs the same manifest and digest verification as the CLI, and flashes the inactive slot.
+- `POST /api/v1/system/upgrade` (with optional `?sha256=<64-char-hex>&allow_unsigned=true` query parameters) — streams the raw `.tar.gz` bundle, runs the same Ed25519 signature, manifest, and digest verification as the CLI, and flashes the inactive slot.
 - `POST /api/v1/system/reboot` — flushes the HTTP response and reboots into the newly flashed slot.
 
 ---
 
-## 9.3 What Is and Is Not Verified
+## 9.3 What Is Verified
 
-> [!CAUTION]
-> **Bundles are not signed.** Bramble has no release key and no signature verification. Read this section before upgrading a box that matters.
+Since **`v0.15.0`**, official release bundles carry an **Ed25519 signature (`manifest.sig`)** over `manifest.json`, verified against the release public key(s) embedded in `brambled` (`RELEASE_SIGNING_PUBKEYS`). Unsigned bundles are refused by default unless `allow-unsigned` is explicitly supplied.
 
 | Check | What it proves | When it runs |
 | :--- | :--- | :--- |
-| `manifest.json` present | The bundle was produced by the build script, not hand-assembled | Always; a bundle without it is **rejected** |
-| `vmlinuz_sha256`, `initramfs_sha256` | The payloads inside the tarball match the manifest inside the same tarball — i.e. the archive is internally consistent and was not truncated or corrupted | Always; a manifest omitting either digest is **rejected** |
+| `manifest.sig` (Ed25519) | `manifest.json` (which pins both payload digests) was signed by the Bramble release signing key embedded in `brambled` | Always; missing or invalid signatures are **rejected** unless `allow-unsigned` is set |
+| `manifest.json` present | The bundle carries version, architecture, and payload SHA-256 metadata | Always; a bundle without it is **rejected** |
+| `vmlinuz_sha256`, `initramfs_sha256` | Both payloads inside the tarball match the signed manifest | Always; a manifest omitting either digest is **rejected** |
 | `arch` | The bundle targets this CPU architecture | When the manifest carries it |
-| `sha256 <digest>` modifier | The archive is byte-for-byte the one whose digest you were given through a channel you trust | Only when you pass it |
+| `sha256 <digest>` modifier | Whole-archive SHA-256 matches an out-of-band digest | Optional defense in depth |
 | HTTPS transport | The server presented a certificate your trust store accepts | Whenever the source is `https://` |
 
-The manifest travels **inside the bundle it attests to**. Anyone who can replace the tarball can recompute the manifest, so manifest verification is an integrity check against corruption, not an authenticity check against an attacker. Pin the digest:
+For additional defense in depth, you can also pin the whole-archive SHA-256 published alongside the release:
 
 ```
 bramble> update system image https://releases.example.net/bramble-update-x86_64.tar.gz sha256 9f2c…a71e
 ```
 
-The image builder writes that digest next to the bundle:
-
-```
-target/image/bramble-update-x86_64.tar.gz
-target/image/bramble-update-x86_64.tar.gz.sha256
-```
-
-Publish the `.sha256` somewhere an attacker who controls the download host does not control.
+Local development builds can sign bundles with `BRAMBLE_SIGNING_KEY=/path/to/id_ed25519 bash image/build_image.sh` (using `scripts/sign_manifest.py`).
 
 ---
 

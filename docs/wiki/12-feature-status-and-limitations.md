@@ -25,7 +25,7 @@ What actually works, what works partially, and what is configurable but inert. T
 | Zone-based firewall | Complete | Single-transaction apply; see [§12.2](#122-firewall) for `reject` |
 | Source NAT / masquerade | Complete | |
 | Destination NAT + hairpin | Complete | |
-| EDL / GeoIP prefix sets | Partial | Counters are attributed to the jump rule, not the matching rule |
+| EDL / GeoIP prefix sets | Complete | Dual-stack IPv4/IPv6 sets; per-rule counters attach to the final verdict rule |
 | Firewall address / port groups | Complete | Expanded at plan time; see [§12.2](#122-firewall) |
 | DHCPv4 server & client | Complete | |
 | DNS forwarder + blocklists | Complete | |
@@ -44,11 +44,11 @@ What actually works, what works partially, and what is configurable but inert. T
 | VRRP | Complete | |
 | IPv6 Router Advertisement | Complete | RFC 4861 + RFC 8106 RDNSS |
 | DHCPv6 Prefix Delegation | Complete | RFC 8415 client with sub-prefix delegation |
-| A/B image upgrades | Partial | CLI & Web UI `.tar.gz` upload + reboot; manifest-verified and digest-pinnable, but **unsigned** |
+| A/B image upgrades | Complete | CLI & Web UI `.tar.gz` upload + reboot; Ed25519 `manifest.sig` verified against embedded `RELEASE_SIGNING_PUBKEYS` (`allow-unsigned` dev override) |
 | QoS (CAKE / HTB / FQ-CoDel) | Complete | |
-| SNMPv2c / v3 | Partial | Read-only agent (SetRequest answered `notWritable`); v1/v2c community strings are not redacted anywhere |
+| SNMPv2c / v3 | Complete (read-only) | Read-only agent (`SetRequest` answered `notWritable`); v1/v2c community strings redacted in `Config::redacted()` and `render_curly` |
 | Prometheus `/metrics` | Complete | |
-| REST + WebSocket API | Partial | Plain HTTP unless ACME is configured; see [§12.6](#126-security) |
+| REST + WebSocket API | Complete | HTTPS by default (ACME → static cert/key → persistent `/config/tls/` self-signed; `allow-insecure-http` opt-in), password-bound tokens + `/api/v1/auth/logout`, defensive HTTP headers |
 | OSPFv3 | Complete | RFC 5340 LSDB, two-pass DR/BDR election, Network-LSA (`0x2002`) + Transit SPF, default-route origination, per-interface IDs, and interface re-scan |
 | BFD | Complete | Tears down BGP only when the neighbour also sets `bfd` |
 | Multicast (IGMP/MLDv2 proxy, PIM-SM) | Complete | IGMPv2/v3 & MLDv2 proxy (`RFC 3810`/`4605`), PIM-SM with static RP and BSR dynamic RP discovery (`RFC 5059`) |
@@ -56,7 +56,7 @@ What actually works, what works partially, and what is configurable but inert. T
 | FQDN firewall objects | Complete | `A` and `AAAA` since 0.12.0 |
 | Firewall schedules | Complete | Re-evaluated on a 15-second tick |
 | Staged port knocking | Complete | Pure-Rust `AF_PACKET` stealth listener + `nf_tables` dynamic allowlist (`IPv4`/`IPv6`, TCP SYN & UDP, optional close-sequence) |
-| Conntrack synchronisation | Partial | Authenticated (HMAC-SHA256) since 0.12.0, but still **unencrypted** on the wire |
+| Conntrack synchronisation | Complete | v3 ChaCha20-Poly1305 wire encryption + authentication by default (`encryption enable\|disable`); v2 HMAC-only optional |
 | ACME / Let's Encrypt TLS | Complete | `http-01`, `dns-01` (Cloudflare, DuckDNS, Webhook + wildcards), and `tls-alpn-01` (`RFC 8737`); state persists under `/config/acme` with `0600` keys; see [`docs/ACME.md`](../ACME.md) |
 | mDNS / SSDP reflectors | Complete | |
 | NetFlow / IPFIX | Complete | |
@@ -93,10 +93,6 @@ Two behaviours key off the literal zone name `wan`, case-insensitively:
 - **Hairpin NAT** masquerades back onto interfaces in zones *not* named `wan`.
 
 Name your internet-facing zone `wan`. A zone called `internet` or `uplink` will not get bogon filtering, and hairpin NAT will treat it as a LAN.
-
-### Counters with EDL / GeoIP
-
-A rule carrying an EDL or GeoIP object compiles into a jump chain. `show firewall` reads counters from the rules in the zone chain, so hits land on the jump rule rather than on the rule that produced the verdict. The totals are right; the per-rule attribution is not.
 
 ### Flowtable offload weakens the apply guarantee
 
@@ -182,14 +178,15 @@ This was not previously the case — see [§12.6](#126-security).
 
 ## 12.6 Security
 
-Covered in full in [Security & Hardening](13-security-and-hardening.md). The short list:
+Covered in full in [Security & Hardening](13-security-and-hardening.md). Since **`v0.15.0`**, all Milestone 15 production-readiness controls are in place:
 
-- **The REST API is plain HTTP unless ACME is configured.** Without `service api acme`, tokens and the login password cross the network in plaintext. There is still no static cert/key option and no self-signed fallback.
-- **Conntrack sync is authenticated but not encrypted.** Since 0.12.0 every batch carries an HMAC-SHA256 and a timestamp, and a receiver drops anything that is not from the configured peer, so state can no longer be injected. The connection tuples themselves are still readable to a passive listener on the HA link.
-- **Upgrade bundles are unsigned.** Integrity is checked; authenticity is not, unless you pin a digest out of band.
-- **The default image ships a published password** (`admin` / `bramble`) and does not force a change.
-- **SNMP v1/v2c community strings are not redacted** anywhere, because they are configuration map keys.
-- **Config ingested as JSON** (`load`, `restore config`, a hand-edited `running.json`) goes through `Config::validate`, but anything the schema accepts is accepted — there is no second opinion.
+- **HTTPS by default on the REST API & Web UI:** Uses ACMEv2 → static `tls cert`/`key` → auto-generated persistent self-signed ECDSA P-256 cert under `/config/tls/`. Plain HTTP requires explicit `allow-insecure-http true`. Bearer tokens are bound to the user's password hash (invalidated on password change) and revocable via `POST /api/v1/auth/logout`.
+- **Ed25519-signed A/B upgrade bundles:** Verified via `manifest.sig` against embedded `RELEASE_SIGNING_PUBKEYS`; unsigned bundles require explicit `allow-unsigned`.
+- **Forced first-login password rotation:** Seeded `admin` / `bramble` images require password change across console, SSH (`passwd`), REST API (`/api/v1/auth/change-password`), and Web UI before other commands or routes work.
+- **Auth rate limiting & lockout + audit log:** Progressive 1–5s delay on physical console (no permanent lockout), IP lockout on SSH and REST API (`show/clear system auth-lockouts`), and persistent per-commit/rollback attribution in `/config/audit.jsonl` + RFC 5424 syslog (`show system audit`).
+- **Conntrack sync v3 encryption:** Encrypted and authenticated with ChaCha20-Poly1305 by default (`service conntrack-sync encryption enable|disable`).
+- **All stored credentials redacted** on read paths, including SNMP v1/v2c community strings (`<redacted-N>`).
+- **Physical-access items (post-1.0):** Secure Boot and `/config` encryption at rest remain out of scope for 1.0 (see [§13.4](13-security-and-hardening.md#134-threat-model)).
 
 Two authentication bypasses were found and fixed while writing this page. Both are worth knowing
 about if you ran an earlier build:

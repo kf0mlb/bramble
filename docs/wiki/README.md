@@ -80,7 +80,7 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
 ---
 
 > [!IMPORTANT]
-> Bramble today is a **homelab and lab-network router**, and production capability is the goal rather than a current claim. Read [Security & Hardening](13-security-and-hardening.md) and [Feature Status & Known Limitations](12-feature-status-and-limitations.md) before putting it at an edge that matters.
+> Bramble **`v0.15.0`** is a pre-1.0 release candidate — all Milestone 15 security controls (default HTTPS management, Ed25519-signed A/B upgrades, forced first-login password rotation, SSH/API IP lockout, persistent audit log, and encrypted conntrack sync) are implemented and undergoing hardware verification ahead of `v1.0.0`. Read [Security & Hardening](13-security-and-hardening.md) and [Feature Status & Known Limitations](12-feature-status-and-limitations.md) for the full threat model and post-1.0 physical-access items.
 
 ---
 

@@ -93,8 +93,41 @@ pub fn issue_token(secret: &[u8; 32], username: &str, ttl_secs: u64) -> String {
     format!("{}.{}", b64.encode(payload.as_bytes()), b64.encode(sig))
 }
 
-/// Verify an HMAC-SHA256 bearer token and return the authenticated username.
-pub fn verify_token(secret: &[u8; 32], token: &str) -> Option<String> {
+fn password_fingerprint(pw_hash: &str) -> String {
+    use sha2::Digest;
+    let digest = Sha256::digest(pw_hash.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+/// Issue a bearer token bound to the user's current password hash so rotating the password
+/// immediately invalidates all previously issued tokens.
+pub fn issue_token_bound(
+    secret: &[u8; 32],
+    username: &str,
+    pw_hash: &str,
+    ttl_secs: u64,
+) -> String {
+    let exp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        + ttl_secs;
+    let fp = password_fingerprint(pw_hash);
+    let payload = format!("{username}:{fp}:{exp}");
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(secret).expect("hmac key");
+    mac.update(payload.as_bytes());
+    let sig = mac.finalize().into_bytes();
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    format!("{}.{}", b64.encode(payload.as_bytes()), b64.encode(sig))
+}
+
+/// Verify an HMAC-SHA256 bearer token and return `(username, optional_pw_fingerprint, expiry)`.
+fn verify_token_parts(secret: &[u8; 32], token: &str) -> Option<(String, Option<String>, u64)> {
     let (p_b64, s_b64) = token.split_once('.')?;
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let payload_bytes = b64.decode(p_b64).ok()?;
@@ -105,7 +138,7 @@ pub fn verify_token(secret: &[u8; 32], token: &str) -> Option<String> {
     mac.verify_slice(&sig_bytes).ok()?;
 
     let payload = String::from_utf8(payload_bytes).ok()?;
-    let (user, exp_s) = payload.rsplit_once(':')?;
+    let (head, exp_s) = payload.rsplit_once(':')?;
     let exp: u64 = exp_s.parse().ok()?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -114,7 +147,33 @@ pub fn verify_token(secret: &[u8; 32], token: &str) -> Option<String> {
     if now > exp {
         return None;
     }
-    Some(user.to_owned())
+    if let Some((user, fp)) = head.rsplit_once(':') {
+        Some((user.to_owned(), Some(fp.to_owned()), exp))
+    } else {
+        Some((head.to_owned(), None, exp))
+    }
+}
+
+/// Verify an HMAC-SHA256 bearer token and return the authenticated username.
+pub fn verify_token(secret: &[u8; 32], token: &str) -> Option<String> {
+    verify_token_parts(secret, token).map(|(user, _, _)| user)
+}
+
+type RevokedTokens = Arc<Mutex<HashMap<String, u64>>>;
+
+fn is_token_revoked(revoked: &RevokedTokens, token: &str) -> bool {
+    let guard = revoked.lock().expect("revoked tokens lock");
+    guard.contains_key(token)
+}
+
+fn revoke_token(revoked: &RevokedTokens, token: String, exp: u64) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut guard = revoked.lock().expect("revoked tokens lock");
+    guard.retain(|_, v| *v >= now);
+    guard.insert(token, exp);
 }
 
 /// Minimum privilege level required for an authenticated API route.
@@ -134,7 +193,8 @@ pub fn required_api_level(method: &str, path: &str) -> UserLevel {
         | ("POST", "/api/v1/diag/pcap") => UserLevel::Operator,
         // Tab completion over the config tree reveals no values.
         ("POST", "/api/v1/cli/complete")
-        | ("POST", "/api/v1/auth/change-password") => UserLevel::ReadOnly,
+        | ("POST", "/api/v1/auth/change-password")
+        | ("POST", "/api/v1/auth/logout") => UserLevel::ReadOnly,
         ("GET", _) => UserLevel::ReadOnly,
         _ => UserLevel::Admin,
     }
@@ -166,12 +226,14 @@ pub fn encode_ws_text_frame(text: &str) -> Vec<u8> {
     out
 }
 
+const SEC_HEADERS: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
+
 fn json_resp(status: &str, body: &str, cors: Option<&str>) -> Vec<u8> {
     let cors_hdr = cors
         .map(|o| format!("Access-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"))
         .unwrap_or_default();
     format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{cors_hdr}Connection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{SEC_HEADERS}{cors_hdr}Connection: close\r\n\r\n{body}",
         body.len()
     )
     .into_bytes()
@@ -196,7 +258,7 @@ fn bin_resp(
         .map(|origin| format!("Access-Control-Allow-Origin: {origin}\r\n"))
         .unwrap_or_default();
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\nContent-Length: {}\r\n{cors_hdr}Connection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\nContent-Length: {}\r\n{SEC_HEADERS}{cors_hdr}Connection: close\r\n\r\n",
         body.len()
     );
     let mut out = head.into_bytes();
@@ -548,6 +610,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     mut stream: S,
     peer_ip: String,
     secret: [u8; 32],
+    revoked: RevokedTokens,
     store: Arc<Mutex<ConfigStore>>,
     config_path: Option<PathBuf>,
     services: Option<Arc<ServiceManager>>,
@@ -610,7 +673,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 
     if method == "GET" && (path == "/" || path == "/index.html") {
         let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n{SEC_HEADERS}Connection: close\r\n\r\n{}",
             WEBUI_HTML.len(),
             WEBUI_HTML
         );
@@ -691,7 +754,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         if let Some(svc) = &services {
             svc.auth_limiter().record_success(&peer_ip);
         }
-        let (level, must_change) = {
+        let (level, must_change, pw_hash) = {
             let guard = store.lock().expect("config store lock");
             guard
                 .running()
@@ -699,11 +762,15 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 .login
                 .user
                 .get(&req.username)
-                .map_or((UserLevel::ReadOnly, false), |u| {
-                    (u.level, u.must_change_password)
+                .map_or((UserLevel::ReadOnly, false, String::new()), |u| {
+                    (
+                        u.level,
+                        u.must_change_password,
+                        u.encrypted_password.clone().unwrap_or_default(),
+                    )
                 })
         };
-        let token = issue_token(&secret, &req.username, 86_400);
+        let token = issue_token_bound(&secret, &req.username, &pw_hash, 86_400);
         // `level` is advisory: the Web UI uses it to hide controls. Enforcement happens on every
         // request in `required_api_level`, never here.
         let resp_body = serde_json::json!({
@@ -733,15 +800,21 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             .await;
         return;
     };
-    let Some(auth_user) = verify_token(&secret, &tok) else {
+    let Some((auth_user, token_pw_fp, token_exp)) = verify_token_parts(&secret, &tok) else {
         let _ = stream
             .write_all(&err_resp("401 Unauthorized", "invalid or expired token", cors_ref))
             .await;
         return;
     };
+    if is_token_revoked(&revoked, &tok) {
+        let _ = stream
+            .write_all(&err_resp("401 Unauthorized", "token has been revoked", cors_ref))
+            .await;
+        return;
+    }
 
-    // Resolve the level and forced password-change flag on every request rather than baking them
-    // into the token, so demoting or deleting an account takes effect at once.
+    // Resolve the level, password hash, and forced password-change flag on every request so
+    // demoting, deleting, or rotating a user's password takes effect immediately.
     let user_meta = {
         let guard = store.lock().expect("config store lock");
         guard
@@ -750,14 +823,32 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             .login
             .user
             .get(&auth_user)
-            .map(|u| (u.level, u.must_change_password))
+            .map(|u| {
+                (
+                    u.level,
+                    u.must_change_password,
+                    u.encrypted_password.clone().unwrap_or_default(),
+                )
+            })
     };
-    let Some((level, must_change)) = user_meta else {
+    let Some((level, must_change, cur_pw_hash)) = user_meta else {
         let _ = stream
             .write_all(&err_resp("401 Unauthorized", "account no longer exists", cors_ref))
             .await;
         return;
     };
+    if let Some(fp) = &token_pw_fp
+        && password_fingerprint(&cur_pw_hash) != *fp
+    {
+        let _ = stream
+            .write_all(&err_resp(
+                "401 Unauthorized",
+                "session invalidated after password change; please sign in again",
+                cors_ref,
+            ))
+            .await;
+        return;
+    }
     if must_change && !(method == "POST" && path == "/api/v1/auth/change-password") {
         let _ = stream
             .write_all(&err_resp(
@@ -879,6 +970,10 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     }
 
     let reply = match (method.as_str(), path.as_str()) {
+        ("POST", "/api/v1/auth/logout") => {
+            revoke_token(&revoked, tok.clone(), token_exp);
+            json_resp("200 OK", "{\"logged_out\":true}", cors_ref)
+        }
         ("POST", "/api/v1/auth/change-password") => {
             #[derive(Deserialize)]
             struct ChangePwReq {
@@ -921,7 +1016,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     let mut guard = store.lock().expect("config store lock");
                                     let mut next = guard.running().clone();
                                     if let Some(u) = next.system.login.user.get_mut(&auth_user) {
-                                        u.encrypted_password = Some(hashed);
+                                        u.encrypted_password = Some(hashed.clone());
                                         u.must_change_password = false;
                                     }
                                     if let Err(e) = guard.replace_running_and_candidate(next) {
@@ -940,7 +1035,17 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                                 "rotated account password via API",
                                             );
                                         }
-                                        json_resp("200 OK", "{\"changed\":true}", cors_ref)
+                                        let fresh_token =
+                                            issue_token_bound(&secret, &auth_user, &hashed, 86_400);
+                                        json_resp(
+                                            "200 OK",
+                                            &serde_json::json!({
+                                                "changed": true,
+                                                "token": fresh_token
+                                            })
+                                            .to_string(),
+                                            cors_ref,
+                                        )
                                     }
                                 }
                             }
@@ -1717,6 +1822,7 @@ pub async fn run_api_server(
     let mut listener: Option<TcpListener> = None;
     let mut cached_identity: Option<(Vec<Vec<u8>>, Vec<u8>)> = None;
     let mut cached_tls: Option<Arc<rustls::ServerConfig>> = None;
+    let revoked_tokens: RevokedTokens = Arc::new(Mutex::new(HashMap::new()));
 
     loop {
         let (enable, desired_addr, cors, allow_insecure_http, tls_cert, tls_key, host_name) = {
@@ -1837,6 +1943,7 @@ pub async fn run_api_server(
             match tokio::time::timeout(Duration::from_secs(2), l.accept()).await {
                 Ok(Ok((stream, peer_addr))) => {
                     let peer_ip = peer_addr.ip().to_string();
+                    let rv = Arc::clone(&revoked_tokens);
                     let st = Arc::clone(&store);
                     let cp = config_path.clone();
                     let sv = services.clone();
@@ -1846,13 +1953,15 @@ pub async fn run_api_server(
                     if let Some(tls_cfg) = cached_tls.clone() {
                         tokio::spawn(async move {
                             if let Ok(tls) = TlsStream::new(stream, tls_cfg) {
-                                handle_http_client(tls, peer_ip, secret, st, cp, sv, cr, th, sm)
-                                    .await;
+                                handle_http_client(
+                                    tls, peer_ip, secret, rv, st, cp, sv, cr, th, sm,
+                                )
+                                .await;
                             }
                         });
                     } else {
                         tokio::spawn(handle_http_client(
-                            stream, peer_ip, secret, st, cp, sv, cr, th, sm,
+                            stream, peer_ip, secret, rv, st, cp, sv, cr, th, sm,
                         ));
                     }
                 }

@@ -62,10 +62,6 @@ impl Config {
     ///
     /// The result is for reading only. Committing it back would overwrite real credentials with
     /// the literal placeholder.
-    ///
-    /// Not covered: SNMP v1/v2c community strings, which are map *keys* under
-    /// `service.snmp.community` and cannot be blanked without changing the structure. Treat a
-    /// redacted configuration as still carrying those.
     #[must_use]
     pub fn redacted(&self) -> Config {
         fn blank(field: &mut Option<String>) {
@@ -108,6 +104,15 @@ impl Config {
             blank(&mut ddns.token);
         }
         blank(&mut c.service.api.acme.dns.api_token);
+        if !c.service.snmp.community.is_empty() {
+            let old = std::mem::take(&mut c.service.snmp.community);
+            for (idx, (_, val)) in old.into_iter().enumerate() {
+                c.service
+                    .snmp
+                    .community
+                    .insert(format!("<redacted-{}>", idx + 1), val);
+            }
+        }
         for user in c.service.snmp.v3.user.values_mut() {
             blank(&mut user.auth_password);
             blank(&mut user.priv_password);

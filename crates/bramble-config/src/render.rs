@@ -1910,8 +1910,8 @@ pub fn render_curly(config: &Config) -> String {
             if let Some(d) = &snmp.description {
                 writeln!(out, "        description {}", quote(d)).ok();
             }
-            for (cname, c) in &snmp.community {
-                writeln!(out, "        community {cname} {{").ok();
+            for (_cname, c) in &snmp.community {
+                writeln!(out, "        community <redacted> {{").ok();
                 writeln!(out, "            authorization {}", c.authorization).ok();
                 if let Some(net) = &c.network {
                     writeln!(out, "            network {}", quote(net)).ok();

@@ -950,6 +950,7 @@ mod tests {
             ))
             .unwrap();
         store.set(&tok("service ddns cf token ddns-s3cr3t")).unwrap();
+        store.set(&tok("service snmp community snmp-s3cr3t authorization ro")).unwrap();
         store
             .set(&tok(
                 "vpn ipsec site-to-site peer 198.51.100.2 authentication pre-shared-secret ipsec-s3cr3t",
@@ -971,6 +972,7 @@ mod tests {
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
             "ddns-s3cr3t",
+            "snmp-s3cr3t",
             "ipsec-s3cr3t",
             "bgp-md5-s3cr3t",
             "bgp-ao-s3cr3t",
