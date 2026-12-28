@@ -48,8 +48,8 @@ Commit confirmed. Configuration saved.
 ```
 
 - **`commit`**: Validates `Config::validate()`, atomically swaps `candidate -> running`, reconciles the Linux kernel dataplane (`rtnetlink`, `nf_tables`, `tc`, XFRM, WireGuard), and reconciles all userspace services.
-- **`commit-confirm [minutes]`**: Same as `commit`, but starts a background timer (default **5 minutes**, minimum **1 minute**). If you lock yourself out (for example, by breaking a WAN firewall rule or SSH access) and do not run `confirm` before the timer expires, Bramble automatically rolls back to the previous running configuration and re-reconciles the kernel.
-- **`confirm`**: Cancels the active `commit-confirm` timer and saves the running config to disk.
+- **`commit-confirm [minutes]`**: Same as `commit`, but starts a background timer on `ServiceManager` (default **5 minutes**, minimum **1 minute**). If you lock yourself out (for example, by breaking a WAN firewall rule or SSH access) and do not run `confirm` before the timer expires, Bramble automatically rolls back to the previous running configuration and re-reconciles the kernel. Because the timer and pending state are shared across the daemon, if an SSH session drops mid-change you can reconnect via SSH, console, or Web UI and run `confirm` (in Operational or Configuration mode) before rollback.
+- **`confirm`**: Cancels the active `commit-confirm` timer (from any console, SSH, or Web UI session) and saves the running config to disk.
 - **`discard`**: Drops all uncommitted changes in the candidate config, resetting it to match `running`.
 - **`save [path]`**: Writes the **running** configuration as deterministic pretty-printed JSON (defaults to `/config/running.json`).
 - **`load <path>`**: Loads either a JSON config file or a flat `set`-command script into the **candidate** configuration (you must still `compare` and `commit`).
@@ -113,6 +113,10 @@ In configuration mode, `do <operational-cmd> ?` gives the same help as it would 
 - **Console (`rustyline`):** Pressing `Tab` completes unambiguous tokens and appends a trailing space. When multiple options match, it lists them. Placeholder arguments (like `<hostname>` or `<cidr>`) display a hint without inserting literal `<...>` brackets.
 - **SSH (`brambled`):** Pressing `Tab` completes single matches inline or prints matching options below the prompt and redraws your current line.
 - Both front-ends read the same table, so the console and SSH always offer the same candidates. Free-form arguments — a URL, a host, an interface name, a SHA-256 digest — have no candidates by design; `?` describes them instead.
+
+### Live Syntax Highlighting
+
+Both the local console (`rustyline`) and embedded SSH server highlight commands as you type in a RouterOS-inspired palette: valid command keywords, configuration paths, placeholders/values (IPs, CIDRs, numbers, quoted strings), and unrecognized tokens are colored inline as you edit. Set `NO_COLOR=1` in the environment to disable ANSI colorization.
 
 ### Keyboard Shortcuts (SSH & Console)
 

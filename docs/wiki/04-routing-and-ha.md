@@ -4,7 +4,7 @@
 
 # 4. Routing & High Availability
 
-Bramble implements static routing, Policy-Based Routing (PBR), Dual-WAN failover, ECMP multipath, native BGP-4/OSPFv2/RIPv2, IPv6 RA/DHCPv6-PD, and VRRP active/passive HA directly in Rust using Linux `rtnetlink`.
+Bramble implements static routing, dual-stack IPv4/IPv6 Policy-Based Routing (PBR), Dual-WAN failover, ECMP multipath, native BGP-4/MP-BGP (with RFC 8950, Graceful Restart, TCP MD5/AO, EVPN, and RPKI), OSPFv2/OSPFv3 (with DR/BDR), RIPv2/RIPng, Babel, IS-IS, MPLS/LDP, RSVP-TE, SR-MPLS/SRv6, NHRP, IGMP/MLDv2 proxy & PIM-SM BSR, IPv6 RA/DHCPv6-PD, and VRRP active/passive HA directly in Rust using Linux `rtnetlink`.
 
 ---
 
@@ -412,13 +412,13 @@ bramble# set routing bgp 65001 ipv6-network 2001:db8:10::/48
 
 ---
 
-## 4.11 Multicast Routing (`routing igmp-proxy`, `routing pim`)
+## 4.11 Multicast Routing (`routing igmp-proxy`, `routing mld-proxy`, `routing pim`)
 
-Two mechanisms, meant for different topologies. Use one or the other, not both on the same interfaces.
+Use IGMP/MLDv2 proxy for simple upstream/downstream topologies without a multicast routing protocol, or PIM-SM (with static RP or RFC 5059 BSR dynamic RP discovery) for routed multicast domains. Do not enable both on the same interfaces.
 
-### IGMP proxy
+### IGMP / MLDv2 proxy
 
-The simple case: one upstream, one or more downstreams, no multicast routing protocol on the wire.
+The simple case: one upstream, one or more downstreams, no multicast routing protocol on the wire. `routing mld-proxy` provides the IPv6 MLDv2 (`RFC 3810`/`4605`) counterpart to `routing igmp-proxy`.
 
 ```
 bramble# set routing igmp-proxy enable true
@@ -430,7 +430,7 @@ bramble# commit
 
 `role` is `upstream` or `downstream`; `alt-subnet` whitelists additional source subnets; `threshold` sets the minimum TTL a packet needs to be forwarded.
 
-### PIM-SM
+### PIM-SM & BSR (`RFC 7761` / `RFC 5059`)
 
 ```
 bramble# set routing pim enable true
@@ -441,7 +441,7 @@ bramble# set routing pim spt-threshold 0
 bramble# commit
 ```
 
-The rendezvous point is static — there is no BSR or Auto-RP, so every router in the domain must be configured with the same RP. Check both with `show multicast`.
+In addition to static RPs, `routing pim bsr` supports RFC 5059 Candidate-BSR and Candidate-RP dynamic RP discovery. Check multicast state with `show multicast` (and see [Lab 16: PIM-BSR & MLDv2](../labs/lab_16_multicast_pim_mld.md)).
 
 ---
 
@@ -489,3 +489,23 @@ the secret, the clock or the format.
 > was not altered, while the connection tuples themselves are readable on the wire. Keep sync on a
 > dedicated point-to-point link between the two nodes, or inside WireGuard, and do not let the
 > firewall accept the port from anywhere else.
+
+---
+
+## 4.13 Extended RFC Routing Suite (Milestone 14)
+
+In addition to BGP-4/MP-BGP, OSPFv2/OSPFv3, and RIPv2, Bramble implements a suite of open IETF/ISO routing protocols directly in Rust (all with CLI/SSH, REST API, and Web UI parity, and verified against FRR 10.3 / RouterOS 7 in [`docs/labs/`](../labs/)):
+
+| Protocol | Config Path | `show` Command | RFCs & Lab Guide |
+| :--- | :--- | :--- | :--- |
+| **RIPng** | `routing ripng` | `show ripng` | RFC 2080 — [Lab 9](../labs/lab_9_ripng.md) |
+| **Babel** | `routing babel` | `show babel` | RFC 8966, HMAC RFC 8967, v4-over-v6 RFC 9229 — [Lab 10](../labs/lab_10_babel.md) |
+| **IS-IS** | `routing isis` | `show isis` | ISO/IEC 10589, RFC 1195, IPv6 RFC 5308, MT RFC 5120 — [Lab 11](../labs/lab_11_isis.md) |
+| **MPLS / LDP** | `routing mpls` / `routing ldp` | `show mpls` / `show ldp` | RFC 5036 (`mpls_router`/`mpls_iptunnel`/`mpls_gso` bundled) — [Lab 12](../labs/lab_12_mpls_ldp.md) |
+| **BGP EVPN** | `routing evpn` | `show evpn` | RFC 7432, RFC 8365 (VXLAN control plane) — [Lab 13](../labs/lab_13_evpn.md) |
+| **RPKI / RTR** | `routing rpki` | `show rpki` | RFC 8210, RFC 6811 (ROA origin validation in route-maps) — [Lab 14](../labs/lab_14_rpki.md) |
+| **NHRP** | `routing nhrp` | `show nhrp` | RFC 2332 (dynamic multipoint GRE/IPsec overlays) — [Lab 15](../labs/lab_15_nhrp.md) |
+| **RSVP-TE** | `routing rsvp-te` | `show rsvp-te` | RFC 3209 (traffic engineering tunnels) — [Lab 17](../labs/lab_17_rsvp_te_srv6.md) |
+| **Segment Routing** | `routing segment-routing` | `show segment-routing` | SR-MPLS & SRv6 RFC 8402 / 8986 / 8754 — [Lab 17](../labs/lab_17_rsvp_te_srv6.md) |
+
+BGP-4/MP-BGP also supports **Extended Next Hop / BGP Unnumbered** (`RFC 8950`, [Lab 21](../labs/lab_21_bgp_unnumbered_rfc8950.md)), **Graceful Restart** (`RFC 4724`), and **TCP MD5 (`RFC 2385`) / TCP-AO (`RFC 5925`)** session authentication ([Lab 18](../labs/lab_18_bgp_advanced.md)).

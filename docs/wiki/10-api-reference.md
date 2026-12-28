@@ -26,7 +26,7 @@ bramble# commit
 | `cors-allow-origin` | unset | Sent as `Access-Control-Allow-Origin`. `*` disables origin isolation — use a specific origin. |
 
 > [!NOTE]
-> Without ACME configured, the listener speaks **plain HTTP** — bind it to a management interface and reach it over WireGuard or an SSH tunnel. To terminate **HTTPS** automatically via Let's Encrypt / ACMEv2 (RFC 8555), configure `set service api acme enable true` and `domain <fqdn>`.
+> Without ACME configured, the listener speaks **plain HTTP** — bind it to a management interface and reach it over WireGuard or an SSH tunnel. To terminate **HTTPS** automatically via Let's Encrypt / ACMEv2 (`RFC 8555` / `RFC 8737`), configure `set service api acme enable true` using `http-01`, `dns-01` (Cloudflare, DuckDNS, or generic webhook), or `tls-alpn-01`. See the [ACME Guide](../ACME.md).
 
 ---
 
@@ -82,6 +82,8 @@ Anything not listed defaults to `admin`, so a route added later is locked down u
 | `POST` | `/api/v1/config/set` | admin | Stage a `set` |
 | `POST` | `/api/v1/config/delete` | admin | Stage a `delete` |
 | `POST` | `/api/v1/config/commit` | admin | Validate and apply the candidate |
+| `POST` | `/api/v1/config/commit-confirm` | admin | `{ "minutes": 5 }` (optional, defaults to `5`) — commit with cross-session auto-rollback timer |
+| `POST` | `/api/v1/config/confirm` | admin | Confirm an active `commit-confirm` timer and save running config |
 | `POST` | `/api/v1/config/discard` | admin | Throw the candidate away |
 | `GET` | `/api/v1/config/history` | read-only | Commit revisions with diffs |
 | `POST` | `/api/v1/config/rollback` | admin | `{ "revision": 7 }` |
@@ -125,9 +127,11 @@ All `read-only`, all `GET`.
 | Path | Returns |
 | :--- | :--- |
 | `/api/v1/system/status` | Hostname, uptime, load, memory, disk |
+| `/api/v1/system/metrics` | Live CPU, memory, and system telemetry snapshot |
+| `/api/v1/system/image` | Running version, active/inactive A/B slot, and pending upgrade status |
 | `/api/v1/interfaces` | Kernel interface state and counters |
 | `/api/v1/routes` | Kernel routing table, including protocol tags |
-| `/api/v1/routing` | BGP / OSPF / RIP neighbour and session state |
+| `/api/v1/routing` | BGP / OSPF / OSPFv3 / RIP / RIPng / Babel / IS-IS / EVPN / RPKI / NHRP / MPLS / RSVP-TE / SR / BFD / multicast state |
 | `/api/v1/firewall` | Zone-pair matrix with hit counters |
 | `/api/v1/nat` | SNAT, DNAT, and hairpin rules |
 | `/api/v1/dhcp/leases` | Active DHCPv4 leases |
@@ -149,6 +153,8 @@ All `read-only`, all `GET`.
 | `POST` | `/api/v1/tools/traceroute` | operator | `{ "host": "1.1.1.1" }` |
 | `POST` | `/api/v1/diag/pcap` | operator | `{ "interface": "eth0", "filter": "tcp port 443", "max_packets": 200, "duration_secs": 5 }` (returns `.pcap`) |
 | `POST` | `/api/v1/acme/renew` | admin | none — triggers immediate ACME certificate renewal |
+| `POST` | `/api/v1/system/upgrade` | admin | Raw `.tar.gz` update bundle body (optional `?sha256=<digest>` query parameter) — verifies and flashes the inactive A/B slot |
+| `POST` | `/api/v1/system/reboot` | admin | none — flushes response and reboots the router (Linux hardware only) |
 | `POST` | `/api/v1/tools/wg-keygen` | operator | none — returns a fresh X25519 keypair |
 | `POST` | `/api/v1/cli/complete` | read-only | `{ "prefix": ["interfaces", "ethernet"] }` |
 

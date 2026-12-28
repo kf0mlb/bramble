@@ -12,7 +12,7 @@ It pairs the **Linux kernel data plane** (`rtnetlink`, `nf_tables`, `NETLINK_XFR
 ## Design Goals
 
 * **One unified system:** A single static Rust binary (`brambled`) owns the configuration store, kernel state reconciliation, SSH & REST/WebSocket management, and every built-in network service. No `strongswan`, no `frr`, no `wg`, no `radvd`, no `snmpd` — the protocols are implemented in Rust against the kernel's own interfaces.
-* **Transactional CLI & 1:1 Web UI:** Candidate vs. running configuration (`set` / `delete` / `edit` / `compare` / `commit` / `commit-confirm` / `rollback`), tab-completion, operational `show` / `monitor` commands, and a self-contained Web UI with 1:1 form/modal parity and an interactive Firewall Zone Matrix.
+* **Transactional CLI & 1:1 Web UI:** Candidate vs. running configuration (`set` / `delete` / `edit` / `compare` / `commit` / cross-session `commit-confirm` / `rollback`), RouterOS-style live syntax highlighting on console and SSH, tab-completion, operational `show` / `monitor` commands, and a self-contained Web UI with 1:1 form/modal parity, A/B firmware upload, and an interactive Firewall Zone Matrix.
 * **Zone-based firewall & NAT:** Explicit zones (including a built-in `local` zone for router-self traffic) compiled directly to `nf_tables` verdict maps (`vmap`), with SNAT/DNAT/Hairpin NAT, flowtable offload, address/port groups, FQDN objects, time-based schedules, EDLs, and GeoIP/ASN sets.
 * **Dual-stack throughout:** One `inet` table filters both families, with static IPv6, OSPFv3, MP-BGP IPv6 unicast, Router Advertisement (RFC 4861/8106) and DHCPv6 prefix delegation (RFC 8415).
 * **SBC & appliance friendly:** Small memory footprint with A/B bootable disk images (`image/build_image.sh`), targeting x86_64 (ZimaBoard 1 232/832, Protectli) first and multi-NIC ARM64 routers next.
@@ -21,12 +21,12 @@ It pairs the **Linux kernel data plane** (`rtnetlink`, `nf_tables`, `NETLINK_XFR
 
 | | |
 | :--- | :--- |
-| **Routing** | Static routes, policy-based routing, weighted ECMP, dual-WAN failover, BGP-4/MP-BGP, OSPFv2, OSPFv3, RIPv2, BFD, IGMP proxy & PIM-SM |
+| **Routing** | Static routes, dual-stack IPv4/IPv6 PBR, weighted ECMP, dual-WAN failover, BGP-4/MP-BGP (RFC 8950, Graceful Restart, TCP MD5/AO, EVPN, RPKI/RTR), OSPFv2/OSPFv3 (DR/BDR), RIPv2/RIPng, Babel, IS-IS, MPLS/LDP, RSVP-TE, SR-MPLS/SRv6, NHRP, BFD, IGMP/MLDv2 proxy & PIM-SM BSR |
 | **VPN & tunnels** | WireGuard, IPsec site-to-site (IKEv2), GRE / VTI / VXLAN overlays |
-| **High availability** | VRRP, conntrack synchronisation |
+| **High availability** | VRRP, authenticated conntrack synchronisation |
 | **Addressing & naming** | DHCPv4 server & client, DHCPv6-PD, IPv6 RA, PPPoE, DNS forwarder with blocklists, dynamic DNS, NTP/SNTP, mDNS & SSDP reflectors |
 | **Traffic management** | QoS (CAKE / HTB / FQ-CoDel), per-host shaping, flowtable offload |
-| **Management & telemetry** | SSH CLI, REST + WebSocket API, embedded Web UI, ACME/Let's Encrypt TLS, SNMPv2c/v3, Prometheus `/metrics`, NetFlow/IPFIX, remote syslog, Netwatch |
+| **Management & telemetry** | SSH CLI (with live syntax highlighting), REST + WebSocket API, embedded Web UI (with A/B firmware upload), ACME/Let's Encrypt TLS (`http-01` / `dns-01` / `tls-alpn-01`), SNMPv2c/v3, Prometheus `/metrics`, NetFlow/IPFIX, remote syslog, Netwatch |
 
 Maturity varies by feature, and the differences are documented rather than glossed over — [Feature Status & Known Limitations](docs/wiki/12-feature-status-and-limitations.md) marks each area **Complete**, **Partial**, or **Stub**, and lists the gaps.
 
@@ -34,7 +34,7 @@ Maturity varies by feature, and the differences are documented rather than gloss
 
 Pre-1.0 and **not yet hardened for an untrusted edge**. Before putting it on a real perimeter, read [Security & Hardening](docs/wiki/13-security-and-hardening.md) — in particular that the REST API is plain HTTP unless ACME is configured, upgrade bundles are unsigned, and freshly flashed images ship a published default password that nothing forces you to change.
 
-Unit tests cover the configuration engine, protocol codecs and plan compilation; kernel programming is exercised by a network-namespace harness and by hand. CI builds `x86_64` and `aarch64` static `musl` binaries.
+Unit tests cover the configuration engine, protocol codecs, and plan compilation; kernel programming is exercised by an `ip netns` CI harness, an automated VirtualBox third-party RFC interop suite (22 labs against MikroTik RouterOS 7, FRR 10.3, and strongSwan), and 173/173 live command verifications on ZimaBoard hardware. CI builds `x86_64` and `aarch64` static `musl` binaries.
 
 ## Workspace Layout
 
@@ -75,6 +75,7 @@ bramble# save
 ## Documentation
 
 * **[CLI Wiki](docs/wiki/README.md)** — feature guides, parameter references, examples, and sample full configurations
+* **[ACME / Let's Encrypt Guide](docs/ACME.md)** — `http-01`, `dns-01` (Cloudflare, DuckDNS, Webhook), and `tls-alpn-01` automatic TLS setup
 * **[Feature Status & Known Limitations](docs/wiki/12-feature-status-and-limitations.md)** — what works, what is partial, what is inert
 * **[Security & Hardening](docs/wiki/13-security-and-hardening.md)** — threat model and the bar for 1.0
-* **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** and **[docs/ROADMAP.md](docs/ROADMAP.md)**
+* **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**, **[docs/ROADMAP.md](docs/ROADMAP.md)**, and **[docs/COMMAND_VERIFICATION.md](docs/COMMAND_VERIFICATION.md)**

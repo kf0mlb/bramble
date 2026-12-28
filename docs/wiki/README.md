@@ -15,7 +15,7 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
 1. **[CLI Basics & Operations](01-cli-basics-and-operations.md)**
    - Operational (`bramble>`) vs. Configuration (`bramble#`) modes
    - Transactional workflow: `configure`, `set`, `delete`, `edit`, `compare`, `commit`, `commit-confirm`, `confirm`, `discard`, `rollback`, `save`, `load`
-   - Inline `?` help, tab completion, keyboard shortcuts, pipe filters (`| include`, `| exclude`, `| count`), and the `-- More --` pager
+   - Inline `?` help, tab completion, RouterOS-style live syntax highlighting, keyboard shortcuts, pipe filters (`| include`, `| exclude`, `| count`), and the `-- More --` pager
    - Diagnostics & maintenance: `ping`, `traceroute`, `speedtest`, `monitor system`, `monitor traffic`, `show`, `clear`, `backup`/`restore`, `update system image`
 2. **[System & Interfaces](02-system-and-interfaces.md)**
    - `system`: Hostname, domain, IANA timezone, local users, Argon2id passwords, SSH public keys, login banners, NTP, SSH port, RFC 5424 syslog
@@ -24,18 +24,18 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
 3. **[Firewall & NAT](03-firewall-and-nat.md)**
    - Zone-based firewall model (`local` built-in zone, implicit `established,related` + `invalid` drop, `nf_tables` verdict maps)
    - Address groups, port groups, per-rule logging, hit counters, and rate limiting
-   - Security presets: SYN-flood protection, WAN bogon/martian protection, `nf_tables` flowtable offload
+   - Security presets: configurable SYN-flood protection (`rate`/`burst`/`scope`), WAN bogon/martian protection, `nf_tables` flowtable offload
    - External Dynamic Lists (EDLs) & GeoIP/ASN prefix sets
    - FQDN address objects and time-based rule schedules
    - Source NAT (masquerade / SNAT), Destination NAT (port forwarding), and Hairpin NAT
 4. **[Routing & High Availability](04-routing-and-ha.md)**
    - Static routes and administrative distance
-   - Policy-Based Routing (PBR) and custom routing tables
+   - Policy-Based Routing (PBR) for IPv4 & IPv6 and custom routing tables
    - Dual-WAN failover with ICMP/TCP health probes and conntrack flushing
    - ECMP weighted multipath load balancing
-   - Dynamic routing: BGP-4/MP-BGP, OSPFv2, OSPFv3, and RIPv2
+   - Dynamic routing: BGP-4/MP-BGP (RFC 8950, Graceful Restart, TCP MD5/AO, EVPN, RPKI/RTR), OSPFv2/OSPFv3 (DR/BDR), RIPv2/RIPng, Babel, IS-IS, MPLS/LDP, RSVP-TE, SR-MPLS/SRv6, NHRP
    - BFD sub-second liveness, prefix-lists, route-maps, and BGP communities
-   - Multicast routing: IGMP proxy and PIM-SM
+   - Multicast routing: IGMP/MLDv2 proxy and PIM-SM with BSR dynamic RP discovery
    - IPv6 Router Advertisements (RA) and DHCPv6 Prefix Delegation (DHCPv6-PD)
    - VRRP active/passive High Availability and conntrack synchronisation
 5. **[Services & VPN](05-services-and-vpn.md)**
@@ -44,8 +44,8 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
    - QoS traffic shaping (SQM/CAKE & per-host HTB/FQ-CoDel bandwidth accounting)
    - Dynamic DNS (Cloudflare, DuckDNS, generic HTTPS), Netwatch, NetFlow/IPFIX
    - mDNS & SSDP cross-VLAN reflectors
-   - SNMPv2c/v3, Prometheus `/metrics`, and REST/WebSocket API (1:1 Web UI)
-   - VPNs: WireGuard (`generate wireguard keypair`) and IPsec IKEv1/IKEv2 site-to-site tunnels
+   - SNMPv2c/v3, Prometheus `/metrics`, REST/WebSocket API (1:1 Web UI), and ACMEv2 TLS (`http-01`/`dns-01`/`tls-alpn-01`)
+   - VPNs: WireGuard (`generate wireguard keypair`) and IPsec IKEv2 site-to-site tunnels
 6. **[Sample Full Configurations](06-sample-configurations.md)**
    - **Setup 1:** Simple Home / Homelab Router (DHCP WAN + LAN + Ad-blocking DNS)
    - **Setup 2:** VLAN-Segmented Prosumer Edge (PPPoE/VLAN WAN, LAN/Guest/IoT VLANs, SQM/CAKE, Hairpin NAT, WireGuard, mDNS, DDNS)
@@ -61,7 +61,7 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
    - Minimum hardware, reference platforms (ZimaBoard, QEMU, Hyper-V), NIC driver list
    - Disk layout, building the image, flashing, first boot, default credentials
 9. **[Upgrades & Recovery](09-upgrades-and-recovery.md)**
-   - The A/B slot model and `update system image`, including digest pinning
+   - The A/B slot model, `update system image` (with digest pinning), and Web UI `.tar.gz` firmware upload & reboot controls
    - What bundle verification does and does not prove
    - The boot watchdog, configuration backup/restore, and every recovery path
 10. **[REST & WebSocket API Reference](10-api-reference.md)**
@@ -69,7 +69,7 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
     - Configuration, operational state, tools, and the live telemetry WebSocket
 11. **[Development & Testing](11-development-and-testing.md)**
     - Building, static musl binaries, the cross-platform `#[cfg(target_os = "linux")]` trap
-    - What the tests cover, the netns and QEMU harnesses, CI
+    - What the tests cover, the netns, QEMU, and 22-lab VirtualBox RFC interop harnesses, CI
     - The checklist every new configuration feature has to satisfy
 12. **[Feature Status & Known Limitations](12-feature-status-and-limitations.md)**
     - Complete / partial / stub status for every feature, with the gaps spelled out
@@ -86,7 +86,7 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
 
 ## Lab Walkthroughs
 
-Step-by-step builds against real topologies live in [`docs/labs/`](../labs/): OSPF/BGP, VRRP, IPsec and WireGuard, overlay tunnels, multi-WAN, advanced routing policy, firewall, and IPv6. [`lab_notes.md`](../labs/lab_notes.md) holds the shared topology and the running observations.
+Step-by-step builds against real topologies live in [`docs/labs/`](../labs/): 22 labs covering OSPF/BGP (including 3-router DR/BDR and RFC 8950), VRRP, IPsec and WireGuard, overlay tunnels, multi-WAN, advanced routing policy, firewall, IPv6, RIPng, Babel, IS-IS, MPLS/LDP, EVPN, RPKI, NHRP, PIM-BSR/MLDv2, RSVP-TE/SRv6, and third-party interop with MikroTik RouterOS 7 and FRR 10.3. [`lab_notes.md`](../labs/lab_notes.md) holds the shared topology and the running observations.
 
 ---
 

@@ -135,6 +135,9 @@ lan  | loc | 20   | accept | 128     | 11420 | on  | Allow SSH
 | Command | Values | Default | Explanation |
 | :--- | :--- | :--- | :--- |
 | `set firewall syn-flood-protection <enable\|disable>` | `enable`, `disable` | `disable` | Enforces SYN-rate limiting in `nf_tables` to mitigate TCP SYN floods. |
+| `set firewall syn-flood-protection rate <n>` | `>= 1` (packets/sec) | `25` | Sustained SYN packet rate limit per second. |
+| `set firewall syn-flood-protection burst <n>` | `>= 1` (packets) | `50` | Maximum SYN burst allowed before rate-limiting kicks in. |
+| `set firewall syn-flood-protection scope <mode>` | `global`, `wan-only` | `global` | Apply SYN-flood limiting globally across all interfaces or only on `wan` zone interfaces. |
 | `set firewall wan-bogon-protection <enable\|disable>` | `enable`, `disable` | `disable` | Drops RFC 1918 / bogon / martian source packets arriving on `wan` interfaces. *(Keep disabled if your WAN sits behind another RFC 1918 lab router.)* |
 | `set firewall flowtable-offload <mode>` | `off`, `software`, `hardware` | `off` | Offloads established flows to the Linux `nf_tables` flowtable fast-path (`software` for any NIC, `hardware` when supported by NIC/switch drivers). |
 
@@ -142,6 +145,9 @@ lan  | loc | 20   | accept | 128     | 11420 | on  | Allow SSH
 
 ```text
 bramble# set firewall syn-flood-protection enable
+bramble# set firewall syn-flood-protection rate 100
+bramble# set firewall syn-flood-protection burst 200
+bramble# set firewall syn-flood-protection scope wan-only
 bramble# set firewall wan-bogon-protection enable
 bramble# set firewall flowtable-offload software
 bramble# commit

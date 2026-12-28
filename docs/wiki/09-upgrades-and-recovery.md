@@ -78,6 +78,14 @@ update system image <url|file> [sha256 <digest>] [allow-insecure-transport]
 
 `update system image` requires `level admin`.
 
+### Upgrading from the Web UI
+
+Administrators can also upload a `.tar.gz` update bundle directly from the Web UI (**System → System & Access → Firmware Upgrade**), which calls:
+
+- `GET /api/v1/system/image` — displays the running version, active/inactive A/B slot, and any pending upgrade.
+- `POST /api/v1/system/upgrade` (with optional `?sha256=<64-char-hex>` query parameter) — streams the raw `.tar.gz` bundle, runs the same manifest and digest verification as the CLI, and flashes the inactive slot.
+- `POST /api/v1/system/reboot` — flushes the HTTP response and reboots into the newly flashed slot.
+
 ---
 
 ## 9.3 What Is and Is Not Verified

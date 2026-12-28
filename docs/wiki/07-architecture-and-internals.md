@@ -37,8 +37,10 @@ bramble/
 │   ├── bramble-cli/         # REPL, SSH server, REST/WS API, Web UI, diagnostics
 │   └── brambled/            # Binary entrypoint that wires it all together
 ├── image/                   # UEFI A/B image builder, initramfs init, QEMU harness
-├── tests/netns/             # Network-namespace integration smoke test
-└── docs/                    # Architecture, roadmap, command verification, wiki
+├── tests/
+│   ├── netns/               # Network-namespace integration smoke test
+│   └── vbox/                # Automated VirtualBox third-party RFC interop suite (Labs 1–22)
+└── docs/                    # Architecture, roadmap, ACME guide, command verification, wiki, labs
 ```
 
 Dependencies flow in one direction only:
@@ -57,7 +59,7 @@ brambled ──► bramble-cli ──► bramble-services ──► bramble-data
 | **bramble-config** | `schema.rs`, `path.rs`, `render.rs`, `store.rs` | Typed `Config` struct tree, `set`/`delete` path engine with tab completion, multi-format renderers, candidate/running store with rollback history |
 | **bramble-dataplane** | `linux/interfaces.rs`, `linux/firewall.rs`, `plan.rs`, `pbr.rs`, `qos.rs`, `xfrm.rs`, `stats.rs` | All kernel mutation. `plan.rs` compiles config into a platform-neutral `FirewallPlan`; `linux/firewall.rs` emits `nftnl` batches |
 | **bramble-services** | `manager.rs` + one module per service | Long-lived async tasks (DHCP, DNS, routing protocols, VRRP, IPsec IKE, telemetry) and their live status snapshots |
-| **bramble-cli** | `lib.rs` (REPL), `ssh.rs`, `api.rs`, `webui.html`, `diag.rs`, `sysmon.rs` | Operator surfaces: console REPL, embedded SSH, REST/WebSocket API, self-contained Web UI |
+| **bramble-cli** | `lib.rs` (REPL), `highlight.rs`, `ssh.rs`, `api.rs`, `webui.html`, `diag.rs`, `sysmon.rs` | Operator surfaces: console REPL with live syntax highlighting, embedded SSH, REST/WebSocket API, self-contained Web UI |
 | **brambled** | `main.rs` | Argument parsing, config load, initial reconcile, task spawning, REPL supervision |
 
 ### Cross-platform gating
@@ -164,7 +166,7 @@ Bramble is transactional. Every change passes through the same path:
 | 3 | Firewall & NAT | `reconcile_firewall` | The whole `inet bramble` `nf_tables` table |
 | 4 | QoS | `qos::reconcile_qos` | `tc` qdiscs — CAKE/SQM, HTB, FQ-CoDel, `ifb` ingress shaping |
 
-Reconciliation is **declarative for some object classes and additive for others**. VLANs, WireGuard links, and interface addresses are swept for stale entries and removed; static routes, custom-table routes, and the ECMP default route are applied but never withdrawn, so deleting them from config does not remove them from the kernel until reboot.
+Reconciliation is declarative across managed object classes: VLANs, WireGuard links, interface addresses, static routes, custom-table routes, and the ECMP default route are diffed against desired state so deleted entries are withdrawn from the kernel on `commit`.
 
 ### The `inet bramble` table
 
@@ -213,7 +215,7 @@ pub async fn run_<service>(config: Config, status: <Service>Status, logger: LogR
 - **`status`** is an `Arc<RwLock<…>>` or `Arc<Mutex<…>>` snapshot that operational `show` commands read. A service that never writes its status produces a permanently empty `show`.
 - **`logger`** is the in-memory RFC 5424 ring buffer behind `show log`, also forwarded to a remote syslog collector when configured.
 
-Services spawned by `manager.rs` include: DHCPv4 server and client, DNS forwarder (+ blocklist refresher), NTP, WireGuard reconciliation, IPsec IKE, BGP/OSPF/RIP, IPv6 RA & DHCPv6-PD, VRRP, PPPoE, WAN failover, Netwatch, NetFlow/IPFIX, SNMP, Prometheus metrics, DDNS, EDL/GeoIP refresh, mDNS/SSDP reflector, and syslog forwarding.
+Services spawned by `manager.rs` include: DHCPv4 server and client, DNS forwarder (+ blocklist refresher), NTP, WireGuard reconciliation, IPsec IKEv2, dynamic routing daemons (BGP/EVPN, OSPFv2/v3, RIPv2/RIPng, Babel, IS-IS, RPKI/RTR, NHRP, MPLS/LDP, RSVP-TE, SR-MPLS/SRv6, BFD, IGMP/MLDv2 proxy & PIM-SM BSR), IPv6 RA & DHCPv6-PD, VRRP, conntrack sync, ACMEv2, PPPoE, WAN failover, Netwatch, NetFlow/IPFIX, SNMP, Prometheus metrics, DDNS, EDL/GeoIP refresh, mDNS/SSDP reflector, and syslog forwarding.
 
 Two services deliberately live outside the manager: **QoS**, applied synchronously by the dataplane at commit time, and the **REST/WebSocket API**, spawned directly by `brambled` because it needs the `ConfigStore` handle.
 

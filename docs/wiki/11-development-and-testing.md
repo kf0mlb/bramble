@@ -94,7 +94,7 @@ Run both. The per-crate run is the one that catches it.
 | Kernel programming | **None in unit tests.** Netlink calls need a live kernel and `CAP_NET_ADMIN`. | — |
 | Service orchestration | **None.** Reconciliation and task lifecycle are untested. | — |
 
-The honest summary: encode/decode and configuration handling are well covered; anything that touches the kernel or runs a long-lived task is covered only by manual testing and the netns harness.
+The honest summary: encode/decode and configuration handling are covered by unit tests; kernel programming and multi-router protocol behavior are exercised by the `ip netns` CI smoke test, an automated VirtualBox third-party RFC interop suite, and live ZimaBoard hardware verification.
 
 ### The netns harness
 
@@ -103,6 +103,10 @@ sudo ./tests/netns/smoke_test.sh
 ```
 
 Builds network namespaces with veth pairs and runs `brambled` inside them, which exercises real netlink calls without a VM. Requires root and a Linux host.
+
+### VirtualBox third-party RFC interop suite
+
+`tests/vbox/test_suite.py` (with `tests/vbox/vbox_lab.py`) automates 22 multi-router lab topologies against MikroTik RouterOS 7, FRR 10.3, strongSwan, and Debian clients — verifying BGP (including RFC 8950, Graceful Restart, TCP MD5/AO, EVPN, RPKI), OSPFv2/OSPFv3 (3-router DR/BDR), RIPv2/RIPng, Babel, IS-IS, MPLS/LDP, RSVP-TE/SRv6, NHRP, PIM-BSR/MLDv2, IPsec/WireGuard, VRRP, NAT/Hairpin, L2 bridging, PPPoE, and RBAC/API redaction. See [`docs/labs/`](../labs/) and [`docs/COMMAND_VERIFICATION.md`](../COMMAND_VERIFICATION.md) (173/173 live command verifications on ZimaBoard).
 
 ### QEMU
 
@@ -116,12 +120,13 @@ Boots the built image with OVMF and two `virtio-net-pci` NICs. This is the close
 
 ## 11.5 Continuous Integration
 
-`.github/workflows/ci.yml` runs on push and PR to `master`:
+`.github/workflows/ci.yml` runs on push and PR to `master` (all jobs carry a 20-minute timeout):
 
 | Job | What it does |
 | :--- | :--- |
-| `test-workspace` | `cargo test --workspace` plus a release build of `brambled` on `ubuntu-latest` — this is the run that actually compiles the Linux-gated code |
-| `musl-cross-check` | Static musl build for `x86_64`, and `cargo check` for `aarch64` |
+| `test-workspace` | `cargo test --workspace`, `python3 scripts/check_schema_readers.py`, and a release build of `brambled` on `ubuntu-latest` — this is the run that actually compiles the Linux-gated code |
+| `netns-kernel-tests` | Builds `brambled` and runs `sudo ./tests/netns/smoke_test.sh` inside isolated Linux network namespaces |
+| `musl-cross-check` | Static musl build for `x86_64-unknown-linux-musl`, and `cargo check` for `aarch64-unknown-linux-musl` |
 
 `release.yml` builds the full OS image and attaches `bramble-x86_64.img` and the A/B update bundle to the release.
 
@@ -145,7 +150,7 @@ A new secret-bearing field needs one more step: add it to `Config::redacted()` i
 
 ### Editing the large files
 
-`path.rs`, `render.rs`, and `routing_proto.rs` contain long runs of near-identical code. When making a targeted edit, include three to five unique preceding context lines in the match target so a replacement cannot land in the wrong branch.
+`path.rs` and `render.rs` contain long runs of near-identical code. When making a targeted edit, include three to five unique preceding context lines in the match target so a replacement cannot land in the wrong branch.
 
 ---
 

@@ -20,7 +20,7 @@ What actually works, what works partially, and what is configurable but inert. T
 
 | Area | Status | Notes |
 | :--- | :--- | :--- |
-| Transactional config (`set`/`commit`/`rollback`/`commit-confirm`) | Complete | 50 revisions retained |
+| Transactional config (`set`/`commit`/`rollback`/`commit-confirm`) | Complete | 50 revisions retained; cross-session `commit-confirm` across CLI, SSH, and Web UI; RouterOS-style live syntax highlighting |
 | Privilege levels (`admin` / `operator` / `read-only`) | Complete | Enforced in CLI, SSH, and API |
 | Zone-based firewall | Complete | Single-transaction apply; see [§12.2](#122-firewall) for `reject` |
 | Source NAT / masquerade | Complete | |
@@ -35,25 +35,28 @@ What actually works, what works partially, and what is configurable but inert. T
 | Policy-Based Routing | Complete | Dual-stack IPv4 (`ip rule`) and IPv6 (`ip -6 rule`) since 0.13.0 |
 | ECMP weighted multipath | Complete | Withdrawn on delete |
 | Dual-WAN failover | Complete | |
-| BGP-4 / MP-BGP | Complete | Prefix-lists, route-maps, communities, BFD, IPv4 + IPv6 unicast, RFC 8950 Extended Next Hop, RFC 4724 Graceful Restart, RFC 2385 TCP MD5 & RFC 5925 TCP-AO |
+| BGP-4 / MP-BGP | Complete | Prefix-lists, route-maps, communities, BFD, IPv4 + IPv6 unicast, RFC 8950 Extended Next Hop, RFC 4724 Graceful Restart, RFC 2385 TCP MD5 & RFC 5925 TCP-AO, EVPN (RFC 7432/8365), RPKI/RTR (RFC 8210) |
 | OSPFv2 | Complete | RFC 2328 LSDB, two-pass DR/BDR election (§9.4), WaitTimer/BackupSeen, DD exchange, and SPF |
-| RIPv2 | Partial | Learns and installs routes; split horizon is simplified |
+| RIPv2 / RIPng | Complete | RIPv2 (RFC 2453) and RIPng (RFC 2080) verified against RouterOS 7 & FRR 10.3 |
+| Babel / IS-IS | Complete | Babel (RFC 8966/8967/9229) and IS-IS (ISO 10589/RFC 1195/5308/5120) |
+| MPLS / LDP / RSVP-TE / SR | Complete | MPLS/LDP (RFC 5036), RSVP-TE (RFC 3209), SR-MPLS & SRv6 (RFC 8402/8986/8754); `mpls_*` modules bundled in default image |
+| NHRP | Complete | RFC 2332 dynamic multipoint GRE/IPsec overlays |
 | VRRP | Complete | |
 | IPv6 Router Advertisement | Complete | RFC 4861 + RFC 8106 RDNSS |
 | DHCPv6 Prefix Delegation | Complete | RFC 8415 client with sub-prefix delegation |
-| A/B image upgrades | Partial | Verified but **unsigned** |
+| A/B image upgrades | Partial | CLI & Web UI `.tar.gz` upload + reboot; manifest-verified and digest-pinnable, but **unsigned** |
 | QoS (CAKE / HTB / FQ-CoDel) | Complete | |
 | SNMPv2c / v3 | Partial | Read-only agent (SetRequest answered `notWritable`); v1/v2c community strings are not redacted anywhere |
 | Prometheus `/metrics` | Complete | |
 | REST + WebSocket API | Partial | Plain HTTP unless ACME is configured; see [§12.6](#126-security) |
 | OSPFv3 | Complete | RFC 5340 LSDB, two-pass DR/BDR election, Network-LSA (`0x2002`) + Transit SPF, default-route origination, per-interface IDs, and interface re-scan |
 | BFD | Complete | Tears down BGP only when the neighbour also sets `bfd` |
-| Multicast (IGMP proxy, PIM-SM) | Partial | Static RP only — no BSR or Auto-RP |
+| Multicast (IGMP/MLDv2 proxy, PIM-SM) | Complete | IGMPv2/v3 & MLDv2 proxy (`RFC 3810`/`4605`), PIM-SM with static RP and BSR dynamic RP discovery (`RFC 5059`) |
 | Overlay tunnels (GRE / VTI / VXLAN) | Complete | Plaintext on the wire unless bound to IPsec |
 | FQDN firewall objects | Complete | `A` and `AAAA` since 0.12.0 |
 | Firewall schedules | Complete | Re-evaluated on a 15-second tick |
 | Conntrack synchronisation | Partial | Authenticated (HMAC-SHA256) since 0.12.0, but still **unencrypted** on the wire |
-| ACME / Let's Encrypt TLS | Complete | State persists under `/config/acme` with `0600` keys since 0.12.0 |
+| ACME / Let's Encrypt TLS | Complete | `http-01`, `dns-01` (Cloudflare, DuckDNS, Webhook + wildcards), and `tls-alpn-01` (`RFC 8737`); state persists under `/config/acme` with `0600` keys; see [`docs/ACME.md`](../ACME.md) |
 | mDNS / SSDP reflectors | Complete | |
 | NetFlow / IPFIX | Complete | |
 | Dynamic DNS | Complete | |
@@ -107,7 +110,7 @@ Router Advertisement (RFC 4861, RFC 8106 RDNSS) and the DHCPv6-PD client (RFC 84
 > [!NOTE]
 > Earlier releases accepted `routing ipv6 ra` and `routing ipv6 dhcpv6-pd`, rendered them, and never transmitted a packet. If you are reading this against a build older than 0.11.0, that caveat still applies.
 
-Static IPv6 addressing, IPv6 firewall rules (the `inet` table is dual-stack), IPv6 static routes, OSPFv3 and MP-BGP IPv6 unicast all work. Remaining gap: policy-based routing is IPv4-only. FQDN firewall objects resolve both `A` and `AAAA` since 0.12.0.
+Static IPv6 addressing, IPv6 firewall rules (the `inet` table is dual-stack), IPv6 static routes, IPv6 PBR (`ip -6 rule`, since 0.13.0), OSPFv3, MP-BGP IPv6 unicast, RIPng, Babel, IS-IS IPv6, MLDv2 proxy, SRv6, and dual-stack `A`/`AAAA` FQDN firewall objects all work.
 
 ---
 
@@ -115,19 +118,13 @@ Static IPv6 addressing, IPv6 firewall rules (the `inet` table is dual-stack), IP
 
 ### OSPFv2
 
-OSPFv2 now implements RFC 2328: a link-state database, Database Description exchange, LSA aging and refresh, and Dijkstra SPF. Hello validation rejects a mismatched network mask, HelloInterval or RouterDeadInterval rather than forming an adjacency that cannot install routes.
+OSPFv2 implements RFC 2328: a link-state database, two-pass DR/BDR election (§9.4) with WaitTimer/BackupSeen on multi-router broadcast segments, Database Description exchange, LSA aging and refresh, and Dijkstra SPF. Hello validation rejects a mismatched network mask, HelloInterval or RouterDeadInterval rather than forming an adjacency that cannot install routes.
 
 Enabled interfaces are re-evaluated every 15 seconds against both configuration and live kernel addresses, so an interface that gets its address from DHCP after boot is picked up without a restart, and one that loses its address has its neighbours and their routes withdrawn.
 
-DR/BDR election is still not implemented. On a broadcast segment with more than two routers, behaviour is not conformant; point-to-point and two-router segments are the tested cases.
-
 ### OSPFv3
 
-Separate daemon, separate limitations — see [§4.8](04-routing-and-ha.md#48-ospfv3-for-ipv6-routing-ospfv3). Three to know:
-
-- **Interfaces are bound once at daemon start.** No periodic re-scan, unlike OSPFv2. An interface created after `brambled` starts is never joined.
-- **The Interface ID in every Hello is hard-coded to `1`**, where RFC 5340 §A.3.2 expects it to be unique per interface. Two OSPFv3 interfaces toward the same neighbour will collide.
-- **`routing ospfv3 default-information originate` is accepted and ignored.** It validates, renders, completes and appears in the Web UI; the daemon never reads the field, and no default route is originated.
+OSPFv3 implements RFC 5340: LSDB, two-pass DR/BDR election, Network-LSA (`0x2002`) + Transit SPF, Link-LSA, `default-information originate` (`::/0` AS-External-LSA), per-interface kernel ifindex Interface IDs, and periodic `ff02::5` interface re-scans. Verified in 3-router DR/BDR interop against FRR 10.3 and RouterOS 7 ([Lab 22](../labs/lab_22_ospf_3router_dr_bdr.md)).
 
 ### BGP-4 / MP-BGP
 
@@ -165,9 +162,9 @@ Two defaults changed with this: a new IKE proposal defaults to `dh-group 19` (wa
 new ESP group to `pfs disable` (was `dh-group14`). **A saved configuration that set the old
 values will fail to commit after upgrading** — change the two lines and re-commit.
 
-### Per-tunnel `esp-group` does nothing
-
-See [§12.7](#127-known-defects). The peer's `default-esp-group` is the only ESP policy that takes effect.
+Per-tunnel `esp-group` overrides are also refused at `commit` (all tunnels of a peer share one
+CHILD_SA and use `default-esp-group`; all configured tunnels are carried in the traffic-selector
+payloads and installed into XFRM).
 
 ### Soft-rekeying & lifetimes
 
@@ -267,7 +264,7 @@ does the reading, and a field pinned by `apply_set` to a single value has no rea
 construction — those are listed in `ALLOW_PINNED_FIELDS` with the reason. A green run means no
 setting is wired to nothing; it does not mean a setting behaves as documented.
 
-No unit test touches the kernel. Netlink programming, firewall emission, and service orchestration are covered only by the netns harness and manual testing. On Windows and macOS, `cargo test --workspace` skips every Linux-gated module entirely, so a green local run does not mean the dataplane compiles. See [Development & Testing](11-development-and-testing.md).
+No unit test touches the kernel. Netlink programming, firewall emission, and service orchestration are exercised by the `ip netns` CI smoke harness, the 22-lab VirtualBox third-party RFC interop suite (`tests/vbox/test_suite.py` against RouterOS 7, FRR 10.3, and strongSwan), and 173/173 live command verifications on ZimaBoard hardware. On Windows and macOS, `cargo test --workspace` skips every Linux-gated module entirely, so a green local run does not mean the dataplane compiles. See [Development & Testing](11-development-and-testing.md).
 
 ---
 
