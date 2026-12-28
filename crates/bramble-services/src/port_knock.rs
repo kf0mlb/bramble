@@ -576,22 +576,8 @@ pub async fn run_port_knock_daemon(status: PortKnockStatus, logger: LogRingBuffe
 
 #[cfg(target_os = "linux")]
 async fn run_linux_packet_loop(status: PortKnockStatus, logger: LogRingBuffer) {
-    use std::os::fd::{AsRawFd, RawFd};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use tokio::io::unix::AsyncFd;
-
-    struct RawPacketFd(RawFd);
-    impl AsRawFd for RawPacketFd {
-        fn as_raw_fd(&self) -> RawFd {
-            self.0
-        }
-    }
-    impl Drop for RawPacketFd {
-        fn drop(&mut self) {
-            unsafe {
-                libc::close(self.0);
-            }
-        }
-    }
 
     let eth_p_all = (libc::ETH_P_ALL as u16).to_be() as libc::c_int;
     let fd = unsafe { libc::socket(libc::AF_PACKET, libc::SOCK_RAW, eth_p_all) };
@@ -605,13 +591,13 @@ async fn run_linux_packet_loop(status: PortKnockStatus, logger: LogRingBuffer) {
         );
         return;
     }
-    let raw = RawPacketFd(fd);
+    let raw = unsafe { OwnedFd::from_raw_fd(fd) };
     unsafe {
         let flags = libc::fcntl(raw.as_raw_fd(), libc::F_GETFL, 0);
         libc::fcntl(raw.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
     }
 
-    let async_fd = match AsyncFd::new(raw) {
+    let async_fd = match AsyncFd::register(raw) {
         Ok(afd) => afd,
         Err(e) => {
             logger.warn(

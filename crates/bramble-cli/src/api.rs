@@ -1197,23 +1197,25 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             struct ClearLockReq {
                 source_ip: Option<String>,
             }
-            let req: ClearLockReq = if body.trim().is_empty() {
-                ClearLockReq::default()
+            let parsed: Result<ClearLockReq, _> = if body.trim().is_empty() {
+                Ok(ClearLockReq::default())
             } else {
-                match serde_json::from_str(body) {
-                    Ok(r) => r,
-                    Err(e) => return err_resp("400 Bad Request", &e.to_string(), cors_ref),
-                }
+                serde_json::from_str(body)
             };
-            let cleared = services
-                .as_ref()
-                .map(|s| s.auth_limiter().clear(req.source_ip.as_deref()))
-                .unwrap_or(0);
-            json_resp(
-                "200 OK",
-                &serde_json::json!({ "cleared": cleared }).to_string(),
-                cors_ref,
-            )
+            match parsed {
+                Ok(req) => {
+                    let cleared = services
+                        .as_ref()
+                        .map(|s| s.auth_limiter().clear(req.source_ip.as_deref()))
+                        .unwrap_or(0);
+                    json_resp(
+                        "200 OK",
+                        &serde_json::json!({ "cleared": cleared }).to_string(),
+                        cors_ref,
+                    )
+                }
+                Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+            }
         }
         ("GET", "/api/v1/interfaces") => {
             match tokio::task::spawn_blocking(bramble_dataplane::query_interfaces).await {
@@ -1405,23 +1407,25 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             struct PkClearReq {
                 profile: Option<String>,
             }
-            let req: PkClearReq = if body.trim().is_empty() {
-                PkClearReq::default()
+            let parsed: Result<PkClearReq, _> = if body.trim().is_empty() {
+                Ok(PkClearReq::default())
             } else {
-                match serde_json::from_str(body) {
-                    Ok(r) => r,
-                    Err(e) => return err_resp("400 Bad Request", &e.to_string(), cors_ref),
-                }
+                serde_json::from_str(body)
             };
-            let cleared = services
-                .as_ref()
-                .map(|s| s.port_knock_status().clear_and_sync(req.profile.as_deref()))
-                .unwrap_or(0);
-            json_resp(
-                "200 OK",
-                &serde_json::json!({ "cleared": cleared }).to_string(),
-                cors_ref,
-            )
+            match parsed {
+                Ok(req) => {
+                    let cleared = services
+                        .as_ref()
+                        .map(|s| s.port_knock_status().clear_and_sync(req.profile.as_deref()))
+                        .unwrap_or(0);
+                    json_resp(
+                        "200 OK",
+                        &serde_json::json!({ "cleared": cleared }).to_string(),
+                        cors_ref,
+                    )
+                }
+                Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+            }
         }
         ("GET", "/api/v1/nat") => {
             let guard = store.lock().expect("config store lock");
