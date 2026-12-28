@@ -409,7 +409,13 @@ mod tests {
             ar.into_inner().unwrap().finish().unwrap();
         }
 
-        let extracted = upgrade::extract_and_verify_bundle(&tar_buf).unwrap();
+        assert!(upgrade::extract_and_verify_bundle(&tar_buf).is_err());
+        let extracted = upgrade::extract_and_verify_bundle_with_key(
+            &tar_buf,
+            &upgrade::RELEASE_SIGNING_PUBKEY,
+            true,
+        )
+        .unwrap();
         assert_eq!(extracted.vmlinuz, kernel);
         assert_eq!(extracted.initramfs, initrd);
         assert_eq!(extracted.manifest.unwrap().version, "0.5.0");
