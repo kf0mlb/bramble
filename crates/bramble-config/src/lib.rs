@@ -836,8 +836,9 @@ mod tests {
         store.commit().unwrap();
 
         let cmds = render_commands(store.running());
-        assert!(cmds.contains("set service snmp community public authorization ro"));
-        assert!(cmds.contains("set service snmp community public network 10.10.1.0/24"));
+        assert!(cmds.contains("set service snmp community <redacted> authorization ro"));
+        assert!(cmds.contains("set service snmp community <redacted> network 10.10.1.0/24"));
+        assert!(!cmds.contains("community public"));
         assert!(cmds.contains("set service snmp v3 user monitor auth type sha256"));
         assert!(cmds.contains("set service metrics enable true"));
         assert!(cmds.contains("set service metrics port 9101"));

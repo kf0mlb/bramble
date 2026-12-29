@@ -1815,7 +1815,7 @@ impl ShellState {
                     s.peer,
                     s.port,
                     if authenticated {
-                        "HMAC-SHA256 (shared secret set)"
+                        "ChaCha20-Poly1305 AEAD (v3 encrypted)"
                     } else {
                         "NONE - receiver not started"
                     },

@@ -104,8 +104,9 @@ fn password_fingerprint(pw_hash: &str) -> String {
     hex
 }
 
-/// Issue a bearer token bound to the user's current password hash so rotating the password
-/// immediately invalidates all previously issued tokens.
+/// Issue a bearer token bound to the user's current password hash with a unique random `jti`
+/// nonce so rotating the password invalidates all prior tokens and logging out + re-logging in
+/// within the same second cannot collide with a just-revoked token.
 pub fn issue_token_bound(
     secret: &[u8; 32],
     username: &str,
@@ -118,7 +119,14 @@ pub fn issue_token_bound(
         .as_secs()
         + ttl_secs;
     let fp = password_fingerprint(pw_hash);
-    let payload = format!("{username}:{fp}:{exp}");
+    let mut jti_bytes = [0u8; 8];
+    OsRng.fill_bytes(&mut jti_bytes);
+    let mut jti = String::with_capacity(16);
+    for b in jti_bytes {
+        use std::fmt::Write;
+        let _ = write!(jti, "{b:02x}");
+    }
+    let payload = format!("{username}:{fp}:{jti}:{exp}");
     let mut mac = <HmacSha256 as Mac>::new_from_slice(secret).expect("hmac key");
     mac.update(payload.as_bytes());
     let sig = mac.finalize().into_bytes();
@@ -147,10 +155,13 @@ fn verify_token_parts(secret: &[u8; 32], token: &str) -> Option<(String, Option<
     if now > exp {
         return None;
     }
-    if let Some((user, fp)) = head.rsplit_once(':') {
-        Some((user.to_owned(), Some(fp.to_owned()), exp))
-    } else {
-        Some((head.to_owned(), None, exp))
+    // Supported formats: `{user}:{fp}:{jti}:{exp}`, legacy `{user}:{fp}:{exp}`, `{user}:{exp}`.
+    let parts: Vec<&str> = head.split(':').collect();
+    match parts.as_slice() {
+        [user, fp, _jti] => Some(((*user).to_owned(), Some((*fp).to_owned()), exp)),
+        [user, fp] => Some(((*user).to_owned(), Some((*fp).to_owned()), exp)),
+        [user] => Some(((*user).to_owned(), None, exp)),
+        _ => None,
     }
 }
 
@@ -2071,5 +2082,19 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(entries[0]["diff"].as_str().unwrap().contains("host-name r1"));
         assert!(entries[1]["diff"].as_str().unwrap().contains("domain-name example.test"));
+    }
+
+    #[test]
+    fn issue_token_bound_generates_unique_tokens_within_same_second() {
+        let secret = [0x42u8; 32];
+        let t1 = issue_token_bound(&secret, "admin", "$argon2id$hash1", 3600);
+        let t2 = issue_token_bound(&secret, "admin", "$argon2id$hash1", 3600);
+        assert_ne!(t1, t2, "tokens issued within the same second must have distinct jti nonces");
+        let (u1, fp1, _) = verify_token_parts(&secret, &t1).expect("t1 verifies");
+        let (u2, fp2, _) = verify_token_parts(&secret, &t2).expect("t2 verifies");
+        assert_eq!(u1, "admin");
+        assert_eq!(u2, "admin");
+        assert_eq!(fp1, fp2);
+        assert!(fp1.is_some());
     }
 }

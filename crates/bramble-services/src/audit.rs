@@ -77,7 +77,8 @@ impl AuditLog {
         diff: &str,
     ) {
         let trimmed_diff = if diff.len() > 2048 {
-            format!("{}...(truncated)", &diff[..2048])
+            let end = diff.floor_char_boundary(2048);
+            format!("{}...(truncated)", &diff[..end])
         } else {
             diff.to_owned()
         };
@@ -169,15 +170,19 @@ mod tests {
         log.set_path(path.clone());
         log.record(None, "admin", "ssh:10.0.0.5", "commit", Some(1), "+ host-name router");
         log.record(None, "admin", "api:10.0.0.5", "rollback", Some(0), "- host-name router");
-        assert_eq!(log.recent(10).len(), 2);
+        // Multi-byte UTF-8 diff exceeding 2048 bytes must truncate cleanly without panicking.
+        let wide_diff = "€".repeat(1000);
+        log.record(None, "admin", "api:10.0.0.5", "commit", Some(2), &wide_diff);
+        assert_eq!(log.recent(10).len(), 3);
 
         let reloaded = AuditLog::new();
         reloaded.set_path(path);
         let items = reloaded.recent(10);
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
         assert_eq!(items[0].user, "admin");
         assert_eq!(items[0].source, "ssh:10.0.0.5");
         assert_eq!(items[1].action, "rollback");
+        assert!(items[2].diff.ends_with("...(truncated)"));
 
         let _ = fs::remove_dir_all(&dir);
     }

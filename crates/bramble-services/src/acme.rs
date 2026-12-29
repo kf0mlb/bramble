@@ -631,6 +631,7 @@ pub fn load_or_generate_self_signed_tls(
     let (cert_der, key_der) = build_self_signed_tls_cert(cn, &san_ips)?;
     let cert_pem = encode_pem("CERTIFICATE", &cert_der);
     let key_pem = encode_pem("PRIVATE KEY", &key_der);
+    let _ = create_private_dir(tls_dir);
     let _ = write_secret(&key_path, key_pem.as_bytes());
     let _ = std::fs::write(&cert_path, cert_pem.as_bytes());
     Ok((vec![cert_der], key_der))
@@ -1464,5 +1465,24 @@ mod tests {
             .key_provider
             .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pkcs8)))
             .expect("rustls loads tls-alpn-01 private key");
+    }
+
+    #[test]
+    fn self_signed_tls_creates_missing_dir_and_reloads_identically() {
+        let dir = std::env::temp_dir()
+            .join(format!("bramble_self_signed_tls_test_{}", std::process::id()))
+            .join("nested_tls");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+
+        let first = load_or_generate_self_signed_tls(&dir, "bramble-test", None)
+            .expect("first self-signed TLS generation");
+        assert!(dir.join("cert.pem").exists());
+        assert!(dir.join("key.pem").exists());
+
+        let second = load_or_generate_self_signed_tls(&dir, "bramble-test", None)
+            .expect("reload persisted self-signed TLS");
+        assert_eq!(first, second, "persisted self-signed TLS must reload without regenerating");
+
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

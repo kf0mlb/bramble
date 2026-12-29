@@ -3740,17 +3740,17 @@ pub fn render_commands(config: &Config) -> String {
     if let Some(d) = &snmp.description {
         writeln!(out, "set service snmp description {}", quote(d)).ok();
     }
-    for (cname, c) in &snmp.community {
+    for (_cname, c) in &snmp.community {
         writeln!(
             out,
-            "set service snmp community {cname} authorization {}",
+            "set service snmp community <redacted> authorization {}",
             c.authorization
         )
         .ok();
         if let Some(net) = &c.network {
             writeln!(
                 out,
-                "set service snmp community {cname} network {}",
+                "set service snmp community <redacted> network {}",
                 quote(net)
             )
             .ok();
