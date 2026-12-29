@@ -188,3 +188,4 @@ Every protocol and service implemented in Bramble must conform to its governing 
 | **0.15.7** | Fix Web UI `openUserModal` `ReferenceError: cand is not defined` (Add/Edit User) and add `Force Password Change on Next Login` toggle. |
 | **0.15.8** | Clean up Web UI IPsec ESP Group PFS dropdown (`disable`, `dh-group19 (ECP-256)`, `dh-group20 (ECP-384)`, `dh-group31 (X25519)`). |
 | **0.15.9** | Dashboard Interface Traffic History defaults to `eth0`, places CPU/Memory & Traffic charts side-by-side, and scales SVGs full-width (`preserveAspectRatio="none"`). |
+| **0.15.10** | Web UI: fix duplicate `Slot Slot A/B` labels on Firmware Update card/modal, fix checkbox stretching in modals, and redesign Firewall Rule modal into a `720px` side-by-side `Source → Destination` layout with collapsible advanced matchers. |

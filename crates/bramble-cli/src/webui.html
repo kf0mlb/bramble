@@ -313,11 +313,30 @@
     flex-direction: column;
     gap: 12px;
   }
+  .modal-box.wide { width: 720px; }
   .modal-hdr { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 14px; color: var(--accent); }
   .modal-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
   .modal-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  .modal-field input, .modal-field select, .modal-field textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+  .modal-field input:not([type="checkbox"]):not([type="radio"]), .modal-field select, .modal-field textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+  .modal-field input[type="checkbox"], .modal-field input[type="radio"] { width: auto; flex: 0 0 auto; }
   .modal-field.full { grid-column: 1 / -1; }
+  .fw-meta-row { grid-column: 1 / -1; display: grid; grid-template-columns: 76px repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .fw-flow { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: stretch; }
+  .fw-flow-arrow { display: flex; align-items: center; justify-content: center; color: var(--muted); font-weight: 700; font-size: 16px; }
+  .fw-ep-box { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .fw-ep-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); }
+  .fw-ep-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .fw-adv-details { border-top: 1px solid var(--border); padding-top: 8px; }
+  .fw-adv-details summary { font-size: 11px; color: var(--muted); cursor: pointer; user-select: none; }
+  .fw-adv-details summary:hover { color: var(--text); }
+  .fw-adv-details[open] summary { margin-bottom: 8px; }
+  .fw-opt-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: end; border-top: 1px solid var(--border); padding-top: 10px; }
+  @media (max-width: 680px) {
+    .fw-meta-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .fw-flow { grid-template-columns: minmax(0, 1fr); }
+    .fw-flow-arrow { display: none; }
+    .fw-opt-row { grid-template-columns: minmax(0, 1fr); }
+  }
   .modal-field label { font-size: 11px; color: var(--muted); text-transform: uppercase; }
   .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
   .hidden { display: none !important; }
@@ -556,9 +575,11 @@ function esc(s) {
 let _modalSave = null;
 function closeModal() {
   document.getElementById('modal-overlay').classList.add('hidden');
+  document.querySelector('#modal-overlay .modal-box')?.classList.remove('wide');
   _modalSave = null;
 }
-function openFormModal(title, bodyHtml, onSave, saveLabel = 'Stage Set') {
+function openFormModal(title, bodyHtml, onSave, saveLabel = 'Stage Set', wide = false) {
+  document.querySelector('#modal-overlay .modal-box')?.classList.toggle('wide', !!wide);
   document.getElementById('modal-title').textContent = title;
   document.getElementById('modal-body').innerHTML = `<div class="modal-grid">${bodyHtml}</div><div id="modal-err" style="color:var(--err);font-size:12px;margin-top:8px"></div>`;
   _modalSave = async () => {
@@ -1747,7 +1768,7 @@ async function renderTab() {
       const imgSt = await api('/api/v1/system/image').catch(() => null);
       window._sysCfg = sys; window._apiCfg = apiCfg; window._acmeSt = acmeSt; window._imgSt = imgSt; window._syslogHosts = Object.fromEntries(syslogHosts);
       const pendingHtml = imgSt && imgSt.pending
-        ? `<div style="margin-top:8px;padding:8px 10px;border-radius:6px;background:var(--accent-bg,rgba(206,129,248,0.12));border:1px solid var(--accent);display:flex;align-items:center;justify-content:space-between;gap:10px"><span><b>Pending Upgrade:</b> ${esc(imgSt.pending.version || 'staged')} flashed to <b>Slot ${esc(imgSt.pending.target_slot)}</b> — reboot to activate.</span><button class="sm danger" onclick="openRebootModal()">Reboot Now</button></div>`
+        ? `<div style="margin-top:8px;padding:8px 10px;border-radius:6px;background:var(--accent-bg,rgba(206,129,248,0.12));border:1px solid var(--accent);display:flex;align-items:center;justify-content:space-between;gap:10px"><span><b>Pending Upgrade:</b> ${esc(imgSt.pending.version || 'staged')} flashed to <b>${esc(imgSt.pending.target_slot)}</b> — reboot to activate.</span><button class="sm danger" onclick="openRebootModal()">Reboot Now</button></div>`
         : '';
       c.innerHTML = pageDesc('Manage router hostname, NTP/timezone, SSH, Web API & ACME TLS certificates, A/B firmware updates, system power, login users, banners, and remote syslog.')
         + `<div class="card">
@@ -1762,7 +1783,7 @@ async function renderTab() {
         <div class="card">
           ${cardHdr('Firmware Update (A/B) &amp; System Power', `<button class="sm primary" onclick="openUpgradeModal()">Upload A/B Update (.tar.gz)</button><button class="sm danger" onclick="openRebootModal()">Reboot Router</button>`)}
           <div style="color:var(--muted);line-height:1.8">
-            <b>Running Version:</b> ${esc(imgSt?.version || '-')} | <b>Active Slot:</b> Slot ${esc(imgSt?.active_slot || '-')} | <b>Inactive Target Slot:</b> Slot ${esc(imgSt?.inactive_slot || '-')}
+            <b>Running Version:</b> ${esc(imgSt?.version || '-')} | <b>Active Slot:</b> ${esc(imgSt?.active_slot || '-')} | <b>Inactive Target Slot:</b> ${esc(imgSt?.inactive_slot || '-')}
             ${pendingHtml}
           </div>
         </div>
@@ -1995,27 +2016,56 @@ function openFwRuleModal(key = '') {
   const zOpts = window._allZones || [];
   const defFrom = x?.fz || window._zmSel?.fz || zOpts[0] || '';
   const defTo = x?.tz || window._zmSel?.tz || zOpts[1] || zOpts[0] || '';
-  const body = selFld('From Zone', 'm-pr-from', defFrom, zOpts)
-    + selFld('To Zone', 'm-pr-to', defTo, zOpts)
-    + fld('Rule #', 'm-pr-num', x?.rnum || '', '10')
-    + selFld('Action', 'm-pr-act', r.action || 'accept', ['accept','drop','reject'])
-    + selFld('Protocol', 'm-pr-proto', r.protocol || '', ['tcp','udp','tcp_udp','icmp','icmpv6'], '', 'any')
-    + fld('Rate Limit (/sec)', 'm-pr-limit', r.rate_limit_per_sec || '', 'optional')
-    + fld('Source Address', 'm-pr-saddr', r.source?.address || '', 'CIDR or any')
-    + fld('Source Port(s)', 'm-pr-sport', (r.source?.port || []).join(','), 'e.g. 80,443')
-    + selFld('Source FQDN (opt)', 'm-pr-sfqdn', r.source?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
-    + selFld('Source EDL (opt)', 'm-pr-sedl', r.source?.edl || '', Object.keys(window._fwEdl || {}), '', 'none')
-    + selFld('Source GeoIP (opt)', 'm-pr-sgeo', r.source?.geoip || '', Object.keys(window._fwGeo || {}), '', 'none')
-    + selFld('Source Port-Knock (opt)', 'm-pr-spk', r.source?.port_knock || '', Object.keys(window._fwPortKnock || {}), '', 'none')
-    + fld('Dest Address', 'm-pr-daddr', r.destination?.address || '', 'CIDR or any')
-    + fld('Dest Port(s)', 'm-pr-dport', (r.destination?.port || []).join(','), 'e.g. 22,443')
-    + selFld('Dest FQDN (opt)', 'm-pr-dfqdn', r.destination?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
-    + selFld('Dest EDL (opt)', 'm-pr-dedl', r.destination?.edl || '', Object.keys(window._fwEdl || {}), '', 'none')
-    + selFld('Dest GeoIP (opt)', 'm-pr-dgeo', r.destination?.geoip || '', Object.keys(window._fwGeo || {}), '', 'none')
-    + selFld('Dest Port-Knock (opt)', 'm-pr-dpk', r.destination?.port_knock || '', Object.keys(window._fwPortKnock || {}), '', 'none')
-    + selFld('Schedule (opt)', 'm-pr-sched', r.schedule || '', Object.keys(window._fwSched || {}), '', 'always')
-    + fld('Description', 'm-pr-desc', r.description || '', 'Rule description', 'full')
-    + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Enable Logging</label></div>`;
+  const srcAdvCount = [r.source?.fqdn, r.source?.edl, r.source?.geoip, r.source?.port_knock].filter(Boolean).length;
+  const dstAdvCount = [r.destination?.fqdn, r.destination?.edl, r.destination?.geoip, r.destination?.port_knock].filter(Boolean).length;
+  const body = fld('Description', 'm-pr-desc', r.description || '', 'Rule description (e.g. Allow SSH from LAN)', 'full')
+    + `<div class="fw-meta-row">`
+      + fld('Rule #', 'm-pr-num', x?.rnum || '', '10')
+      + selFld('From Zone', 'm-pr-from', defFrom, zOpts)
+      + selFld('To Zone', 'm-pr-to', defTo, zOpts)
+      + selFld('Action', 'm-pr-act', r.action || 'accept', ['accept','drop','reject'])
+      + selFld('Protocol', 'm-pr-proto', r.protocol || '', ['tcp','udp','tcp_udp','icmp','icmpv6'], '', 'any')
+    + `</div>`
+    + `<div class="fw-flow">`
+      + `<div class="fw-ep-box">`
+        + `<div class="fw-ep-title">Source</div>`
+        + `<div class="fw-ep-grid">`
+          + fld('Address / @Group', 'm-pr-saddr', r.source?.address || '', 'CIDR or any')
+          + fld('Port(s)', 'm-pr-sport', (r.source?.port || []).join(','), 'e.g. 80,443')
+        + `</div>`
+        + `<details class="fw-adv-details" ${srcAdvCount ? 'open' : ''}>`
+          + `<summary>Advanced matchers${srcAdvCount ? ` (${srcAdvCount} active)` : ' (FQDN, EDL, GeoIP, Port-Knock)'}</summary>`
+          + `<div class="fw-ep-grid">`
+            + selFld('FQDN', 'm-pr-sfqdn', r.source?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
+            + selFld('EDL', 'm-pr-sedl', r.source?.edl || '', Object.keys(window._fwEdl || {}), '', 'none')
+            + selFld('GeoIP', 'm-pr-sgeo', r.source?.geoip || '', Object.keys(window._fwGeo || {}), '', 'none')
+            + selFld('Port-Knock', 'm-pr-spk', r.source?.port_knock || '', Object.keys(window._fwPortKnock || {}), '', 'none')
+          + `</div>`
+        + `</details>`
+      + `</div>`
+      + `<div class="fw-flow-arrow">&rarr;</div>`
+      + `<div class="fw-ep-box">`
+        + `<div class="fw-ep-title">Destination</div>`
+        + `<div class="fw-ep-grid">`
+          + fld('Address / @Group', 'm-pr-daddr', r.destination?.address || '', 'CIDR or any')
+          + fld('Port(s)', 'm-pr-dport', (r.destination?.port || []).join(','), 'e.g. 22,443')
+        + `</div>`
+        + `<details class="fw-adv-details" ${dstAdvCount ? 'open' : ''}>`
+          + `<summary>Advanced matchers${dstAdvCount ? ` (${dstAdvCount} active)` : ' (FQDN, EDL, GeoIP, Port-Knock)'}</summary>`
+          + `<div class="fw-ep-grid">`
+            + selFld('FQDN', 'm-pr-dfqdn', r.destination?.fqdn || '', Object.keys(window._fwFqdn || {}), '', 'none')
+            + selFld('EDL', 'm-pr-dedl', r.destination?.edl || '', Object.keys(window._fwEdl || {}), '', 'none')
+            + selFld('GeoIP', 'm-pr-dgeo', r.destination?.geoip || '', Object.keys(window._fwGeo || {}), '', 'none')
+            + selFld('Port-Knock', 'm-pr-dpk', r.destination?.port_knock || '', Object.keys(window._fwPortKnock || {}), '', 'none')
+          + `</div>`
+        + `</details>`
+      + `</div>`
+    + `</div>`
+    + `<div class="fw-opt-row">`
+      + selFld('Schedule', 'm-pr-sched', r.schedule || '', Object.keys(window._fwSched || {}), '', 'always')
+      + fld('Rate Limit (/sec)', 'm-pr-limit', r.rate_limit_per_sec || '', 'unlimited')
+      + `<div class="modal-field" style="padding-bottom:6px"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text)"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Enable Logging</label></div>`
+    + `</div>`;
   openFormModal(key ? `Edit Firewall Rule #${x.rnum}` : 'Add Firewall Policy Rule', body, async () => {
     const f = val('m-pr-from'), t = val('m-pr-to'), n = val('m-pr-num'), a = val('m-pr-act'), p = val('m-pr-proto');
     const sa = val('m-pr-saddr'), sp = val('m-pr-sport'), sfq = val('m-pr-sfqdn'), sedl = val('m-pr-sedl'), sgeo = val('m-pr-sgeo'), spk = val('m-pr-spk');
@@ -2060,7 +2110,7 @@ function openFwRuleModal(key = '') {
     else if (r.log) await stageDelPath([...base, 'log'], true).catch(() => {});
     toast(`Staged firewall rule ${f}->${t} #${n}`);
     await renderTab();
-  });
+  }, 'Stage Set', true);
 }
 
 function openSnatModal(n = '') {
@@ -3662,7 +3712,7 @@ function openUpgradeModal() {
   document.getElementById('modal-title').textContent = 'Upload A/B Firmware Update (.tar.gz)';
   document.getElementById('modal-body').innerHTML = `
     <div style="color:var(--muted);font-size:12px;margin-bottom:10px">
-      Flashes a Bramble <code>.tar.gz</code> update bundle to the inactive slot (<b>Slot ${esc(img.inactive_slot || '?')}</b>) with SHA-256 manifest verification. Active <b>Slot ${esc(img.active_slot || '?')}</b> remains untouched for automatic fallback.
+      Flashes a Bramble <code>.tar.gz</code> update bundle to the inactive slot (<b>${esc(img.inactive_slot || '?')}</b>) with Ed25519 signature &amp; SHA-256 manifest verification. Active <b>${esc(img.active_slot || '?')}</b> remains untouched for automatic fallback.
     </div>
     <div class="modal-grid">
       <div class="modal-field full">
@@ -3733,10 +3783,10 @@ function startFirmwareUpload() {
       const ver = data.version || 'update';
       const vml = ((data.vmlinuz_bytes || 0) / (1024 * 1024)).toFixed(1);
       const init = ((data.initramfs_bytes || 0) / (1024 * 1024)).toFixed(1);
-      statusEl.innerHTML = `<span style="color:var(--ok)">Flashed <b>${esc(ver)}</b> to <b>Slot ${esc(data.target_slot || '?')}</b> (vmlinuz ${vml} MB, initramfs ${init} MB). Reboot to activate.</span>`;
+      statusEl.innerHTML = `<span style="color:var(--ok)">Flashed <b>${esc(ver)}</b> to <b>${esc(data.target_slot || '?')}</b> (vmlinuz ${vml} MB, initramfs ${init} MB). Reboot to activate.</span>`;
       document.getElementById('modal-foot').innerHTML =
         `<button onclick="closeModal()">Later</button><button class="danger" onclick="openRebootModal()">Reboot Now</button>`;
-      toast(`Flashed ${ver} to Slot ${data.target_slot || '?'}`);
+      toast(`Flashed ${ver} to ${data.target_slot || '?'}`);
       await renderTab();
     } else {
       if (goBtn) goBtn.disabled = false;
