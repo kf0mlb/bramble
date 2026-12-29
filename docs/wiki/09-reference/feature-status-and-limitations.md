@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../assets/mascot-operational.png" alt="Otis Bramble" width="120" />
+  <img src="../../assets/mascot-operational.png" alt="Otis Bramble" width="120" />
 </p>
 
-# 12. Feature Status & Known Limitations
+# Feature Status & Known Limitations
 
 What actually works, what works partially, and what is configurable but inert. This page exists so you can tell the difference before a feature matters to you, not after.
 
@@ -57,7 +57,7 @@ What actually works, what works partially, and what is configurable but inert. T
 | Firewall schedules | Complete | Re-evaluated on a 15-second tick |
 | Staged port knocking | Complete | Pure-Rust `AF_PACKET` stealth listener + `nf_tables` dynamic allowlist (`IPv4`/`IPv6`, TCP SYN & UDP, optional close-sequence) |
 | Conntrack synchronisation | Complete | v3 ChaCha20-Poly1305 wire encryption + authentication by default (`encryption enable\|disable`); v2 HMAC-only optional |
-| ACME / Let's Encrypt TLS | Complete | `http-01`, `dns-01` (Cloudflare, DuckDNS, Webhook + wildcards), and `tls-alpn-01` (`RFC 8737`); state persists under `/config/acme` with `0600` keys; see [`docs/ACME.md`](../ACME.md) |
+| ACME / Let's Encrypt TLS | Complete | `http-01`, `dns-01` (Cloudflare, DuckDNS, Webhook + wildcards), and `tls-alpn-01` (`RFC 8737`); state persists under `/config/acme` with `0600` keys; see [ACME TLS Guide](../07-services/acme-tls.md) |
 | mDNS / SSDP reflectors | Complete | |
 | NetFlow / IPFIX | Complete | |
 | Dynamic DNS | Complete | |
@@ -96,7 +96,7 @@ Name your internet-facing zone `wan`. A zone called `internet` or `uplink` will 
 
 ### Flowtable offload weakens the apply guarantee
 
-Normally the whole ruleset is one `nf_tables` transaction — applied wholesale or rejected wholesale, with no unfiltered window. Flowtable offload cannot be done inside that transaction, so enabling it reintroduces a two-transaction apply. If the second transaction fails, a deny-all fallback is installed and the commit reports it. See [Architecture & Internals §7.5](07-architecture-and-internals.md).
+Normally the whole ruleset is one `nf_tables` transaction — applied wholesale or rejected wholesale, with no unfiltered window. Flowtable offload cannot be done inside that transaction, so enabling it reintroduces a two-transaction apply. If the second transaction fails, a deny-all fallback is installed and the commit reports it. See [Architecture & Internals §7.5](architecture-and-internals.md).
 
 ---
 
@@ -121,7 +121,7 @@ Enabled interfaces are re-evaluated every 15 seconds against both configuration 
 
 ### OSPFv3
 
-OSPFv3 implements RFC 5340: LSDB, two-pass DR/BDR election, Network-LSA (`0x2002`) + Transit SPF, Link-LSA, `default-information originate` (`::/0` AS-External-LSA), per-interface kernel ifindex Interface IDs, and periodic `ff02::5` interface re-scans. Verified in 3-router DR/BDR interop against FRR 10.3 and RouterOS 7 ([Lab 22](../labs/lab_22_ospf_3router_dr_bdr.md)).
+OSPFv3 implements RFC 5340: LSDB, two-pass DR/BDR election, Network-LSA (`0x2002`) + Transit SPF, Link-LSA, `default-information originate` (`::/0` AS-External-LSA), per-interface kernel ifindex Interface IDs, and periodic `ff02::5` interface re-scans. Verified in 3-router DR/BDR interop against FRR 10.3 and RouterOS 7 ([Lab 22](../../labs/lab_22_ospf_3router_dr_bdr.md)).
 
 ### BGP-4 / MP-BGP
 
@@ -178,7 +178,7 @@ This was not previously the case — see [§12.6](#126-security).
 
 ## 12.6 Security
 
-Covered in full in [Security & Hardening](13-security-and-hardening.md). Since **`v0.15.0`**, all Milestone 15 production-readiness controls are in place:
+Covered in full in [Security & Hardening](security-and-hardening.md). Since **`v0.15.0`**, all Milestone 15 production-readiness controls are in place:
 
 - **HTTPS by default on the REST API & Web UI:** Uses ACMEv2 → static `tls cert`/`key` → auto-generated persistent self-signed ECDSA P-256 cert under `/config/tls/`. Plain HTTP requires explicit `allow-insecure-http true`. Bearer tokens are bound to the user's password hash (invalidated on password change) and revocable via `POST /api/v1/auth/logout`.
 - **Ed25519-signed A/B upgrade bundles:** Verified via `manifest.sig` against embedded `RELEASE_SIGNING_PUBKEYS`; unsigned bundles require explicit `allow-unsigned`.
@@ -186,7 +186,7 @@ Covered in full in [Security & Hardening](13-security-and-hardening.md). Since *
 - **Auth rate limiting & lockout + audit log:** Progressive 1–5s delay on physical console (no permanent lockout), IP lockout on SSH and REST API (`show/clear system auth-lockouts`), and persistent per-commit/rollback attribution in `/config/audit.jsonl` + RFC 5424 syslog (`show system audit`).
 - **Conntrack sync v3 encryption:** Encrypted and authenticated with ChaCha20-Poly1305 by default (`service conntrack-sync encryption enable|disable`).
 - **All stored credentials redacted** on read paths, including SNMP v1/v2c community strings (`<redacted-N>`).
-- **Physical-access items (post-1.0):** Secure Boot and `/config` encryption at rest remain out of scope for 1.0 (see [§13.4](13-security-and-hardening.md#134-threat-model)).
+- **Physical-access items (post-1.0):** Secure Boot and `/config` encryption at rest remain out of scope for 1.0 (see [§13.4](security-and-hardening.md#134-threat-model)).
 
 Two authentication bypasses were found and fixed while writing this page. Both are worth knowing
 about if you ran an earlier build:
@@ -262,13 +262,13 @@ does the reading, and a field pinned by `apply_set` to a single value has no rea
 construction — those are listed in `ALLOW_PINNED_FIELDS` with the reason. A green run means no
 setting is wired to nothing; it does not mean a setting behaves as documented.
 
-No unit test touches the kernel. Netlink programming, firewall emission, and service orchestration are exercised by the `ip netns` CI smoke harness, the 22-lab VirtualBox third-party RFC interop suite (`tests/vbox/test_suite.py` against RouterOS 7, FRR 10.3, and strongSwan), and 173/173 live command verifications on ZimaBoard hardware. On Windows and macOS, `cargo test --workspace` skips every Linux-gated module entirely, so a green local run does not mean the dataplane compiles. See [Development & Testing](11-development-and-testing.md).
+No unit test touches the kernel. Netlink programming, firewall emission, and service orchestration are exercised by the `ip netns` CI smoke harness, the 22-lab VirtualBox third-party RFC interop suite (`tests/vbox/test_suite.py` against RouterOS 7, FRR 10.3, and strongSwan), and 173/173 live command verifications on ZimaBoard hardware. On Windows and macOS, `cargo test --workspace` skips every Linux-gated module entirely, so a green local run does not mean the dataplane compiles. See [Development & Testing](development-and-testing.md).
 
 ---
 
 ## 12.9 Further Reading
 
-- [Security & Hardening](13-security-and-hardening.md) — threat model and the bar for 1.0
-- [Architecture & Internals](07-architecture-and-internals.md)
-- [Development & Testing](11-development-and-testing.md)
-- [`docs/ROADMAP.md`](../ROADMAP.md) — planned work
+- [Security & Hardening](security-and-hardening.md) — threat model and the bar for 1.0
+- [Architecture & Internals](architecture-and-internals.md)
+- [Development & Testing](development-and-testing.md)
+- [`docs/ROADMAP.md`](../../ROADMAP.md) — planned work

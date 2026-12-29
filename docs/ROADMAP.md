@@ -1,13 +1,13 @@
 # Bramble Roadmap
 
-> Milestones map to their target releases (`0.13.0`, `0.14.0`, `1.0.0`, `1.1.0`). Patch releases (`0.x.y`) carry bugfixes and incremental additions, while `1.0.0` remains gated on the quality bar in [Security & Hardening §13.6](wiki/13-security-and-hardening.md).
+> Milestones map to their target releases (`0.13.0`, `0.14.0`, `1.0.0`, `1.1.0`). Patch releases (`0.x.y`) carry bugfixes and incremental additions, while `1.0.0` remains gated on the quality bar in [Security & Hardening §13.6](wiki/09-reference/security-and-hardening.md).
 
 ---
 
 ## Remaining Work (Priority Order)
 
 ### Milestone 15 (1.0.0) — Production Readiness
-See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the full bar and rationale.
+See [Security & Hardening §13.6](wiki/09-reference/security-and-hardening.md) for the full bar and rationale.
 - [x] TLS on the REST API by default (self-signed fallback under `/config/tls/` + configurable static `tls cert`/`key` alongside ACMEv2, plus `allow-insecure-http` opt-in)
 - [x] Signed upgrade bundles verified against an embedded Ed25519 release public key (`manifest.sig`, with `allow-unsigned` dev override and `scripts/sign_manifest.py`)
 - [x] Forced password change on first login for the seeded `admin` account (`must_change_password` across console, SSH `passwd`, REST API `/api/v1/auth/change-password`, and Web UI modal)
@@ -59,7 +59,7 @@ See [Security & Hardening §13.6](wiki/13-security-and-hardening.md) for the ful
 
 ### Defects found reviewing 0.10.1 → 0.11.6 — all fixed in 0.12.0
 
-Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_VERIFICATION.md) and [Feature Status §12.7](wiki/12-feature-status-and-limitations.md). Every item below needs lab verification on real hardware; the unit tests named here cover only what can be checked off-box.
+Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_VERIFICATION.md) and [Feature Status §12.7](wiki/09-reference/feature-status-and-limitations.md). Every item below needs lab verification on real hardware; the unit tests named here cover only what can be checked off-box.
 
 - [x] `render_curly` emitted the `bfd`, `prefix-list` and `route-map` blocks four times, three of them nested inside `firewall`, `service` and `vpn`; the routing section gate also ignored all three, so a config holding only those objects rendered no `routing` block at all. Both fixed, with `routing_policy_blocks_render_exactly_once` guarding them
 - [x] Per-tunnel `vpn ipsec site-to-site peer <ip> tunnel <id> esp-group` was accepted, rendered, completed and described as an override — and ignored, because all of a peer's tunnels share one CHILD_SA and so one cipher suite. `Config::validate` refuses it and names `default-esp-group`; completion no longer offers it. Fixing it exposed a larger defect: the CHILD_SA proposed only `tunnel 1` as a traffic selector and installed an XFRM policy only for that pair, so every later tunnel carried nothing. TS payloads now carry every selector (RFC 7296 §3.13) and policies are installed per tunnel
@@ -97,7 +97,7 @@ Detail and verification steps in [`docs/COMMAND_VERIFICATION.md` §17](COMMAND_V
 - [x] WireGuard (`interfaces wireguard`) for site-to-site and road-warrior VPNs
 - [x] IPsec site-to-site tunnels (kernel XFRM) — IKEv2 (`RFC 7296`: `IKE_SA_INIT`, `IKE_AUTH` PSK, `CREATE_CHILD_SA`, PFS DH 19/20/31, `INFORMATIONAL`)
 - [x] ECMP / weighted multipath WAN load balancing
-- [x] Dynamic routing — BGP-4 (`RFC 4271`/`5492`/`6793`/`2918`), RIPv2 (`RFC 2453`), OSPFv2 (`RFC 2328`). See [Feature Status](wiki/12-feature-status-and-limitations.md).
+- [x] Dynamic routing — BGP-4 (`RFC 4271`/`5492`/`6793`/`2918`), RIPv2 (`RFC 2453`), OSPFv2 (`RFC 2328`). See [Feature Status](wiki/09-reference/feature-status-and-limitations.md).
 - [x] IPv6 RA / DHCPv6-PD (`RFC 4861`/`8106`/`8415`) with `/64` SLA-ID subnetting via `rtnetlink`
 - [x] mDNS / SSDP reflector across VLANs/zones (`RFC 6762` / UPnP DA)
 - [x] SNMPv2c/v3 read-only agent & Prometheus `/metrics` endpoint

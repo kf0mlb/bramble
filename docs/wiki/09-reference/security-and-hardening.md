@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../assets/mascot-operational.png" alt="Otis Bramble" width="120" />
+  <img src="../../assets/mascot-operational.png" alt="Otis Bramble" width="120" />
 </p>
 
-# 13. Security & Hardening
+# Security & Hardening
 
 Bramble is a firewall. A firewall that is vague about its own security posture is not doing its job, so this page states plainly what Bramble is currently suitable for, what it is not, and what has to be true before that changes.
 
@@ -27,7 +27,7 @@ Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
 - **Privilege levels** enforced server-side on the CLI, SSH, and every API route.
 - **IPsec peers are authenticated before an SA exists.** The peer's `AUTH` payload is recomputed from the configured pre-shared secret and compared in constant time, and `remote-id`, when set, must match the identity presented. Failure tears the half-open SA down rather than installing kernel state. See the note below.
 - **SNMPv3 enforces the configured security level.** The user's configured level is the floor; a request that clears the auth or privacy flags to skip those checks is dropped rather than served.
-- **Settings that are not implemented are refused at `commit`**, rather than stored and rendered back while the code ignores them — so `show configuration` describes what the box does. IPsec is where this bit hardest: see [Feature Status §12.5](12-feature-status-and-limitations.md#125-ipsec).
+- **Settings that are not implemented are refused at `commit`**, rather than stored and rendered back while the code ignores them — so `show configuration` describes what the box does. IPsec is where this bit hardest: see [Feature Status §12.5](feature-status-and-limitations.md#125-ipsec).
 
 > **Two authentication bypasses were fixed during the December 2026 review.** Before it, the
 > IKEv2 handler never read the peer's `AUTH` payload, so any host that could complete the
@@ -205,7 +205,7 @@ Bramble is 1.0 — "deploy this at an edge you care about" — when all of the f
 4. **Authentication resists brute force.** Rate limiting and lockout on every entry point, each attempt logged. *(Roadmap 4)*
 5. **Changes are attributable.** Every commit records who, from where, and when. *(Roadmap 5)*
 6. **The kernel path is tested in CI.** The netns harness runs on every push and covers firewall emission, route programming, and NAT. *(Roadmap 6)*
-7. **No feature is a stub in a release build.** Either implemented, or removed from the schema. *(IPv6 RA and DHCPv6-PD shipped in `0.11.0`/`0.13.0`; see [Feature Status](12-feature-status-and-limitations.md).)*
+7. **No feature is a stub in a release build.** Either implemented, or removed from the schema. *(IPv6 RA and DHCPv6-PD shipped in `0.11.0`/`0.13.0`; see [Feature Status](feature-status-and-limitations.md).)*
 8. **Configuration and behaviour agree.** `reject` rejects, deleting a route deletes it, `distance` is honoured, and no leaf of the schema is read by nothing. *(Roadmap 7, 8, 12)*
 9. **A conformant OSPF neighbour interoperates.** Full RFC 2328 / RFC 5340 — LSDB, DR/BDR election, DD exchange, SPF, verified against FRR 10.3 and RouterOS 7.
 
@@ -215,7 +215,7 @@ Secure Boot and encryption at rest (roadmap 9 and 10) are explicitly **not** on 
 
 ## 13.7 Further Reading
 
-- [Feature Status & Known Limitations](12-feature-status-and-limitations.md) — the per-feature detail behind this page
-- [Upgrades & Recovery](09-upgrades-and-recovery.md) — exactly what bundle verification does and does not prove
-- [REST & WebSocket API Reference](10-api-reference.md) — per-route privilege levels
-- [Architecture & Internals](07-architecture-and-internals.md) — why the firewall apply is a single transaction
+- [Feature Status & Known Limitations](feature-status-and-limitations.md) — the per-feature detail behind this page
+- [Upgrades & Recovery](../01-getting-started/upgrades-and-recovery.md) — exactly what bundle verification does and does not prove
+- [REST & WebSocket API Reference](api-reference.md) — per-route privilege levels
+- [Architecture & Internals](architecture-and-internals.md) — why the firewall apply is a single transaction

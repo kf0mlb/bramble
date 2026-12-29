@@ -28,11 +28,11 @@ It pairs the **Linux kernel data plane** (`rtnetlink`, `nf_tables`, `NETLINK_XFR
 | **Traffic management** | QoS (CAKE / HTB / FQ-CoDel), per-host shaping, flowtable offload |
 | **Management & telemetry** | SSH CLI (with live syntax highlighting), HTTPS-by-default REST + WebSocket API, embedded Web UI (with Ed25519-signed A/B firmware upload), ACME/Let's Encrypt TLS (`http-01` / `dns-01` / `tls-alpn-01`), auth rate limiting & lockout, persistent config audit log, SNMPv2c/v3, Prometheus `/metrics`, NetFlow/IPFIX, remote syslog, Netwatch |
 
-Maturity varies by feature, and the differences are documented rather than glossed over — [Feature Status & Known Limitations](docs/wiki/12-feature-status-and-limitations.md) marks each area **Complete**, **Partial**, or **Stub**, and lists the gaps.
+Maturity varies by feature, and the differences are documented rather than glossed over — [Feature Status & Known Limitations](docs/wiki/09-reference/feature-status-and-limitations.md) marks each area **Complete**, **Partial**, or **Stub**, and lists the gaps.
 
 ## Project Status
 
-Currently at **`v0.15.0` (pre-1.0 release candidate)** — all Milestone 15 production-readiness items (default REST API HTTPS, Ed25519-signed A/B upgrade bundles, forced first-login password rotation, SSH/API IP lockout + console delay, persistent configuration audit log, and conntrack-sync v3 encryption) are implemented and undergoing live hardware verification ahead of `v1.0.0`. See [Security & Hardening](docs/wiki/13-security-and-hardening.md) for the threat model (physical-access items like Secure Boot and `/config` encryption at rest remain post-1.0).
+Currently at **`v0.15.0` (pre-1.0 release candidate)** — all Milestone 15 production-readiness items (default REST API HTTPS, Ed25519-signed A/B upgrade bundles, forced first-login password rotation, SSH/API IP lockout + console delay, persistent configuration audit log, and conntrack-sync v3 encryption) are implemented and undergoing live hardware verification ahead of `v1.0.0`. See [Security & Hardening](docs/wiki/09-reference/security-and-hardening.md) for the threat model (physical-access items like Secure Boot and `/config` encryption at rest remain post-1.0).
 
 Unit tests cover the configuration engine, protocol codecs, and plan compilation; kernel programming is exercised by an `ip netns` CI harness, an automated VirtualBox third-party RFC interop suite (22 labs against MikroTik RouterOS 7, FRR 10.3, and strongSwan), and 173/173 live command verifications on ZimaBoard hardware. CI builds `x86_64` and `aarch64` static `musl` binaries.
 
@@ -74,8 +74,8 @@ bramble# save
 
 ## Documentation
 
-* **[CLI Wiki](docs/wiki/README.md)** — feature guides, parameter references, examples, and sample full configurations
-* **[ACME / Let's Encrypt Guide](docs/ACME.md)** — `http-01`, `dns-01` (Cloudflare, DuckDNS, Webhook), and `tls-alpn-01` automatic TLS setup
-* **[Feature Status & Known Limitations](docs/wiki/12-feature-status-and-limitations.md)** — what works, what is partial, what is inert
-* **[Security & Hardening](docs/wiki/13-security-and-hardening.md)** — threat model and the bar for 1.0
-* **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**, **[docs/ROADMAP.md](docs/ROADMAP.md)**, and **[docs/COMMAND_VERIFICATION.md](docs/COMMAND_VERIFICATION.md)**
+* **[CLI Wiki](docs/wiki/README.md)** — topic-organized guides, parameter references, and sample configurations
+* **[ACME / Let's Encrypt Guide](docs/wiki/07-services/acme-tls.md)** — `http-01`, `dns-01` (Cloudflare, DuckDNS, Webhook), and `tls-alpn-01` automatic TLS setup
+* **[Feature Status & Known Limitations](docs/wiki/09-reference/feature-status-and-limitations.md)** — what works, what is partial, what is inert
+* **[Security & Hardening](docs/wiki/09-reference/security-and-hardening.md)** — threat model and the bar for 1.0
+* **[Architecture & Internals](docs/wiki/09-reference/architecture-and-internals.md)**, **[docs/ROADMAP.md](docs/ROADMAP.md)**, and **[docs/COMMAND_VERIFICATION.md](docs/COMMAND_VERIFICATION.md)**

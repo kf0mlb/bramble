@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../assets/mascot-default.png" alt="Otis Bramble" width="120" />
+  <img src="../../assets/mascot-default.png" alt="Otis Bramble" width="120" />
 </p>
 
-# 10. REST & WebSocket API Reference
+# REST & WebSocket API Reference
 
 `brambled` serves a small JSON API and the single-page Web UI from the same listener. The Web UI is a client of this API and nothing more — every control in it maps to a call documented here.
 
@@ -26,7 +26,7 @@ bramble# commit
 | `cors-allow-origin` | unset | Sent as `Access-Control-Allow-Origin`. `*` disables origin isolation — use a specific origin. |
 
 > [!NOTE]
-> By default, the API serves **HTTPS** using the first available identity: **ACMEv2** (`service api acme`), **static PEM files** (`service api tls cert`/`key`), or an **auto-generated persistent self-signed ECDSA P-256 certificate** stored under `/config/tls/`. To explicitly serve plain HTTP (for lab automation), set `set service api allow-insecure-http true`. See the [ACME Guide](../ACME.md).
+> By default, the API serves **HTTPS** using the first available identity: **ACMEv2** (`service api acme`), **static PEM files** (`service api tls cert`/`key`), or an **auto-generated persistent self-signed ECDSA P-256 certificate** stored under `/config/tls/`. To explicitly serve plain HTTP (for lab automation), set `set service api allow-insecure-http true`. See [ACME / Let's Encrypt Automatic TLS](../07-services/acme-tls.md).
 
 ---
 
@@ -189,6 +189,6 @@ Errors are `{ "error": "<message>" }` with the matching HTTP status: `400` malfo
 
 ## 10.9 Further Reading
 
-- [Services & VPN](05-services-and-vpn.md) — `service api` configuration in context
-- [Security & Hardening](13-security-and-hardening.md) — why the API is management-network-only today
-- [Architecture & Internals](07-architecture-and-internals.md) — the config pipeline these routes drive
+- [Services & VPN](../07-services/dhcp.md) — `service api` configuration in context
+- [Security & Hardening](security-and-hardening.md) — why the API is management-network-only today
+- [Architecture & Internals](architecture-and-internals.md) — the config pipeline these routes drive

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../assets/mascot-config.png" alt="Otis Bramble" width="120" />
+  <img src="../../assets/mascot-config.png" alt="Otis Bramble" width="120" />
 </p>
 
-# 11. Development & Testing
+# Development & Testing
 
 How to build Bramble, what the test suite does and does not cover, and the one trap that catches everyone who develops on a non-Linux host.
 
@@ -55,7 +55,7 @@ The script builds a musl sysroot under `target/musl-sysroot/`, compiles `libmnl`
 
 ### Full image
 
-See [Installation & Hardware Requirements](08-installation-and-hardware.md#83-building-the-image).
+See [Installation & Hardware Requirements](../01-getting-started/installation-and-hardware.md#83-building-the-image).
 
 ---
 
@@ -106,7 +106,7 @@ Builds network namespaces with veth pairs and runs `brambled` inside them, which
 
 ### VirtualBox third-party RFC interop suite
 
-`tests/vbox/test_suite.py` (with `tests/vbox/vbox_lab.py`) automates 22 multi-router lab topologies against MikroTik RouterOS 7, FRR 10.3, strongSwan, and Debian clients — verifying BGP (including RFC 8950, Graceful Restart, TCP MD5/AO, EVPN, RPKI), OSPFv2/OSPFv3 (3-router DR/BDR), RIPv2/RIPng, Babel, IS-IS, MPLS/LDP, RSVP-TE/SRv6, NHRP, PIM-BSR/MLDv2, IPsec/WireGuard, VRRP, NAT/Hairpin, L2 bridging, PPPoE, and RBAC/API redaction. See [`docs/labs/`](../labs/) and [`docs/COMMAND_VERIFICATION.md`](../COMMAND_VERIFICATION.md) (173/173 live command verifications on ZimaBoard).
+`tests/vbox/test_suite.py` (with `tests/vbox/vbox_lab.py`) automates 22 multi-router lab topologies against MikroTik RouterOS 7, FRR 10.3, strongSwan, and Debian clients — verifying BGP (including RFC 8950, Graceful Restart, TCP MD5/AO, EVPN, RPKI), OSPFv2/OSPFv3 (3-router DR/BDR), RIPv2/RIPng, Babel, IS-IS, MPLS/LDP, RSVP-TE/SRv6, NHRP, PIM-BSR/MLDv2, IPsec/WireGuard, VRRP, NAT/Hairpin, L2 bridging, PPPoE, and RBAC/API redaction. See [`docs/labs/`](../../labs/) and [`docs/COMMAND_VERIFICATION.md`](../../COMMAND_VERIFICATION.md) (173/173 live command verifications on ZimaBoard).
 
 ### QEMU
 
@@ -188,6 +188,6 @@ cargo test -p bramble-config; if ($?) { cargo test --workspace }
 
 ## 11.9 Further Reading
 
-- [Architecture & Internals](07-architecture-and-internals.md) — crate boundaries and the reconcile pipeline
-- [Feature Status & Known Limitations](12-feature-status-and-limitations.md) — what is unfinished and where
-- [Installation & Hardware Requirements](08-installation-and-hardware.md) — image build dependencies
+- [Architecture & Internals](architecture-and-internals.md) — crate boundaries and the reconcile pipeline
+- [Feature Status & Known Limitations](feature-status-and-limitations.md) — what is unfinished and where
+- [Installation & Hardware Requirements](../01-getting-started/installation-and-hardware.md) — image build dependencies
