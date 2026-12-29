@@ -300,9 +300,10 @@
   }
   .login-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .modal-box {
-    width: 480px;
+    width: 560px;
     max-width: 94vw;
     max-height: 90vh;
+    overflow-x: hidden;
     overflow-y: auto;
     background: var(--panel);
     border: 1px solid var(--border);
@@ -313,8 +314,9 @@
     gap: 12px;
   }
   .modal-hdr { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 14px; color: var(--accent); }
-  .modal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .modal-field { display: flex; flex-direction: column; gap: 4px; }
+  .modal-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+  .modal-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .modal-field input, .modal-field select, .modal-field textarea { width: 100%; min-width: 0; box-sizing: border-box; }
   .modal-field.full { grid-column: 1 / -1; }
   .modal-field label { font-size: 11px; color: var(--muted); text-transform: uppercase; }
   .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
@@ -3553,8 +3555,8 @@ function openAcmeModal() {
   const body = fld('Domains (comma-sep FQDN, *.domain for dns-01)', 'm-acme-d', (a.domain || []).join(', '), 'router.example.com', 'full')
     + selFld('Challenge Method', 'm-acme-ch', a.challenge || 'http-01', [
         ['http-01', 'http-01 (TCP/80 — default)'],
-        ['dns-01', 'dns-01 (DNS TXT API — no inbound ports, wildcards)'],
-        ['tls-alpn-01', 'tls-alpn-01 (TCP/443 — RFC 8737)'],
+        ['dns-01', 'dns-01 (DNS TXT, wildcards)'],
+        ['tls-alpn-01', 'tls-alpn-01 (TCP/443, RFC 8737)'],
       ])
     + fld('Account Email', 'm-acme-em', a.email || '', 'admin@example.com')
     + fld('HTTP-01 Port', 'm-acme-hp', a.http_port || '80', '80')
