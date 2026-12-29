@@ -1114,12 +1114,12 @@ async function renderTab() {
           + `<div class="card">
             ${cardHdr('GeoIP &amp; ASN Lists', `<button class="icon-btn primary" title="Add GeoIP Set" onclick="openGeoIpModal()">+</button>`)}
             <p style="color:var(--muted);font-size:12px;margin:0 0 10px 0">Define country (ISO 3166-1 alpha-2) or ASN prefix sets for use in source/destination criteria on <b>Policies</b> rules.</p>
-            <table><thead><tr><th>Name</th><th>Countries</th><th>ASNs</th><th>Loaded CIDRs</th><th>Last Refresh</th><th>Status</th><th class="act-col"></th></tr></thead>
+            <table><thead><tr><th>Name</th><th>Countries</th><th>ASNs</th><th>Refresh</th><th>Loaded CIDRs</th><th>Last Refresh</th><th>Status</th><th class="act-col"></th></tr></thead>
             <tbody>${geoips.map(([n, g]) => {
               const st = gstByName[n];
               const badge = st?.last_error ? '<span class="pill err">error</span>' : (st?.last_refresh_unix ? '<span class="pill ok">active</span>' : '<span class="pill warn">pending</span>');
-              return `<tr><td>${esc(n)}</td><td>${esc((g.country||[]).join(', ')||'-')}</td><td>${esc((g.asn||[]).join(', ')||'-')}</td><td>${st ? st.cidr_count : '-'}</td><td>${st ? esc(fmtTs(st.last_refresh_unix)) : '-'}</td><td>${badge}${st?.last_error ? ' ' + esc(st.last_error) : ''}</td>${rowActs(`openGeoIpModal('${esc(n)}')`, `confirmDelPath('Delete GeoIP ${esc(n)}?', ['firewall','geoip','${esc(n)}'])`)}</tr>`;
-            }).join('') || '<tr><td colspan="7">No GeoIP sets configured</td></tr>'}</tbody></table>
+              return `<tr><td>${esc(n)}</td><td>${esc((g.country||[]).join(', ')||'-')}</td><td>${esc((g.asn||[]).join(', ')||'-')}</td><td>${g.refresh_hours||168}h</td><td>${st ? st.cidr_count : '-'}</td><td>${st ? esc(fmtTs(st.last_refresh_unix)) : '-'}</td><td>${badge}${st?.last_error ? ' ' + esc(st.last_error) : ''}</td>${rowActs(`openGeoIpModal('${esc(n)}')`, `confirmDelPath('Delete GeoIP ${esc(n)}?', ['firewall','geoip','${esc(n)}'])`)}</tr>`;
+            }).join('') || '<tr><td colspan="8">No GeoIP sets configured</td></tr>'}</tbody></table>
           </div>`;
       } else if (activeTab === 'fwpol') {
         const sel = window._zmSel;
@@ -2335,8 +2335,10 @@ function openEdlModal(n = '') {
   openFormModal(n ? `Edit EDL ${n}` : 'Add External Dynamic List', body, async () => {
     const name = val('m-edl-n'), url = val('m-edl-u'), hrs = val('m-edl-h');
     if (!name || !url) throw new Error('Name and URL required');
+    if (n && n !== name) await stageDelPath(['firewall', 'edl', n], true);
     await stageSetPath(['firewall', 'edl', name, 'url', url], true);
     if (hrs) await stageSetPath(['firewall', 'edl', name, 'refresh', hrs], true);
+    if (e?.description) await stageSetPath(['firewall', 'edl', name, 'description', e.description], true);
     toast(`Staged EDL ${name}`);
     await renderTab();
   });
@@ -2344,15 +2346,19 @@ function openEdlModal(n = '') {
 
 function openGeoIpModal(n = '') {
   const g = n ? (window._fwGeo || {})[n] : null;
-  const body = fld('GeoIP Set Name', 'm-geo-n', n, 'blocked_countries', 'full')
+  const body = fld('GeoIP Set Name', 'm-geo-n', n, 'blocked_countries')
+    + fld('Refresh Hours', 'm-geo-r', g?.refresh_hours || '168', '168')
     + `<div class="modal-field full" style="color:var(--muted);font-size:11px">Note: Only Countries <b>OR</b> ASNs are required (or mix both in the same set).</div>`
     + fld('Countries (comma-sep ISO)', 'm-geo-c', g ? (g.country || []).join(', ') : '', 'CN, RU')
     + fld('ASNs (comma-sep)', 'm-geo-a', g ? (g.asn || []).join(', ') : '', 'AS12345');
   openFormModal(n ? `Edit GeoIP ${n}` : 'Add GeoIP / ASN Set', body, async () => {
-    const name = val('m-geo-n'), cs = val('m-geo-c'), asns = val('m-geo-a');
+    const name = val('m-geo-n'), cs = val('m-geo-c'), asns = val('m-geo-a'), hrs = val('m-geo-r');
     if (!name || (!cs && !asns)) throw new Error('Name and at least one Country or ASN required');
+    if (n) await stageDelPath(['firewall', 'geoip', n], true);
     if (cs) for (const c of cs.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'geoip', name, 'country', c], true);
     if (asns) for (const a of asns.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'geoip', name, 'asn', a], true);
+    if (hrs) await stageSetPath(['firewall', 'geoip', name, 'refresh', hrs], true);
+    if (g?.description) await stageSetPath(['firewall', 'geoip', name, 'description', g.description], true);
     toast(`Staged GeoIP ${name}`);
     await renderTab();
   });
@@ -2366,8 +2372,10 @@ function openFqdnModal(n = '') {
   openFormModal(n ? `Edit FQDN ${n}` : 'Add FQDN Address Object', body, async () => {
     const name = val('m-fq-n'), hs = val('m-fq-h'), ref = val('m-fq-r');
     if (!name || !hs) throw new Error('Name and at least one hostname required');
+    if (n) await stageDelPath(['firewall', 'fqdn', n], true);
     for (const h of hs.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath(['firewall', 'fqdn', name, 'hostname', h], true);
     if (ref) await stageSetPath(['firewall', 'fqdn', name, 'refresh', ref], true);
+    if (f?.description) await stageSetPath(['firewall', 'fqdn', name, 'description', f.description], true);
     toast(`Staged FQDN ${name}`);
     await renderTab();
   });

@@ -5,7 +5,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bramble_config::{ConfigStore, UserLevel, complete_path_options, verify_password};
+use bramble_config::{
+    ConfigStore, PathOption, UserLevel, complete_path_options, verify_password,
+};
 use bramble_services::ServiceManager;
 use rand_core::OsRng;
 use russh::keys::ssh_key::LineEnding;
@@ -153,7 +155,7 @@ impl BrambleSshHandler {
     }
 }
 
-fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) {
+fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<PathOption>) {
     let ends_with_space = buf.ends_with(char::is_whitespace);
     let mut parts: Vec<String> = buf.split_whitespace().map(str::to_owned).collect();
     let current = if ends_with_space {
@@ -169,7 +171,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
             (shell.mode, &parts[..])
         };
 
-    let options: Vec<String> = match (eff_mode, eff_parts.first().map(String::as_str)) {
+    let options: Vec<PathOption> = match (eff_mode, eff_parts.first().map(String::as_str)) {
         // Configuration paths need the candidate config, so they stay here; every other
         // completion comes from the table the console completer also uses.
         (Mode::Configuration, Some("set" | "delete" | "del" | "edit" | "show" | "sh")) => {
@@ -182,25 +184,21 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<String>) 
                 && opts[0].name.starts_with('<')
                 && opts[0].name.ends_with('>')
             {
-                return (
-                    None,
-                    vec![format!("{}  -- {}", opts[0].name, opts[0].description)],
-                );
+                return (None, opts);
             }
             opts.into_iter()
                 .filter(|o| !(o.name.starts_with('<') && o.name.ends_with('>')))
-                .map(|o| o.name)
                 .collect()
         }
-        _ => crate::static_completions(eff_mode, eff_parts),
+        _ => crate::static_completion_options(shell, eff_mode, eff_parts),
     };
 
-    let matches: Vec<String> = options
+    let matches: Vec<PathOption> = options
         .into_iter()
-        .filter(|o| o.starts_with(&current))
+        .filter(|o| o.name.starts_with(&current))
         .collect();
     if matches.len() == 1 {
-        let suffix = matches[0][current.len()..].to_owned();
+        let suffix = matches[0].name[current.len()..].to_owned();
         (Some(format!("{suffix} ")), matches)
     } else {
         (None, matches)
@@ -878,9 +876,19 @@ impl Handler for BrambleSshHandler {
                     let (insert, matches, prompt, colored_matches, colored_buf) = {
                         let guard = shell.lock().expect("shell lock");
                         let (ins, m) = ssh_complete(&guard, &buf_copy);
+                        let width = m.iter().map(|c| c.name.len()).max().unwrap_or(0).max(12);
                         let cm: Vec<String> = m
                             .iter()
-                            .map(|c| crate::highlight::highlight_candidate(&guard, &buf_copy, c))
+                            .map(|c| {
+                                let colored =
+                                    crate::highlight::highlight_candidate(&guard, &buf_copy, &c.name);
+                                if c.description.is_empty() {
+                                    colored
+                                } else {
+                                    let pad = " ".repeat(width.saturating_sub(c.name.len()) + 2);
+                                    format!("{colored}{pad}{}", c.description)
+                                }
+                            })
                             .collect();
                         let cb = crate::highlight::highlight_line(&guard, &buf_copy);
                         (ins, m, guard.prompt(), cm, cb)

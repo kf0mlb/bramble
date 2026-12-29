@@ -25,7 +25,7 @@ use bramble_services::{ConfirmTracker, ServiceManager};
 use bramble_services::ntp::NtpSnapshot;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use rustyline::completion::Completer;
+use rustyline::completion::{Completer, Pair};
 use rustyline::config::CompletionType;
 use rustyline::error::ReadlineError;
 use rustyline::highlight::{CmdKind, Highlighter};
@@ -2167,7 +2167,15 @@ impl Highlighter for BrambleHelper {
             .expect("complete prefix lock")
             .clone();
         let guard = self.state.lock().expect("shell state lock");
-        Cow::Owned(highlight::highlight_candidate(&guard, &prefix, candidate))
+        // Candidate display strings may include an aligned description (`name    desc`).
+        // Highlight only the leading token so descriptions stay neutral like `?` help.
+        if let Some(ws_idx) = candidate.find(|c: char| c.is_ascii_whitespace()) {
+            let (tok, rest) = candidate.split_at(ws_idx);
+            let colored = highlight::highlight_candidate(&guard, &prefix, tok);
+            Cow::Owned(format!("{colored}{rest}"))
+        } else {
+            Cow::Owned(highlight::highlight_candidate(&guard, &prefix, candidate))
+        }
     }
 
     fn highlight_char(&self, _line: &str, _pos: usize, kind: CmdKind) -> bool {
@@ -2177,14 +2185,14 @@ impl Highlighter for BrambleHelper {
 impl Validator for BrambleHelper {}
 
 impl Completer for BrambleHelper {
-    type Candidate = String;
+    type Candidate = Pair;
 
     fn complete(
         &self,
         line: &str,
         pos: usize,
         _ctx: &Context<'_>,
-    ) -> rustyline::Result<(usize, Vec<String>)> {
+    ) -> rustyline::Result<(usize, Vec<Pair>)> {
         let before = &line[..pos];
         if let Ok(mut last) = self.last_complete_prefix.lock() {
             *last = before.to_owned();
@@ -2216,18 +2224,23 @@ impl Completer for BrambleHelper {
                 return Ok((
                     start,
                     vec![
-                        opts[0].name.clone(),
-                        format!("-- {}", opts[0].description),
+                        Pair {
+                            display: format!("{:<16}  {}", opts[0].name, opts[0].description),
+                            replacement: String::new(),
+                        },
+                        Pair {
+                            display: String::new(),
+                            replacement: String::new(),
+                        },
                     ],
                 ));
             }
-            let matches = opts
+            let matches: Vec<PathOption> = opts
                 .into_iter()
                 .filter(|o| !(o.name.starts_with('<') && o.name.ends_with('>')))
-                .map(|o| o.name)
-                .filter(|opt| opt.starts_with(&current))
+                .filter(|o| o.name.starts_with(&current))
                 .collect();
-            return Ok(finalize_matches(start, matches));
+            return Ok(finalize_pair_matches(start, matches));
         }
 
         let (eff_mode, eff_parts): (Mode, &[String]) =
@@ -2238,21 +2251,68 @@ impl Completer for BrambleHelper {
                 (state.mode, &parts[..])
             };
 
-        let options = static_completions(eff_mode, eff_parts);
-
-        let matches: Vec<String> = options
+        let matches: Vec<PathOption> = static_completion_options(&state, eff_mode, eff_parts)
             .into_iter()
-            .filter(|opt| opt.starts_with(&current))
+            .filter(|o| o.name.starts_with(&current))
             .collect();
-        Ok(finalize_matches(start, matches))
+        Ok(finalize_pair_matches(start, matches))
     }
 }
 
-fn finalize_matches(start: usize, mut matches: Vec<String>) -> (usize, Vec<String>) {
+fn finalize_pair_matches(start: usize, matches: Vec<PathOption>) -> (usize, Vec<Pair>) {
     if matches.len() == 1 {
-        matches[0].push(' ');
+        let m = &matches[0];
+        return (
+            start,
+            vec![Pair {
+                display: m.name.clone(),
+                replacement: format!("{} ", m.name),
+            }],
+        );
     }
-    (start, matches)
+    let width = matches.iter().map(|m| m.name.len()).max().unwrap_or(0).max(12);
+    let pairs = matches
+        .into_iter()
+        .map(|m| {
+            let display = if m.description.is_empty() {
+                m.name.clone()
+            } else {
+                format!("{:<width$}  {}", m.name, m.description)
+            };
+            Pair {
+                display,
+                replacement: m.name,
+            }
+        })
+        .collect();
+    (start, pairs)
+}
+
+/// Pair each candidate from [`static_completions`] with its `?` contextual-help description.
+pub(crate) fn static_completion_options(
+    state: &ShellState,
+    eff_mode: Mode,
+    eff_parts: &[String],
+) -> Vec<PathOption> {
+    let help = state.contextual_help_in(eff_mode, eff_parts);
+    let mut descs = std::collections::HashMap::new();
+    for line in help.lines() {
+        let trimmed = line.trim();
+        if let Some((name, rest)) = trimmed.split_once("  ") {
+            let name = name.trim();
+            let desc = rest.trim();
+            if !name.is_empty() && !desc.is_empty() {
+                descs.entry(name.to_owned()).or_insert_with(|| desc.to_owned());
+            }
+        }
+    }
+    static_completions(eff_mode, eff_parts)
+        .into_iter()
+        .map(|name| {
+            let description = descs.get(&name).cloned().unwrap_or_default();
+            PathOption { name, description }
+        })
+        .collect()
 }
 
 /// Tab-completion candidates for everything that is *not* a configuration path.
