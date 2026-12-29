@@ -193,9 +193,9 @@ Verify with `show mdns` and `show ssdp`.
 
 ## 5.6 Telemetry & Management API (`snmp`, `metrics`, `api`)
 
-- **SNMPv2c/v3 (`service snmp`):** Read-only (`ro`) agent on UDP `161`. Supports `community <name> network <cidr>` and `v3 user <name>` with `auth type <sha256|sha1>` + `privacy type <aes128|none>` (passwords must be >= 8 characters). Verify with `show snmp`.
+- **SNMPv2c/v3 (`service snmp`):** Read-only (`ro`) agent on UDP `161`. Supports `community <name> network <cidr>` and `v3 user <name>` with `auth type <sha256|sha1>` + `privacy type <aes128|none>` (passwords must be >= 8 characters). Community strings and v3 credentials are redacted on all read paths (`show configuration`, `show configuration commands`, audit logs, and REST API). Verify with `show snmp`.
 - **Prometheus (`service metrics`):** Exposes `/metrics` on `listen-address` (optional) and `port` (default `9100`). Enable with `set service metrics enable true`. Verify with `show metrics`.
-- **REST/WebSocket API & Web UI (`service api`):** Serves the Web UI (including 1:1 config modals, Firewall Zone Matrix, `.pcap` capture, and A/B `.tar.gz` firmware upload/reboot controls) and `/api/v1` + `/api/v1/ws` on `port` (default `8080`). Enable with `set service api enable true`. Verify with `show api`.
+- **REST/WebSocket API & Web UI (`service api`):** Serves the Web UI (including 1:1 config modals, Firewall Zone Matrix, `.pcap` capture, and A/B `.tar.gz` firmware upload/reboot controls) and `/api/v1` + `/api/v1/ws` on `port` (default `8080`). Serves **HTTPS by default** (ACMEv2 → static `tls cert`/`key` → persistent `/config/tls/` self-signed ECDSA P-256 cert; pass `set service api allow-insecure-http true` for plain HTTP). Enable with `set service api enable true`. Verify with `show api`.
 - **ACME / Let's Encrypt TLS (`service api acme`):** Pure-Rust ACMEv2 client (`RFC 8555` / `RFC 8737`) supporting `http-01`, `dns-01` (Cloudflare, DuckDNS, and generic webhook, with wildcard certificate support), and `tls-alpn-01` (`acme-tls/1`). Certificates and keys persist under `/config/acme` (`0700`/`0600`). Verify with `show acme`, and see the full [ACME Guide](../ACME.md).
 
 ---

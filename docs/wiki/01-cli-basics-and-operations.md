@@ -175,6 +175,8 @@ On the local console, long output automatically pauses at `-- More -- (Space: pa
 | `show system status` | — | Snapshot of CPU usage, memory, disk usage, and per-interface RX/TX counters. |
 | `show system image` | — | Shows active A/B boot slot, running OS version, and whether a pending upgrade is armed. |
 | `show system commit` | `commits` | Lists rollback revision IDs (`Rev`) and `Committed At` timestamps. |
+| `show system audit [n]` | — | Prints the last `n` entries from `/config/audit.jsonl` (user, source, action, revision, redacted diff). |
+| `show system auth-lockouts` | — | Lists active SSH/API authentication IP lockouts and failure counts. |
 | `show interfaces` | `int` | Table of live kernel interfaces: `Interface \| State \| MAC \| Addresses`. |
 | `show ip address` | `addr` | Same live interface address table as `show interfaces`. |
 | `show routes` / `show ip route` | `route` / `ro` | Live kernel routing table: `Prefix \| Next-Hop \| Interface \| Source`. |
@@ -182,7 +184,9 @@ On the local console, long output automatically pauses at `-- More -- (Space: pa
 | `show firewall statistics` | `stats` | Per-rule `nf_tables` hit counters: `From \| To \| Rule \| Action \| Packets \| Bytes \| Log \| Description`. |
 | `show firewall edl` | `edls` | Loaded External Dynamic Lists: `Name \| IPs \| CIDRs \| Last Refresh`. |
 | `show firewall geoip` | — | Loaded GeoIP/ASN sets: `Name \| Prefixes \| Targets \| Last Refresh`. |
+| `show firewall port-knocking` | — | Staged port-knocking profiles, in-progress stages, and active unlocked IPs. |
 | `show conntrack` | `ct` | Active kernel connection tracking sessions (`/proc/net/nf_conntrack`, Linux-only). |
+| `show conntrack-sync` | — | VRRP conntrack state replication interface, peer, v3 encryption status, and TX/RX counters. |
 | `show dhcp leases` | — | Active DHCPv4 leases: `IP \| MAC \| Hostname`. |
 | `show dns blocklist` | — | DNS sinkhole stats: `Blocked domains`, `Blocked queries`, `Blocklist URLs`, `Last refresh`. |
 | `show qos` | — | SQM/CAKE QoS shaping status per interface. |
@@ -269,9 +273,12 @@ bramble> monitor traffic eth0 port 443
 
 - **`clear dhcp leases [all | <ip|mac>]`**: Evicts all or matching active DHCPv4 leases (`Cleared <n> DHCP lease(s).`).
 - **`clear firewall statistics`** (aliases `fw`, `stats`): Resets `nf_tables` per-rule packet/byte counters (`Cleared firewall statistics.`).
+- **`clear firewall port-knocking [profile]`**: Immediately revokes active unlocked IPs across all or a specific port-knocking profile.
+- **`clear system auth-lockouts [<ip>]`**: Clears active SSH/API authentication IP lockouts (all IPs or a specific `<ip>`).
 - **`clear log`**: Empties the in-memory syslog ring buffer (`Cleared <n> log entry(ies).`).
+- **`passwd <new-password>`**: Rotates the current user's password (minimum 8 characters); required on first login when `must_change_password` is set on a seeded account.
 - **`backup config <url|file> [passphrase <secret>] [username <user> password <pass> | token <bearer>]`**: Exports running config JSON to a local file or HTTPS/WebDAV URL. Passing `passphrase` encrypts the payload with Argon2 + ChaCha20-Poly1305.
 - **`restore config <url|file> [passphrase <secret>] [username <user> password <pass> | token <bearer>]`**: Downloads/reads a backup, commits it, reconciles the dataplane and services, and saves to `/config/running.json`.
-- **`update system image <url|file> [sha256 <digest>] [allow-insecure-transport]`**: Flashes a `.tar.gz` OS upgrade bundle to the inactive A/B slot without touching `/config`. On next `reboot`, an automatic rollback watchdog verifies boot health. `sha256` pins the whole archive against a digest you obtained out of band — the only check here that detects substitution; `allow-insecure-transport` permits a plaintext `http://` source, which is refused by default. See [Upgrades & Recovery](09-upgrades-and-recovery.md).
+- **`update system image <url|file> [sha256 <digest>] [allow-insecure-transport] [allow-unsigned]`**: Flashes a `.tar.gz` OS upgrade bundle to the inactive A/B slot without touching `/config`. Verifies the bundle's Ed25519 `manifest.sig` against embedded release keys by default (`allow-unsigned` overrides for local dev builds); `sha256` pins the whole archive against an out-of-band digest; `allow-insecure-transport` permits plaintext `http://`. On next `reboot`, an automatic rollback watchdog verifies boot health. See [Upgrades & Recovery](09-upgrades-and-recovery.md).
 - **`generate wireguard keypair`**: Generates a fresh X25519 private/public keypair for WireGuard interfaces.
 - **`reboot`** / **`poweroff`**: Syncs filesystems and reboots or powers off the appliance (Linux-only).

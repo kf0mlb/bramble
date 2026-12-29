@@ -239,10 +239,8 @@ An upgrade writes the new kernel and initramfs into the **inactive** slot, point
 
 This gives automatic rollback from a kernel or initramfs that boots but hangs, and from one that panics early.
 
-> [!CAUTION]
-> Update bundles are **not signed**. A bundle must now carry `manifest.json` with both `vmlinuz_sha256` and `initramfs_sha256`, and a missing manifest or a missing digest is rejected rather than flashed — but the manifest travels inside the tarball it attests to, so this proves internal consistency, not authenticity. An attacker who substitutes the bundle substitutes the manifest with it.
->
-> The one check that does detect substitution is an out-of-band digest you pin yourself: `update system image <url> sha256 <digest>`, using the digest the build publishes alongside the bundle (`bramble-update-x86_64.tar.gz.sha256`). Plaintext `http://` sources are refused unless you add `allow-insecure-transport`. Treat the upgrade channel as trusted-network-only until image signing lands — see [Security & Hardening](13-security-and-hardening.md).
+> [!NOTE]
+> Since **`v0.15.0`**, official release bundles carry an **Ed25519 signature (`manifest.sig`)** over `manifest.json`, verified against the release public key(s) embedded in `brambled`. Missing or invalid signatures, missing `manifest.json`, or mismatched `vmlinuz_sha256` / `initramfs_sha256` digests are rejected unless `allow-unsigned` is explicitly passed for local development builds. You can also pin the whole archive with `sha256 <digest>` for defense in depth. Plaintext `http://` sources are refused unless `allow-insecure-transport` is passed. See [Upgrades & Recovery](09-upgrades-and-recovery.md) and [Security & Hardening](13-security-and-hardening.md).
 
 ---
 
@@ -252,6 +250,8 @@ This gives automatic rollback from a kernel or initramfs that boots but hangs, a
 | :--- | :--- | :--- |
 | Running & saved configuration | `/config/running.json` (ext4, `BRAMBLE_CFG`) | Yes |
 | Rollback revisions (50) | `/config` | Yes |
+| Configuration audit log | `/config/audit.jsonl` | Yes |
+| API TLS & ACME state | `/config/tls/`, `/config/acme/` | Yes |
 | SSH host keys | `/config` (alongside the config file) | Yes |
 | Pending-upgrade markers | `/config/upgrade_pending.json`, `/config/.upgrade_boot_tried` | Yes |
 | Kernel + initramfs, slots A/B | EFI System Partition (`BRAMBLE_EFI`) | Yes |

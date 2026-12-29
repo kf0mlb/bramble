@@ -11,7 +11,7 @@ Bramble is a firewall. A firewall that is vague about its own security posture i
 ## 13.1 Current Posture
 
 > [!IMPORTANT]
-> **Bramble `v0.15.0` is a pre-1.0 release candidate.** Every item in [§13.6 The Bar for 1.0](#136-the-bar-for-10) — default HTTPS management, Ed25519-signed A/B upgrades, forced first-login password rotation, SSH/API IP lockouts, persistent configuration audit log, conntrack-sync v3 encryption, and CI `ip netns` + 22-lab VirtualBox RFC interop testing — is implemented and undergoing live hardware verification ahead of `v1.0.0`.
+> **Bramble `v0.15.1` is a pre-1.0 release candidate.** Every item in [§13.6 The Bar for 1.0](#136-the-bar-for-10) — default HTTPS management, Ed25519-signed A/B upgrades, forced first-login password rotation, SSH/API IP lockouts, persistent configuration audit log, conntrack-sync v3 encryption, and CI `ip netns` + 22-lab VirtualBox RFC interop testing — is implemented and undergoing live hardware verification ahead of `v1.0.0`.
 >
 > Physical-access defenses (UEFI Secure Boot and `/config` encryption at rest) remain post-1.0 items.
 
@@ -81,7 +81,7 @@ Enforcement is server-side at three points: the shell checks the level before di
 
 - SSH accepts password and public-key authentication; both look the account up in the running configuration and reject anything not found.
 - A configuration with **no** accounts rejects every API login. It is a lockout to fix from the console, not an open door. (An earlier build treated it as a free pass.)
-- API tokens are HMAC-SHA256 over `username:pw_fingerprint:expiry` with a 24-hour lifetime: the privilege level is re-read from the running configuration on every request, rotating a user's password immediately invalidates all prior tokens, and `POST /api/v1/auth/logout` revokes the active token server-side.
+- API tokens are HMAC-SHA256 over `username:pw_fingerprint:jti:expiry` with a 24-hour lifetime: the privilege level is re-read from the running configuration on every request, rotating a user's password immediately invalidates all prior tokens, and `POST /api/v1/auth/logout` revokes the active token server-side without colliding with a same-second re-login.
 - Failed SSH and API logins trigger IP lockout (5 failures in 5 minutes → 5-minute lockout, inspectable via `show system auth-lockouts`); physical console logins apply a short progressive 1–5s delay without permanent lockout.
 - The console falls back to an unauthenticated shell when `system login user` is empty, which is how a freshly built image without seeded accounts stays usable.
 
@@ -151,7 +151,7 @@ Always pin the digest. Publish the `.sha256` the build emits somewhere separate 
 ### Monitoring
 
 - Forward syslog off the box: `set system syslog host <ip>`. The local ring buffer is in RAM and does not survive a reboot.
-- Watch for `warning` lines from `ipv6` (stub services), `upgrade` (unpinned flash), and `firewall` (deny-all fallback installed). Each means something is not as configured.
+- Watch for `warning` lines from `upgrade` (unpinned or unsigned flash), `auth` (SSH/API IP lockouts), and `firewall` (deny-all fallback installed). Each means something needs attention.
 
 ---
 
@@ -205,9 +205,9 @@ Bramble is 1.0 — "deploy this at an edge you care about" — when all of the f
 4. **Authentication resists brute force.** Rate limiting and lockout on every entry point, each attempt logged. *(Roadmap 4)*
 5. **Changes are attributable.** Every commit records who, from where, and when. *(Roadmap 5)*
 6. **The kernel path is tested in CI.** The netns harness runs on every push and covers firewall emission, route programming, and NAT. *(Roadmap 6)*
-7. **No feature is a stub in a release build.** Either implemented, or removed from the schema. Today that means IPv6 RA and DHCPv6-PD ship or go. *(see [Feature Status](12-feature-status-and-limitations.md))*
+7. **No feature is a stub in a release build.** Either implemented, or removed from the schema. *(IPv6 RA and DHCPv6-PD shipped in `0.11.0`/`0.13.0`; see [Feature Status](12-feature-status-and-limitations.md).)*
 8. **Configuration and behaviour agree.** `reject` rejects, deleting a route deletes it, `distance` is honoured, and no leaf of the schema is read by nothing. *(Roadmap 7, 8, 12)*
-9. **A conformant OSPF neighbour interoperates.** Full RFC 2328 — LSDB, DR/BDR election, DD exchange, SPF — or OSPF is documented as Bramble-to-Bramble only.
+9. **A conformant OSPF neighbour interoperates.** Full RFC 2328 / RFC 5340 — LSDB, DR/BDR election, DD exchange, SPF, verified against FRR 10.3 and RouterOS 7.
 
 Secure Boot and encryption at rest (roadmap 9 and 10) are explicitly **not** on this list. They defend against physical access, which is a different threat model from the one a 1.0 edge router has to meet, and they can follow.
 

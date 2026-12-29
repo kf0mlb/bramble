@@ -26,7 +26,7 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
    - Address groups, port groups, per-rule logging, hit counters, and rate limiting
    - Security presets: configurable SYN-flood protection (`rate`/`burst`/`scope`), WAN bogon/martian protection, `nf_tables` flowtable offload
    - External Dynamic Lists (EDLs) & GeoIP/ASN prefix sets
-   - FQDN address objects and time-based rule schedules
+   - FQDN address objects, time-based rule schedules, and MikroTik-style staged port knocking (`firewall port-knocking`)
    - Source NAT (masquerade / SNAT), Destination NAT (port forwarding), and Hairpin NAT
 4. **[Routing & High Availability](04-routing-and-ha.md)**
    - Static routes and administrative distance
@@ -80,7 +80,7 @@ This wiki goes beyond a bare command reference: each page explains **how each fe
 ---
 
 > [!IMPORTANT]
-> Bramble **`v0.15.0`** is a pre-1.0 release candidate — all Milestone 15 security controls (default HTTPS management, Ed25519-signed A/B upgrades, forced first-login password rotation, SSH/API IP lockout, persistent audit log, and encrypted conntrack sync) are implemented and undergoing hardware verification ahead of `v1.0.0`. Read [Security & Hardening](13-security-and-hardening.md) and [Feature Status & Known Limitations](12-feature-status-and-limitations.md) for the full threat model and post-1.0 physical-access items.
+> Bramble **`v0.15.1`** is a pre-1.0 release candidate — all Milestone 15 security controls (default HTTPS management, Ed25519-signed A/B upgrades, forced first-login password rotation, SSH/API IP lockout, persistent audit log, and encrypted conntrack sync) are implemented and undergoing hardware verification ahead of `v1.0.0`. Read [Security & Hardening](13-security-and-hardening.md) and [Feature Status & Known Limitations](12-feature-status-and-limitations.md) for the full threat model and post-1.0 physical-access items.
 
 ---
 

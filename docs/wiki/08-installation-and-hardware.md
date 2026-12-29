@@ -143,13 +143,11 @@ The image ships with one seeded account:
 | `admin` | `bramble` |
 
 > [!CAUTION]
-> This password is hard-coded in `image/build_image.sh` and is therefore public. It grants console, SSH, and Web UI/API access at `level admin`. **Change it before connecting the router to any untrusted network:**
+> This password is hard-coded in `image/build_image.sh` and is therefore public. It grants console, SSH, and Web UI/API access at `level admin`. **Since `v0.15.0`, Bramble enforces first-login password rotation** on the seeded `admin` account across console/SSH (`passwd <new-password>`), the REST API (`/api/v1/auth/change-password`), and the Web UI before any other command or route is permitted. Still, change it before connecting the router to any untrusted network:
 > ```
-> bramble# set system login user admin password <new-password>
-> bramble# commit
-> bramble# save
+> bramble> passwd <new-password>
 > ```
-> Bramble does not currently force a password change on first login.
+> Or in configuration mode (`set system login user admin password <new-password>` + `commit` + `save`).
 
 Accounts carry a privilege level — `admin`, `operator`, or `read-only`. An account created without one is `admin`, which is what every account was before levels existed. Give day-to-day and monitoring accounts a lower level:
 

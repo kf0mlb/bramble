@@ -469,8 +469,7 @@ bramble# set service conntrack-sync secret <same-on-both-nodes>
 bramble# commit
 ```
 
-Check with `show conntrack-sync`. Its `auth` line reads `HMAC-SHA256 (shared secret set)` when the
-stream is protected.
+Check with `show conntrack-sync`. Its `auth` line reads `ChaCha20-Poly1305 AEAD (v3 encrypted)` when a shared `secret` is configured.
 
 Each batch carries a timestamp and an HMAC-SHA256 over its contents. A receiver drops anything that
 does not come from `peer-address`, does not verify against the secret, or is more than 30 seconds

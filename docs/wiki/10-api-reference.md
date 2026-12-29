@@ -43,7 +43,7 @@ Content-Type: application/json
 { "token": "eyJ….AbC…", "username": "admin", "level": "admin" }
 ```
 
-The token is an HMAC-SHA256 bearer token over `username:pw_fingerprint:expiry`, valid for **24 hours**. Because it binds to a fingerprint of the account's current password hash, rotating a password immediately invalidates all previously issued tokens, and `POST /api/v1/auth/logout` revokes the active token server-side. Send it on every other request:
+The token is an HMAC-SHA256 bearer token over `username:pw_fingerprint:jti:expiry`, valid for **24 hours**. Because it binds to a fingerprint of the account's current password hash and carries a unique random 8-byte `jti` nonce, rotating a password immediately invalidates all previously issued tokens, and `POST /api/v1/auth/logout` revokes the active token server-side without colliding with an immediate re-login. Send it on every other request:
 
 ```
 Authorization: Bearer <token>
