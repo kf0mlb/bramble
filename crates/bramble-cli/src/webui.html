@@ -3609,20 +3609,23 @@ function openAcmeModal() {
 }
 
 function openUserModal(u = '') {
-  const cur = (cand && cand.config && cand.config.system && cand.config.system.login
-    && cand.config.system.login.user && cand.config.system.login.user[u]) || null;
+  const cur = u ? ((window._sysCfg?.login?.user || {})[u] || null) : null;
   const body = fld('Username', 'm-usr-n', u, 'admin') + fld('Password (plaintext)', 'm-usr-p', '', '(unchanged or new password)')
     + selFld('Privilege Level', 'm-usr-l', (cur && cur.level) || 'admin', [
         ['admin', 'admin - full control'],
         ['operator', 'operator - diagnostics and backups'],
         ['read-only', 'read-only - show commands only'],
       ])
+    + chkFld('Force Password Change on Next Login', 'm-usr-mcp', !!(cur && cur.must_change_password))
     + fld('Add SSH Public Key', 'm-usr-k', '', 'ssh-ed25519 AAAA...', 'full');
   openFormModal(u ? `Edit User ${u}` : 'Add Login User', body, async () => {
     const name = val('m-usr-n'), pwd = val('m-usr-p'), key = val('m-usr-k'), lvl = val('m-usr-l');
+    const mcp = document.getElementById('m-usr-mcp')?.checked;
     if (!name) throw new Error('Username required');
     if (pwd) await stageSetPath(['system', 'login', 'user', name, 'password', pwd], true);
     if (lvl) await stageSetPath(['system', 'login', 'user', name, 'level', lvl], true);
+    if (mcp) await stageSetPath(['system', 'login', 'user', name, 'must-change-password', 'true'], true);
+    else if (cur && cur.must_change_password && !pwd) await stageSetPath(['system', 'login', 'user', name, 'must-change-password', 'false'], true);
     if (key) await stageSetPath(['system', 'login', 'user', name, 'ssh-key', key], true);
     toast(`Staged user ${name}`);
     await renderTab();

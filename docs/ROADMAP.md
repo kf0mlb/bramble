@@ -185,3 +185,4 @@ Every protocol and service implemented in Bramble must conform to its governing 
 | **0.15.4** | Web UI EDL / GeoIP / FQDN in-place edit fixes (delete old entry on rename/edit) and GeoIP `Refresh Hours` column + modal field. |
 | **0.15.5** | Console (`rustyline`) and SSH `Tab` completion now displays aligned, syntax-highlighted option descriptions matching `?` help. |
 | **0.15.6** | Fix `CompletionOption` owned description type for Console & SSH `Tab` completion build (`acb425b`). |
+| **0.15.7** | Fix Web UI `openUserModal` `ReferenceError: cand is not defined` (Add/Edit User) and add `Force Password Change on Next Login` toggle. |
