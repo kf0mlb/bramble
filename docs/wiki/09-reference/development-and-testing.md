@@ -8,7 +8,7 @@ How to build Bramble, what the test suite does and does not cover, and the one t
 
 ---
 
-## 11.1 Workspace Layout
+## Workspace Layout
 
 Five crates, Rust edition 2024:
 
@@ -30,7 +30,7 @@ If you find yourself reaching for `Command::new("nft")`, that is the signal to g
 
 ---
 
-## 11.2 Building
+## Building
 
 ```sh
 cargo build --workspace
@@ -55,11 +55,11 @@ The script builds a musl sysroot under `target/musl-sysroot/`, compiles `libmnl`
 
 ### Full image
 
-See [Installation & Hardware Requirements](../01-getting-started/installation-and-hardware.md#83-building-the-image).
+See [Installation & Hardware Requirements](../01-getting-started/installation-and-hardware.md#building-the-image).
 
 ---
 
-## 11.3 The Cross-Platform Trap
+## The Cross-Platform Trap
 
 > [!CAUTION]
 > **On Windows and macOS, `cargo test --workspace` passes without compiling most of the dataplane.** Everything kernel-facing is behind `#[cfg(target_os = "linux")]`, so a green local run says nothing about whether the Linux code even parses. A change to `crates/bramble-dataplane/src/linux/` that does not compile will look completely fine locally and fail in CI.
@@ -83,7 +83,7 @@ Run both. The per-crate run is the one that catches it.
 
 ---
 
-## 11.4 What the Tests Cover
+## What the Tests Cover
 
 | Layer | Coverage | Where |
 | :--- | :--- | :--- |
@@ -118,7 +118,7 @@ Boots the built image with OVMF and two `virtio-net-pci` NICs. This is the close
 
 ---
 
-## 11.5 Continuous Integration
+## Continuous Integration
 
 `.github/workflows/ci.yml` runs on push and PR to `master` (all jobs carry a 20-minute timeout):
 
@@ -132,7 +132,7 @@ Boots the built image with OVMF and two `virtio-net-pci` NICs. This is the close
 
 ---
 
-## 11.6 Adding a Configuration Feature
+## Adding a Configuration Feature
 
 A configuration feature is not done until it exists in all of these. Skipping one produces a setting you can `set` but not see, or see but not complete, or configure in the CLI but not the Web UI.
 
@@ -154,7 +154,7 @@ A new secret-bearing field needs one more step: add it to `Config::redacted()` i
 
 ---
 
-## 11.7 Concurrency Rules
+## Concurrency Rules
 
 Two mistakes account for most of the runtime failures in service code.
 
@@ -176,7 +176,7 @@ bramble_dataplane::install_dynamic_route_async(&prefix, gw, RTPROT_BGP).await
 
 ---
 
-## 11.8 Shell Notes
+## Shell Notes
 
 In PowerShell, chain commands with `; if ($?) { … }` — `&&` is a parser error in Windows PowerShell 5.1:
 
@@ -186,7 +186,7 @@ cargo test -p bramble-config; if ($?) { cargo test --workspace }
 
 ---
 
-## 11.9 Further Reading
+## Further Reading
 
 - [Architecture & Internals](architecture-and-internals.md) — crate boundaries and the reconcile pipeline
 - [Feature Status & Known Limitations](feature-status-and-limitations.md) — what is unfinished and where

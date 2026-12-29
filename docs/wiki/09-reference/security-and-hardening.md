@@ -8,14 +8,14 @@ Bramble is a firewall. A firewall that is vague about its own security posture i
 
 ---
 
-## 13.1 Current Posture
+## Current Posture
 
 > [!IMPORTANT]
-> **Bramble `v0.15.1` is a pre-1.0 release candidate.** Every item in [§13.6 The Bar for 1.0](#136-the-bar-for-10) — default HTTPS management, Ed25519-signed A/B upgrades, forced first-login password rotation, SSH/API IP lockouts, persistent configuration audit log, conntrack-sync v3 encryption, and CI `ip netns` + 22-lab VirtualBox RFC interop testing — is implemented and undergoing live hardware verification ahead of `v1.0.0`.
+> **Bramble `v0.15.1` is a pre-1.0 release candidate.** Every item in [The Bar for 1.0](#the-bar-for-10) — default HTTPS management, Ed25519-signed A/B upgrades, forced first-login password rotation, SSH/API IP lockouts, persistent configuration audit log, conntrack-sync v3 encryption, and CI `ip netns` + 22-lab VirtualBox RFC interop testing — is implemented and undergoing live hardware verification ahead of `v1.0.0`.
 >
 > Physical-access defenses (UEFI Secure Boot and `/config` encryption at rest) remain post-1.0 items.
 
-Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
+Production capability is the goal. [The Bar for 1.0](#the-bar-for-10) states the bar.
 
 ### What is solid
 
@@ -27,7 +27,7 @@ Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
 - **Privilege levels** enforced server-side on the CLI, SSH, and every API route.
 - **IPsec peers are authenticated before an SA exists.** The peer's `AUTH` payload is recomputed from the configured pre-shared secret and compared in constant time, and `remote-id`, when set, must match the identity presented. Failure tears the half-open SA down rather than installing kernel state. See the note below.
 - **SNMPv3 enforces the configured security level.** The user's configured level is the floor; a request that clears the auth or privacy flags to skip those checks is dropped rather than served.
-- **Settings that are not implemented are refused at `commit`**, rather than stored and rendered back while the code ignores them — so `show configuration` describes what the box does. IPsec is where this bit hardest: see [Feature Status §12.5](feature-status-and-limitations.md#125-ipsec).
+- **Settings that are not implemented are refused at `commit`**, rather than stored and rendered back while the code ignores them — so `show configuration` describes what the box does. IPsec is where this bit hardest: see [Feature Status — IPsec](feature-status-and-limitations.md#ipsec).
 
 > **Two authentication bypasses were fixed during the December 2026 review.** Before it, the
 > IKEv2 handler never read the peer's `AUTH` payload, so any host that could complete the
@@ -50,7 +50,7 @@ Production capability is the goal. [§13.6](#136-the-bar-for-10) states the bar.
 
 ---
 
-## 13.2 Privilege Levels
+## Privilege Levels
 
 Every local account carries a level. The levels are a strict ladder — each includes everything below it.
 
@@ -87,7 +87,7 @@ Enforcement is server-side at three points: the shell checks the level before di
 
 ---
 
-## 13.3 Hardening a Deployment
+## Hardening a Deployment
 
 Work through this list on any box that faces a network you do not control.
 
@@ -155,7 +155,7 @@ Always pin the digest. Publish the `.sha256` the build emits somewhere separate 
 
 ---
 
-## 13.4 Threat Model
+## Threat Model
 
 **In scope** — what Bramble is built to resist:
 
@@ -173,7 +173,7 @@ Always pin the digest. Publish the `.sha256` the build emits somewhere separate 
 
 ---
 
-## 13.5 Hardening Roadmap
+## Hardening Roadmap
 
 | # | Work | Status |
 | :--- | :--- | :--- |
@@ -195,7 +195,7 @@ Always pin the digest. Publish the `.sha256` the build emits somewhere separate 
 
 ---
 
-## 13.6 The Bar for 1.0
+## The Bar for 1.0
 
 Bramble is 1.0 — "deploy this at an edge you care about" — when all of the following are true:
 
@@ -213,7 +213,7 @@ Secure Boot and encryption at rest (roadmap 9 and 10) are explicitly **not** on 
 
 ---
 
-## 13.7 Further Reading
+## Further Reading
 
 - [Feature Status & Known Limitations](feature-status-and-limitations.md) — the per-feature detail behind this page
 - [Upgrades & Recovery](../01-getting-started/upgrades-and-recovery.md) — exactly what bundle verification does and does not prove

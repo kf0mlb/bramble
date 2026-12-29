@@ -16,21 +16,21 @@ What actually works, what works partially, and what is configurable but inert. T
 
 ---
 
-## 12.1 Summary Table
+## Summary Table
 
 | Area | Status | Notes |
 | :--- | :--- | :--- |
 | Transactional config (`set`/`commit`/`rollback`/`commit-confirm`) | Complete | 50 revisions retained; cross-session `commit-confirm` across CLI, SSH, and Web UI; RouterOS-style live syntax highlighting |
 | Privilege levels (`admin` / `operator` / `read-only`) | Complete | Enforced in CLI, SSH, and API |
-| Zone-based firewall | Complete | Single-transaction apply; see [§12.2](#122-firewall) for `reject` |
+| Zone-based firewall | Complete | Single-transaction apply; see [Firewall](#firewall) for `reject` |
 | Source NAT / masquerade | Complete | |
 | Destination NAT + hairpin | Complete | |
 | EDL / GeoIP prefix sets | Complete | Dual-stack IPv4/IPv6 sets; per-rule counters attach to the final verdict rule |
-| Firewall address / port groups | Complete | Expanded at plan time; see [§12.2](#122-firewall) |
+| Firewall address / port groups | Complete | Expanded at plan time; see [Firewall](#firewall) |
 | DHCPv4 server & client | Complete | |
 | DNS forwarder + blocklists | Complete | |
 | WireGuard | Complete | |
-| IPsec site-to-site | Complete (IKEv2) | IKEv2 (RFC 7296) with `CREATE_CHILD_SA` rekeying, PFS, multi-proposal, multiple tunnels per peer; DH groups 19, 20, 31 only; see [§12.5](#125-ipsec) |
+| IPsec site-to-site | Complete (IKEv2) | IKEv2 (RFC 7296) with `CREATE_CHILD_SA` rekeying, PFS, multi-proposal, multiple tunnels per peer; DH groups 19, 20, 31 only; see [IPsec](#ipsec) |
 | Static routes | Complete | `distance` is programmed; routes are withdrawn on delete |
 | Policy-Based Routing | Complete | Dual-stack IPv4 (`ip rule`) and IPv6 (`ip -6 rule`) since 0.13.0 |
 | ECMP weighted multipath | Complete | Withdrawn on delete |
@@ -64,7 +64,7 @@ What actually works, what works partially, and what is configurable but inert. T
 
 ---
 
-## 12.2 Firewall
+## Firewall
 
 ### Port matching now requires a protocol
 
@@ -96,11 +96,11 @@ Name your internet-facing zone `wan`. A zone called `internet` or `uplink` will 
 
 ### Flowtable offload weakens the apply guarantee
 
-Normally the whole ruleset is one `nf_tables` transaction — applied wholesale or rejected wholesale, with no unfiltered window. Flowtable offload cannot be done inside that transaction, so enabling it reintroduces a two-transaction apply. If the second transaction fails, a deny-all fallback is installed and the commit reports it. See [Architecture & Internals §7.5](architecture-and-internals.md).
+Normally the whole ruleset is one `nf_tables` transaction — applied wholesale or rejected wholesale, with no unfiltered window. Flowtable offload cannot be done inside that transaction, so enabling it reintroduces a two-transaction apply. If the second transaction fails, a deny-all fallback is installed and the commit reports it. See [Architecture & Internals](architecture-and-internals.md#dataplane-reconciliation--inet-bramble).
 
 ---
 
-## 12.3 IPv6
+## IPv6
 
 Router Advertisement (RFC 4861, RFC 8106 RDNSS) and the DHCPv6-PD client (RFC 8415) are implemented and transmit: RAs are sent on configured interfaces, and the PD client runs Solicit / Request / Renew / Rebind and delegates sub-prefixes to LAN interfaces. `show ipv6 dhcpv6-pd` populates once a lease is held.
 
@@ -111,7 +111,7 @@ Static IPv6 addressing, IPv6 firewall rules (the `inet` table is dual-stack), IP
 
 ---
 
-## 12.4 Routing
+## Routing
 
 ### OSPFv2
 
@@ -141,7 +141,7 @@ Dual-stack IPv4 (`ip -4 rule`) and IPv6 (`ip -6 rule`) since 0.13.0; mixed-famil
 
 ---
 
-## 12.5 IPsec
+## IPsec
 
 Bramble implements RFC 7296 **IKEv2** with `IKE_SA_INIT`, `IKE_AUTH` PSK verification,
 multi-proposal negotiation, `CREATE_CHILD_SA` soft-rekeying (at 80% of `lifetime` for both
@@ -172,11 +172,11 @@ configured lifetime and deletes superseded kernel XFRM SAs after replacement.
 
 The peer's `AUTH` payload is verified against the configured pre-shared secret before any SA is
 installed, and `authentication remote-id`, when set, must match the identity the peer presents.
-This was not previously the case — see [§12.6](#126-security).
+This was not previously the case — see [Security](#security).
 
 ---
 
-## 12.6 Security
+## Security
 
 Covered in full in [Security & Hardening](security-and-hardening.md). Since **`v0.15.0`**, all Milestone 15 production-readiness controls are in place:
 
@@ -186,7 +186,7 @@ Covered in full in [Security & Hardening](security-and-hardening.md). Since **`v
 - **Auth rate limiting & lockout + audit log:** Progressive 1–5s delay on physical console (no permanent lockout), IP lockout on SSH and REST API (`show/clear system auth-lockouts`), and persistent per-commit/rollback attribution in `/config/audit.jsonl` + RFC 5424 syslog (`show system audit`).
 - **Conntrack sync v3 encryption:** Encrypted and authenticated with ChaCha20-Poly1305 by default (`service conntrack-sync encryption enable|disable`).
 - **All stored credentials redacted** on read paths, including SNMP v1/v2c community strings (`<redacted-N>`).
-- **Physical-access items (post-1.0):** Secure Boot and `/config` encryption at rest remain out of scope for 1.0 (see [§13.4](security-and-hardening.md#134-threat-model)).
+- **Physical-access items (post-1.0):** Secure Boot and `/config` encryption at rest remain out of scope for 1.0 (see [Threat Model](security-and-hardening.md#threat-model)).
 
 Two authentication bypasses were found and fixed while writing this page. Both are worth knowing
 about if you ran an earlier build:
@@ -196,7 +196,7 @@ about if you ran an earlier build:
 
 ---
 
-## 12.7 Known Defects
+## Known Defects
 
 Each is a setting the CLI accepts, renders and completes, or output the box produces, that does
 not match what actually happens. The 0.11.6 list was cleared in 0.12.0; what follows is what is
@@ -236,17 +236,17 @@ Listed here because the previous release documented them as current behaviour.
 - **ACME state did not survive a reboot.** `state_dir` now defaults to `/config/acme`, the only
   partition that persists. The account key and `key.pem` are written `0600` into a `0700`
   directory instead of world-readable.
-- **Conntrack sync accepted entries from anyone.** See §13 — it is now authenticated.
+- **Conntrack sync accepted entries from anyone.** See [Security & Hardening](security-and-hardening.md) — it is now authenticated.
 - **FQDN address objects kept only `A` records**, so a dual-stack host matched a rule over IPv4
   and walked past it over IPv6. `AAAA` records are now kept. The same fix covers external
   dynamic lists, whose parser discarded every IPv6 line.
 - **The schema-reader CI check could not catch any of this.** It matched field names across the
   whole codebase, so a field declared on three structs and read on two passed. It is
-  struct-aware now; see §12.8.
+  struct-aware now; see [Testing Gaps](#testing-gaps).
 
 ---
 
-## 12.8 Testing Gaps
+## Testing Gaps
 
 `scripts/check_schema_readers.py` runs in CI and fails the build when a field in
 `schema.rs` has no reader outside `bramble-config` — the guard against settings that are
@@ -266,7 +266,7 @@ No unit test touches the kernel. Netlink programming, firewall emission, and ser
 
 ---
 
-## 12.9 Further Reading
+## Further Reading
 
 - [Security & Hardening](security-and-hardening.md) — threat model and the bar for 1.0
 - [Architecture & Internals](architecture-and-internals.md)

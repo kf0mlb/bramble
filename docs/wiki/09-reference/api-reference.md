@@ -8,7 +8,7 @@
 
 ---
 
-## 10.1 Enabling the Listener
+## Enabling the Listener
 
 ```
 bramble# set service api enable true
@@ -30,7 +30,7 @@ bramble# commit
 
 ---
 
-## 10.2 Authentication
+## Authentication
 
 ```http
 POST /api/v1/auth/login
@@ -61,7 +61,7 @@ A `token=<token>` query parameter is accepted as well, for the WebSocket endpoin
 
 ---
 
-## 10.3 Privilege Levels per Route
+## Privilege Levels per Route
 
 | Level | Routes |
 | :--- | :--- |
@@ -73,7 +73,7 @@ Anything not listed defaults to `admin`, so a route added later is locked down u
 
 ---
 
-## 10.4 Configuration
+## Configuration
 
 | Method | Path | Level | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -118,7 +118,7 @@ Neither call applies anything. `POST /api/v1/config/commit` validates the whole 
 
 ---
 
-## 10.5 Operational State
+## Operational State
 
 All `read-only`, all `GET`.
 
@@ -144,7 +144,7 @@ All `read-only`, all `GET`.
 
 ---
 
-## 10.6 Actions & Tools
+## Actions & Tools
 
 | Method | Path | Level | Body |
 | :--- | :--- | :--- | :--- |
@@ -167,7 +167,7 @@ All `read-only`, all `GET`.
 
 ---
 
-## 10.7 WebSocket Telemetry
+## WebSocket Telemetry
 
 ```
 GET /api/v1/ws?token=<token>
@@ -179,7 +179,7 @@ Requires `read-only`. The server replies `101 Switching Protocols` and then push
 
 ---
 
-## 10.8 Errors and CORS
+## Errors and CORS
 
 Errors are `{ "error": "<message>" }` with the matching HTTP status: `400` malformed body, `401` authentication, `403` privilege, `404` unknown route, `500` internal.
 
@@ -187,7 +187,7 @@ Errors are `{ "error": "<message>" }` with the matching HTTP status: `400` malfo
 
 ---
 
-## 10.9 Further Reading
+## Further Reading
 
 - [Services & VPN](../07-services/dhcp.md) — `service api` configuration in context
 - [Security & Hardening](security-and-hardening.md) — why the API is management-network-only today
