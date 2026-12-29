@@ -5,9 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bramble_config::{
-    ConfigStore, PathOption, UserLevel, complete_path_options, verify_password,
-};
+use bramble_config::{ConfigStore, UserLevel, complete_path_options, verify_password};
 use bramble_services::ServiceManager;
 use rand_core::OsRng;
 use russh::keys::ssh_key::LineEnding;
@@ -155,7 +153,7 @@ impl BrambleSshHandler {
     }
 }
 
-fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<PathOption>) {
+fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<crate::CompletionOption>) {
     let ends_with_space = buf.ends_with(char::is_whitespace);
     let mut parts: Vec<String> = buf.split_whitespace().map(str::to_owned).collect();
     let current = if ends_with_space {
@@ -171,7 +169,7 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<PathOptio
             (shell.mode, &parts[..])
         };
 
-    let options: Vec<PathOption> = match (eff_mode, eff_parts.first().map(String::as_str)) {
+    let options: Vec<crate::CompletionOption> = match (eff_mode, eff_parts.first().map(String::as_str)) {
         // Configuration paths need the candidate config, so they stay here; every other
         // completion comes from the table the console completer also uses.
         (Mode::Configuration, Some("set" | "delete" | "del" | "edit" | "show" | "sh")) => {
@@ -184,16 +182,20 @@ fn ssh_complete(shell: &ShellState, buf: &str) -> (Option<String>, Vec<PathOptio
                 && opts[0].name.starts_with('<')
                 && opts[0].name.ends_with('>')
             {
-                return (None, opts);
+                return (
+                    None,
+                    opts.into_iter().map(crate::CompletionOption::from).collect(),
+                );
             }
             opts.into_iter()
                 .filter(|o| !(o.name.starts_with('<') && o.name.ends_with('>')))
+                .map(crate::CompletionOption::from)
                 .collect()
         }
         _ => crate::static_completion_options(shell, eff_mode, eff_parts),
     };
 
-    let matches: Vec<PathOption> = options
+    let matches: Vec<crate::CompletionOption> = options
         .into_iter()
         .filter(|o| o.name.starts_with(&current))
         .collect();

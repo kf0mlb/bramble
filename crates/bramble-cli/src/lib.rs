@@ -2235,10 +2235,11 @@ impl Completer for BrambleHelper {
                     ],
                 ));
             }
-            let matches: Vec<PathOption> = opts
+            let matches: Vec<CompletionOption> = opts
                 .into_iter()
                 .filter(|o| !(o.name.starts_with('<') && o.name.ends_with('>')))
                 .filter(|o| o.name.starts_with(&current))
+                .map(CompletionOption::from)
                 .collect();
             return Ok(finalize_pair_matches(start, matches));
         }
@@ -2251,7 +2252,7 @@ impl Completer for BrambleHelper {
                 (state.mode, &parts[..])
             };
 
-        let matches: Vec<PathOption> = static_completion_options(&state, eff_mode, eff_parts)
+        let matches: Vec<CompletionOption> = static_completion_options(&state, eff_mode, eff_parts)
             .into_iter()
             .filter(|o| o.name.starts_with(&current))
             .collect();
@@ -2259,7 +2260,23 @@ impl Completer for BrambleHelper {
     }
 }
 
-fn finalize_pair_matches(start: usize, matches: Vec<PathOption>) -> (usize, Vec<Pair>) {
+/// Owned `(name, description)` pair for Tab-completion display on Console and SSH.
+#[derive(Debug, Clone)]
+pub(crate) struct CompletionOption {
+    pub name: String,
+    pub description: String,
+}
+
+impl From<PathOption> for CompletionOption {
+    fn from(o: PathOption) -> Self {
+        Self {
+            name: o.name,
+            description: o.description.to_owned(),
+        }
+    }
+}
+
+fn finalize_pair_matches(start: usize, matches: Vec<CompletionOption>) -> (usize, Vec<Pair>) {
     if matches.len() == 1 {
         let m = &matches[0];
         return (
@@ -2293,7 +2310,7 @@ pub(crate) fn static_completion_options(
     state: &ShellState,
     eff_mode: Mode,
     eff_parts: &[String],
-) -> Vec<PathOption> {
+) -> Vec<CompletionOption> {
     let help = state.contextual_help_in(eff_mode, eff_parts);
     let mut descs = std::collections::HashMap::new();
     for line in help.lines() {
@@ -2310,7 +2327,7 @@ pub(crate) fn static_completion_options(
         .into_iter()
         .map(|name| {
             let description = descs.get(&name).cloned().unwrap_or_default();
-            PathOption { name, description }
+            CompletionOption { name, description }
         })
         .collect()
 }
