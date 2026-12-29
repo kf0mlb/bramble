@@ -3308,7 +3308,13 @@ function openIkeModal(n = '') {
 function openEspModal(n = '') {
   const g = n ? (window._espGrps || {})[n] : null;
   const p1 = (g?.proposal || {})['1'] || Object.values(g?.proposal || {})[0] || {};
-  const body = fld('ESP Group Name', 'm-esp-n', n, 'ESP-1') + selFld('PFS', 'm-esp-pfs', g?.pfs || 'disable', ['disable', 'dh-group19', 'dh-group20', 'dh-group31', 'enable'])
+  const curPfs = g?.pfs === 'enable' ? 'dh-group19' : (g?.pfs || 'disable');
+  const body = fld('ESP Group Name', 'm-esp-n', n, 'ESP-1') + selFld('PFS', 'm-esp-pfs', curPfs, [
+      ['disable', 'disable'],
+      ['dh-group19', 'dh-group19 (ECP-256)'],
+      ['dh-group20', 'dh-group20 (ECP-384)'],
+      ['dh-group31', 'dh-group31 (X25519)'],
+    ])
     + selFld('Encryption', 'm-esp-e', p1.encryption || 'aes256', ['aes256','aes128','aes256gcm16']) + selFld('Hash', 'm-esp-h', p1.hash || 'sha256', ['sha256','sha512','sha1']);
   openFormModal(n ? `Edit ESP Group ${n}` : 'Add IPsec ESP Group', body, async () => {
     const nm = val('m-esp-n'), pfs = val('m-esp-pfs'), e = val('m-esp-e'), h = val('m-esp-h');
