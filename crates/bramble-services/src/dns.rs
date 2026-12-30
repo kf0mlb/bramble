@@ -612,8 +612,12 @@ async fn bind_dns_tcp(addr: SocketAddr) -> std::io::Result<TcpListener> {
     }
 }
 
-/// Resolve all IPv4/IPv6 addresses assigned to `ifname` from config (and live kernel state on Linux).
-pub fn resolve_interface_listen_ips(config: &Config, ifname: &str) -> Vec<IpAddr> {
+/// Resolve all IPv4/IPv6 addresses assigned to `ifname` from config and an optional live kernel snapshot.
+pub fn resolve_interface_listen_ips(
+    config: &Config,
+    ifname: &str,
+    live_ifs: &[bramble_dataplane::InterfaceStatus],
+) -> Vec<IpAddr> {
     let mut ips = Vec::new();
     let mut push_cidr = |raw: &str| {
         if raw.eq_ignore_ascii_case("dhcp") {
@@ -672,9 +676,7 @@ pub fn resolve_interface_listen_ips(config: &Config, ifname: &str) -> Vec<IpAddr
         }
     }
 
-    if let Ok(live_ifs) = bramble_dataplane::query_interfaces()
-        && let Some(live) = live_ifs.into_iter().find(|i| i.name == ifname)
-    {
+    if let Some(live) = live_ifs.iter().find(|i| i.name == ifname) {
         for a in &live.addresses {
             push_cidr(a);
         }
@@ -703,13 +705,20 @@ pub async fn run_dns_forwarder(
             listen_ips.push(ip);
         }
     }
-    for iface in &dns.listen_interface {
-        for ip in resolve_interface_listen_ips(config, iface) {
-            if matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80) {
-                continue;
-            }
-            if !listen_ips.contains(&ip) {
-                listen_ips.push(ip);
+    if !dns.listen_interface.is_empty() {
+        let live_ifs = tokio::task::spawn_blocking(bramble_dataplane::query_interfaces)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        for iface in &dns.listen_interface {
+            for ip in resolve_interface_listen_ips(config, iface, &live_ifs) {
+                if matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80) {
+                    continue;
+                }
+                if !listen_ips.contains(&ip) {
+                    listen_ips.push(ip);
+                }
             }
         }
     }
