@@ -350,6 +350,16 @@
   .zm-reject { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); }
   .zm-self { background: var(--self-bg); color: var(--self); border: 1px solid var(--self-border); }
   .zm-sel { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .grp-hdr td { background: var(--bg2, rgba(127,127,127,0.08)); border-top: 2px solid var(--border); font-weight: 600; padding: 7px 10px; }
+  .grp-hdr-flex { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .grp-stat { font-family: var(--font-mono); font-size: 11px; color: var(--muted); font-weight: 400; }
+  .num { text-align: right; font-family: var(--font-mono); font-size: 12px; white-space: nowrap; }
+  .traffic-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .traffic-bar input { flex: 1; min-width: 200px; }
+  .traffic-bar select { width: auto; min-width: 110px; }
+  .traffic-scroll { max-height: 360px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
+  .traffic-scroll table { margin: 0; }
+  .traffic-scroll thead th { position: sticky; top: 0; background: var(--card); z-index: 2; }
 </style>
 </head>
 <body>
@@ -386,6 +396,7 @@
       <div class="nav-items">
         <div class="nav-item active" data-tab="dashboard" onclick="openTab('dashboard')">Dashboard</div>
         <div class="nav-item" data-tab="diag" onclick="openTab('diag')">Diagnostics</div>
+        <div class="nav-item" data-tab="traffic" onclick="openTab('traffic')">Live Traffic</div>
         <div class="nav-item" data-tab="logs" onclick="openTab('logs')">System Logs</div>
       </div>
     </div>
@@ -794,6 +805,10 @@ function toggleNavGroup(secEl) {
 const pageDesc = t => `<div class="page-desc">${t}</div>`;
 
 function openTab(name) {
+  if (window._trafficTimer && name !== 'traffic') {
+    clearInterval(window._trafficTimer);
+    window._trafficTimer = null;
+  }
   activeTab = name;
   let activeEl = null;
   document.querySelectorAll('.nav-item').forEach(el => {
@@ -1154,7 +1169,53 @@ async function renderTab() {
       } else if (activeTab === 'fwpol') {
         const sel = window._zmSel;
         const mtxZones = window._allZones || ['local'];
+        const statsMap = {};
+        for (const s of (fwRes.statistics || [])) {
+          statsMap[`${s.from_zone}|${s.to_zone}|${s.rule}`] = s;
+        }
+        const fmtNum = (n) => (n == null) ? '-' : Number(n).toLocaleString();
+        const fmtBytes = (b) => {
+          if (b == null) return '-';
+          const v = Number(b);
+          if (v < 1024) return `${v} B`;
+          if (v < 1048576) return `${(v / 1024).toFixed(1)} KB`;
+          if (v < 1073741824) return `${(v / 1048576).toFixed(1)} MB`;
+          return `${(v / 1073741824).toFixed(2)} GB`;
+        };
         const visPols = sel ? pols.filter(x => x.fz === sel.fz && x.tz === sel.tz) : pols;
+        const grouped = new Map();
+        if (sel) grouped.set(`${sel.fz}|${sel.tz}`, { fz: sel.fz, tz: sel.tz, rules: [] });
+        for (const x of visPols) {
+          const k = `${x.fz}|${x.tz}`;
+          if (!grouped.has(k)) grouped.set(k, { fz: x.fz, tz: x.tz, rules: [] });
+          grouped.get(k).rules.push(x);
+        }
+        const pairGroups = Array.from(grouped.values()).sort((a, b) =>
+          a.fz.localeCompare(b.fz) || a.tz.localeCompare(b.tz)
+        );
+        const ruleRowsHtml = pairGroups.map(g => {
+          const p = (polMap[g.fz] || {})[g.tz];
+          const defAct = p?.default_action || (g.fz === 'local' ? 'accept' : 'drop');
+          const defCls = defAct === 'accept' ? 'ok' : (defAct === 'reject' ? 'warn' : 'err');
+          const defSt = statsMap[`${g.fz}|${g.tz}|default`];
+          const defStatHtml = defSt
+            ? `<span class="grp-stat">default: ${fmtNum(defSt.packets)} pkts / ${fmtBytes(defSt.bytes)}</span>`
+            : '';
+          const hdrRow = `<tr class="grp-hdr"><td colspan="12"><div class="grp-hdr-flex">
+            <span>${esc(g.fz)} &rarr; ${esc(g.tz)}</span>
+            <span class="pill ${defCls}">default: ${esc(defAct)}</span>
+            ${defStatHtml}
+            <span style="margin-left:auto"><button class="sm" onclick="window._zmSel={fz:'${esc(g.fz)}',tz:'${esc(g.tz)}'};openFwRuleModal()">+ Rule</button></span>
+          </div></td></tr>`;
+          const rows = g.rules.map(x => {
+            const st = statsMap[`${x.fz}|${x.tz}|${x.rnum}`];
+            const pkts = st ? fmtNum(st.packets) : '-';
+            const byts = st ? fmtBytes(st.bytes) : '-';
+            const dim = st && st.packets === 0 ? ' style="color:var(--muted)"' : '';
+            return `<tr><td>${esc(x.rnum)}</td><td>${esc(x.r.action)}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${esc(x.r.schedule||'always')}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td class="num"${dim}>${pkts}</td><td class="num"${dim}>${byts}</td><td>${esc(x.r.description||'-')}</td>${rowActs(`openFwRuleModal('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')`, `confirmDelPath('Delete firewall rule ${esc(x.fz)}→${esc(x.tz)} #${esc(x.rnum)}?', ['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])`)}</tr>`;
+          }).join('') || `<tr><td colspan="12" style="color:var(--muted);padding-left:20px">No explicit rules (governed by default ${esc(defAct)} policy)</td></tr>`;
+          return hdrRow + rows;
+        }).join('') || '<tr><td colspan="12">No rules</td></tr>';
         const matrixHtml = `<table class="zm-table"><thead><tr><th>From \\ To</th>${mtxZones.map(tz=>`<th>${esc(tz)}</th>`).join('')}</tr></thead><tbody>
           ${mtxZones.map(fz => `<tr><th>${esc(fz)}</th>${mtxZones.map(tz => {
             const p = (polMap[fz] || {})[tz];
@@ -1172,9 +1233,9 @@ async function renderTab() {
             ${matrixHtml}
           </div>
           <div class="card">
-            ${cardHdr(pairTitle, `<button class="icon-btn primary" title="Add Policy Rule" onclick="openFwRuleModal()">+</button>`)}
-            <table><thead><tr><th>From</th><th>To</th><th>Rule</th><th>Action</th><th>Proto</th><th>Source</th><th>Destination</th><th>Schedule</th><th>Limit</th><th>Log</th><th>Description</th><th class="act-col"></th></tr></thead>
-            <tbody>${visPols.map(x => `<tr><td>${esc(x.fz)}</td><td>${esc(x.tz)}</td><td>${esc(x.rnum)}</td><td>${esc(x.r.action)}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${esc(x.r.schedule||'always')}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td>${esc(x.r.description||'-')}</td>${rowActs(`openFwRuleModal('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')`, `confirmDelPath('Delete firewall rule ${esc(x.fz)}→${esc(x.tz)} #${esc(x.rnum)}?', ['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])`)}</tr>`).join('') || '<tr><td colspan="12">No rules</td></tr>'}</tbody></table>
+            ${cardHdr(pairTitle, `<button class="sm" onclick="renderTab()">Refresh Stats</button><button class="icon-btn primary" title="Add Policy Rule" onclick="openFwRuleModal()">+</button>`)}
+            <table><thead><tr><th>Rule</th><th>Action</th><th>Proto</th><th>Source</th><th>Destination</th><th>Schedule</th><th>Limit</th><th>Log</th><th class="num">Packets</th><th class="num">Bytes</th><th>Description</th><th class="act-col"></th></tr></thead>
+            <tbody>${ruleRowsHtml}</tbody></table>
           </div>`;
       } else {
         c.innerHTML = pageDesc('Configure Source NAT (masquerade / static outbound translation) and Destination NAT (port forwarding and hairpin NAT).')
@@ -1832,6 +1893,45 @@ async function renderTab() {
       c.innerHTML = pageDesc('Browse previous committed configuration revisions, inspect their diffs, and roll back to an earlier revision.')
         + `<div class="card"><div class="card-title">Commit History</div><table><thead><tr><th>Revision</th><th>Timestamp</th><th>Changes (Diff)</th><th>Action</th></tr></thead>
         <tbody>${hist.slice().reverse().map(h => `<tr><td>${h.revision}</td><td style="white-space:nowrap">${new Date(h.timestamp*1000).toISOString()}</td><td><pre style="max-height:140px;overflow:auto;margin:0">${esc(h.diff || '(no changes)')}</pre></td><td><button onclick="rollbackRev(${h.revision})">Rollback</button></td></tr>`).join('') || '<tr><td colspan="4">No commits yet</td></tr>'}</tbody></table></div>`;
+    } else if (activeTab === 'traffic') {
+      if (window._trafficPaused == null) window._trafficPaused = false;
+      if (!window._trafficFilter) window._trafficFilter = '';
+      if (!window._trafficProto) window._trafficProto = '';
+      if (!window._trafficMinSeq) window._trafficMinSeq = 0;
+      c.innerHTML = pageDesc('Live firewall log events (rules with logging enabled) and active kernel conntrack sessions with real-time filtering and pause control.')
+        + `<div class="card">
+          <div class="traffic-bar">
+            <span class="pill ${window._trafficPaused ? 'warn' : 'ok'}" id="trf-state">${window._trafficPaused ? 'PAUSED' : 'LIVE'}</span>
+            <button class="sm ${window._trafficPaused ? 'primary' : ''}" id="trf-pause-btn" onclick="toggleTrafficPause()">${window._trafficPaused ? 'Resume' : 'Pause'}</button>
+            <button class="sm" onclick="pollLiveTraffic(true)">Refresh</button>
+            <button class="sm" onclick="clearTrafficLog()">Clear Events</button>
+            <input id="trf-search" value="${esc(window._trafficFilter)}" placeholder="Filter IP, port, zone, rule, iface, state..." oninput="window._trafficFilter=this.value;renderLiveTraffic()" />
+            <select id="trf-proto" onchange="window._trafficProto=this.value;renderLiveTraffic()">
+              <option value="" ${!window._trafficProto?'selected':''}>All Protocols</option>
+              <option value="tcp" ${window._trafficProto==='tcp'?'selected':''}>TCP</option>
+              <option value="udp" ${window._trafficProto==='udp'?'selected':''}>UDP</option>
+              <option value="icmp" ${window._trafficProto==='icmp'?'selected':''}>ICMP</option>
+              <option value="icmpv6" ${window._trafficProto==='icmpv6'?'selected':''}>ICMPv6</option>
+            </select>
+          </div>
+          <div class="card-title" style="margin-bottom:6px">Firewall Log Events <span id="trf-ev-cnt" style="font-weight:400;color:var(--muted);font-size:12px"></span></div>
+          <div class="traffic-scroll">
+            <table><thead><tr><th>Seq</th><th>Zone Pair</th><th>Rule</th><th>In / Out</th><th>Proto</th><th>Source</th><th>Destination</th><th class="num">Len</th></tr></thead>
+            <tbody id="trf-ev-body"><tr><td colspan="8" style="color:var(--muted)">Loading...</td></tr></tbody></table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title" style="margin-bottom:6px">Active Connections (Conntrack) <span id="trf-fl-cnt" style="font-weight:400;color:var(--muted);font-size:12px"></span></div>
+          <div class="traffic-scroll">
+            <table><thead><tr><th>Proto</th><th>State</th><th>Source</th><th>Destination</th><th>NAT Reply</th><th class="num">Packets</th><th class="num">Bytes</th><th class="num">TTL</th></tr></thead>
+            <tbody id="trf-fl-body"><tr><td colspan="8" style="color:var(--muted)">Loading...</td></tr></tbody></table>
+          </div>
+        </div>`;
+      await pollLiveTraffic(true);
+      if (window._trafficTimer) clearInterval(window._trafficTimer);
+      window._trafficTimer = setInterval(() => {
+        if (activeTab === 'traffic' && !window._trafficPaused) pollLiveTraffic(false);
+      }, 1500);
     } else if (activeTab === 'logs') {
       const logs = await api('/api/v1/logs');
       c.innerHTML = pageDesc('Inspect the in-memory system log ring buffer across dataplane, routing, VPN, firewall, and service events.')
@@ -1843,6 +1943,87 @@ async function renderTab() {
 }
 
 function val(id) { return (document.getElementById(id)?.value || '').trim(); }
+
+function toggleTrafficPause() {
+  window._trafficPaused = !window._trafficPaused;
+  const st = document.getElementById('trf-state');
+  const btn = document.getElementById('trf-pause-btn');
+  if (st) { st.textContent = window._trafficPaused ? 'PAUSED' : 'LIVE'; st.className = 'pill ' + (window._trafficPaused ? 'warn' : 'ok'); }
+  if (btn) { btn.textContent = window._trafficPaused ? 'Resume' : 'Pause'; btn.className = 'sm ' + (window._trafficPaused ? 'primary' : ''); }
+  if (!window._trafficPaused) pollLiveTraffic(true);
+}
+
+function clearTrafficLog() {
+  const evs = (window._trafficData || {}).events || [];
+  const maxSeq = evs.reduce((m, e) => Math.max(m, Number(e.seq || 0)), window._trafficMinSeq || 0);
+  window._trafficMinSeq = maxSeq;
+  renderLiveTraffic();
+}
+
+async function pollLiveTraffic(force = false) {
+  if (!force && (activeTab !== 'traffic' || window._trafficPaused)) return;
+  try {
+    window._trafficData = await api('/api/v1/traffic/live');
+    renderLiveTraffic();
+  } catch (e) { /* ignore transient poll errors */ }
+}
+
+function renderLiveTraffic() {
+  const data = window._trafficData || { events: [], flows: [] };
+  const q = (window._trafficFilter || '').trim().toLowerCase();
+  const proto = (window._trafficProto || '').toLowerCase();
+  const minSeq = window._trafficMinSeq || 0;
+  const fmtB = (b) => {
+    const v = Number(b || 0);
+    if (v < 1024) return `${v} B`;
+    if (v < 1048576) return `${(v / 1024).toFixed(1)} KB`;
+    return `${(v / 1048576).toFixed(1)} MB`;
+  };
+
+  const evs = (data.events || []).filter(e => {
+    if (Number(e.seq || 0) <= minSeq) return false;
+    if (proto && String(e.proto || '').toLowerCase() !== proto) return false;
+    if (q) {
+      const hay = `${e.zone_pair} ${e.rule} ${e.in_if} ${e.out_if} ${e.proto} ${e.src} ${e.spt} ${e.dst} ${e.dpt}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  }).slice().reverse();
+
+  const evBody = document.getElementById('trf-ev-body');
+  const evCnt = document.getElementById('trf-ev-cnt');
+  if (evCnt) evCnt.textContent = `(${evs.length})`;
+  if (evBody) {
+    evBody.innerHTML = evs.map(e => {
+      const src = e.spt ? `${e.src}:${e.spt}` : e.src;
+      const dst = e.dpt ? `${e.dst}:${e.dpt}` : e.dst;
+      const io = `${e.in_if || '-'} → ${e.out_if || '-'}`;
+      return `<tr><td class="num">${esc(e.seq)}</td><td>${esc(e.zone_pair)}</td><td>#${esc(e.rule)}</td><td>${esc(io)}</td><td>${esc(e.proto || '-')}</td><td>${esc(src)}</td><td>${esc(dst)}</td><td class="num">${esc(e.len || '-')}</td></tr>`;
+    }).join('') || '<tr><td colspan="8" style="color:var(--muted)">No matching firewall log events (enable Logging on a policy rule to capture packet hits)</td></tr>';
+  }
+
+  const flows = (data.flows || []).filter(f => {
+    if (proto && String(f.proto || '').toLowerCase() !== proto) return false;
+    if (q) {
+      const hay = `${f.proto} ${f.state} ${f.src} ${f.sport} ${f.dst} ${f.dport} ${f.reply_src} ${f.reply_dst}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const flBody = document.getElementById('trf-fl-body');
+  const flCnt = document.getElementById('trf-fl-cnt');
+  if (flCnt) flCnt.textContent = `(${flows.length})`;
+  if (flBody) {
+    flBody.innerHTML = flows.map(f => {
+      const src = f.sport ? `${f.src}:${f.sport}` : f.src;
+      const dst = f.dport ? `${f.dst}:${f.dport}` : f.dst;
+      const natTxt = f.nat ? `${f.reply_dst || '-'} ← ${f.reply_src || '-'}` : '-';
+      const stCls = f.unreplied ? 'warn' : (f.state === 'ESTABLISHED' || f.state === 'ASSURED' ? 'ok' : '');
+      return `<tr><td>${esc(String(f.proto || '').toUpperCase())}</td><td><span class="pill ${stCls}">${esc(f.state)}</span></td><td>${esc(src)}</td><td>${esc(dst)}</td><td style="font-family:var(--font-mono);font-size:11px;color:${f.nat?'var(--accent)':'var(--muted)'}">${esc(natTxt)}</td><td class="num">${Number(f.packets||0).toLocaleString()}</td><td class="num">${fmtB(f.bytes)}</td><td class="num">${esc(f.ttl)}s</td></tr>`;
+    }).join('') || '<tr><td colspan="8" style="color:var(--muted)">No matching active conntrack flows</td></tr>';
+  }
+}
 
 function fld(label, id, v = '', ph = '', cls = '') {
   return `<div class="modal-field ${cls}"><label>${label}</label><input id="${id}" value="${esc(v)}" placeholder="${esc(ph)}" /></div>`;

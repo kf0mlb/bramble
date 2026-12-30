@@ -1629,6 +1629,20 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             let snap = traffic_history.snapshot(iface);
             json_resp("200 OK", &snap.to_string(), cors_ref)
         }
+        ("GET", "/api/v1/traffic/live") => {
+            let payload = tokio::task::spawn_blocking(|| {
+                let events = read_firewall_kmsg_events(200);
+                let raw_ct = bramble_dataplane::read_conntrack_proc_format().unwrap_or_default();
+                let flows = parse_conntrack_live_flows(&raw_ct, 300);
+                serde_json::json!({
+                    "events": events,
+                    "flows": flows,
+                })
+            })
+            .await
+            .unwrap_or_else(|_| serde_json::json!({ "events": [], "flows": [] }));
+            json_resp("200 OK", &payload.to_string(), cors_ref)
+        }
         ("POST", "/api/v1/diag/pcap") => match serde_json::from_str::<PcapReq>(body) {
             Ok(req) => {
                 let ifn = req.interface.clone();
@@ -2004,6 +2018,210 @@ fn build_history_entries(store: &ConfigStore) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn parse_kmsg_firewall_line(record: &str) -> Option<serde_json::Value> {
+    let (hdr, msg) = record.split_once(';')?;
+    let msg = msg.trim();
+    let idx = msg.find("bramble:")?;
+    let after = &msg[idx + "bramble:".len()..];
+    let mut parts = after.split_whitespace();
+    let tag = parts.next()?;
+    let (zone_raw, rule) = tag.split_once(':')?;
+    let zone_pair = if let Some((fz, tz)) = zone_raw.split_once('-') {
+        format!("{fz} -> {tz}")
+    } else {
+        zone_raw.to_owned()
+    };
+
+    let mut hdr_parts = hdr.split(',');
+    let _level = hdr_parts.next();
+    let seq: u64 = hdr_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let ts_us: u64 = hdr_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+
+    let mut in_if = "";
+    let mut out_if = "";
+    let mut src = "";
+    let mut dst = "";
+    let mut proto = "";
+    let mut spt = "";
+    let mut dpt = "";
+    let mut len = "";
+    for tok in parts {
+        if let Some((k, v)) = tok.split_once('=') {
+            match k {
+                "IN" => in_if = v,
+                "OUT" => out_if = v,
+                "SRC" => src = v,
+                "DST" => dst = v,
+                "PROTO" => proto = v,
+                "SPT" => spt = v,
+                "DPT" => dpt = v,
+                "LEN" => len = v,
+                _ => {}
+            }
+        }
+    }
+
+    Some(serde_json::json!({
+        "seq": seq,
+        "uptime_ms": ts_us / 1000,
+        "zone_pair": zone_pair,
+        "rule": rule,
+        "in_if": in_if,
+        "out_if": out_if,
+        "src": src,
+        "dst": dst,
+        "proto": proto,
+        "spt": spt,
+        "dpt": dpt,
+        "len": len,
+        "raw": msg,
+    }))
+}
+
+fn read_firewall_kmsg_events(max_events: usize) -> Vec<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::collections::VecDeque;
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let Ok(mut file) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open("/dev/kmsg")
+        else {
+            return Vec::new();
+        };
+
+        let mut ring = VecDeque::with_capacity(max_events);
+        let mut buf = [0u8; 8192];
+        for _ in 0..8192 {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let line = String::from_utf8_lossy(&buf[..n]);
+                    if let Some(ev) = parse_kmsg_firewall_line(&line) {
+                        if ring.len() >= max_events {
+                            ring.pop_front();
+                        }
+                        ring.push_back(ev);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.raw_os_error() == Some(libc::EPIPE) => continue,
+                Err(_) => break,
+            }
+        }
+        ring.into_iter().collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = max_events;
+        Vec::new()
+    }
+}
+
+fn parse_conntrack_live_flows(raw: &str, max_flows: usize) -> Vec<serde_json::Value> {
+    let mut rows: Vec<(u64, serde_json::Value)> = Vec::new();
+    for line in raw.lines() {
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if toks.len() < 6 {
+            continue;
+        }
+        let family = toks[0];
+        let proto = toks[2];
+        let ttl: u64 = toks[4].parse().unwrap_or(0);
+        let unreplied = line.contains("[UNREPLIED]");
+        let assured = line.contains("[ASSURED]");
+        let state = if !toks[5].contains('=') && !toks[5].starts_with('[') {
+            toks[5].to_owned()
+        } else if unreplied {
+            "UNREPLIED".to_owned()
+        } else if assured {
+            "ASSURED".to_owned()
+        } else {
+            "-".to_owned()
+        };
+
+        let mut src = "";
+        let mut dst = "";
+        let mut sport = "";
+        let mut dport = "";
+        let mut reply_src = "";
+        let mut reply_dst = "";
+        let mut packets: u64 = 0;
+        let mut bytes: u64 = 0;
+        let mut seen_src = false;
+        let mut seen_dst = false;
+        let mut seen_sport = false;
+        let mut seen_dport = false;
+
+        for tok in &toks[5..] {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k {
+                    "src" => {
+                        if !seen_src {
+                            src = v;
+                            seen_src = true;
+                        } else if reply_src.is_empty() {
+                            reply_src = v;
+                        }
+                    }
+                    "dst" => {
+                        if !seen_dst {
+                            dst = v;
+                            seen_dst = true;
+                        } else if reply_dst.is_empty() {
+                            reply_dst = v;
+                        }
+                    }
+                    "sport" => {
+                        if !seen_sport {
+                            sport = v;
+                            seen_sport = true;
+                        }
+                    }
+                    "dport" => {
+                        if !seen_dport {
+                            dport = v;
+                            seen_dport = true;
+                        }
+                    }
+                    "packets" => packets = packets.saturating_add(v.parse().unwrap_or(0)),
+                    "bytes" => bytes = bytes.saturating_add(v.parse().unwrap_or(0)),
+                    _ => {}
+                }
+            }
+        }
+        if src.is_empty() || dst.is_empty() {
+            continue;
+        }
+        let nat = (!reply_dst.is_empty() && reply_dst != src)
+            || (!reply_src.is_empty() && reply_src != dst);
+        rows.push((
+            bytes,
+            serde_json::json!({
+                "family": family,
+                "proto": proto,
+                "ttl": ttl,
+                "state": state,
+                "src": src,
+                "sport": sport,
+                "dst": dst,
+                "dport": dport,
+                "reply_src": reply_src,
+                "reply_dst": reply_dst,
+                "nat": nat,
+                "unreplied": unreplied,
+                "packets": packets,
+                "bytes": bytes,
+            }),
+        ));
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.into_iter().take(max_flows).map(|(_, v)| v).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2096,5 +2314,33 @@ mod tests {
         assert_eq!(u2, "admin");
         assert_eq!(fp1, fp2);
         assert!(fp1.is_some());
+    }
+
+    #[test]
+    fn parses_firewall_kmsg_and_conntrack_live_flows() {
+        let kmsg = "4,1823,49102345,-;bramble:lan-wan:10 IN=eth1 OUT=eth0 SRC=10.10.1.199 DST=1.1.1.1 LEN=84 PROTO=ICMP TYPE=8 CODE=0\n";
+        let ev = parse_kmsg_firewall_line(kmsg).expect("bramble kmsg line parses");
+        assert_eq!(ev["seq"], 1823);
+        assert_eq!(ev["zone_pair"], "lan -> wan");
+        assert_eq!(ev["rule"], "10");
+        assert_eq!(ev["in_if"], "eth1");
+        assert_eq!(ev["out_if"], "eth0");
+        assert_eq!(ev["src"], "10.10.1.199");
+        assert_eq!(ev["dst"], "1.1.1.1");
+        assert_eq!(ev["proto"], "ICMP");
+        assert!(parse_kmsg_firewall_line("6,1,100,-;unrelated kernel message\n").is_none());
+
+        let ct = "\
+ipv4     2 icmp     1 29 src=10.10.1.199 dst=1.1.1.1 type=8 code=0 id=42 packets=9 bytes=756 [UNREPLIED] src=1.1.1.1 dst=172.30.19.11 type=0 code=0 id=42 packets=0 bytes=0 mark=0
+ipv4     2 tcp      6 431999 ESTABLISHED src=10.10.1.50 dst=8.8.8.8 sport=51234 dport=443 packets=12 bytes=1800 src=8.8.8.8 dst=172.30.19.11 sport=443 dport=51234 packets=10 bytes=4200 [ASSURED] mark=0
+";
+        let flows = parse_conntrack_live_flows(ct, 100);
+        assert_eq!(flows.len(), 2);
+        assert_eq!(flows[0]["proto"], "tcp");
+        assert_eq!(flows[0]["nat"], true);
+        assert_eq!(flows[0]["bytes"], 6000);
+        assert_eq!(flows[1]["proto"], "icmp");
+        assert_eq!(flows[1]["unreplied"], true);
+        assert_eq!(flows[1]["reply_dst"], "172.30.19.11");
     }
 }
