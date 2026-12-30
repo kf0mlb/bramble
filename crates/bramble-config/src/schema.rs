@@ -2779,7 +2779,13 @@ pub struct DhcpStaticMapping {
 #[serde(default)]
 pub struct DnsForwarderConfig {
     pub listen_address: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listen_interface: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub listen_note: BTreeMap<String, String>,
     pub upstream: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub upstream_note: BTreeMap<String, String>,
     pub register_dhcp_leases: bool,
     pub block_domains: Vec<String>,
     pub blocklist_urls: Vec<String>,
@@ -2790,7 +2796,10 @@ impl Default for DnsForwarderConfig {
     fn default() -> Self {
         Self {
             listen_address: Vec::new(),
+            listen_interface: Vec::new(),
+            listen_note: BTreeMap::new(),
             upstream: Vec::new(),
+            upstream_note: BTreeMap::new(),
             register_dhcp_leases: false,
             block_domains: Vec::new(),
             blocklist_urls: Vec::new(),

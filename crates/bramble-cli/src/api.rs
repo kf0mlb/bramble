@@ -204,6 +204,7 @@ pub fn required_api_level(method: &str, path: &str) -> UserLevel {
     match (method, path) {
         // Diagnostics and counter resets: no configuration change, no state the box boots from.
         ("POST", "/api/v1/dhcp/clear")
+        | ("POST", "/api/v1/dns/blocklist/refresh")
         | ("POST", "/api/v1/firewall/port-knocking/clear")
         | ("POST", "/api/v1/tools/wg-keygen")
         | ("POST", "/api/v1/tools/ping")
@@ -1397,6 +1398,30 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 })
                 .collect();
             json_resp("200 OK", &serde_json::Value::Array(rows).to_string(), cors_ref)
+        }
+        ("GET", "/api/v1/dns/blocklist") => {
+            let snap = services
+                .map(|s| s.dns_blocklist().snapshot())
+                .unwrap_or_default();
+            json_resp(
+                "200 OK",
+                &serde_json::json!({
+                    "domain_count": snap.domain_count,
+                    "blocked_queries": snap.blocked_queries,
+                    "urls": snap.urls,
+                    "url_counts": snap.url_counts,
+                    "last_refresh_unix": snap.last_refresh_unix,
+                    "last_error": snap.last_error,
+                })
+                .to_string(),
+                cors_ref,
+            )
+        }
+        ("POST", "/api/v1/dns/blocklist/refresh") => {
+            if let Some(svc) = services {
+                svc.dns_blocklist().trigger_refresh();
+            }
+            json_resp("200 OK", r#"{"triggered":true}"#, cors_ref)
         }
         ("GET", "/api/v1/vpn/ipsec") => {
             let guard = store.lock().expect("config store lock");

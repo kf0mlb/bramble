@@ -1292,25 +1292,92 @@ async function renderTab() {
         </div>`;
     } else if (activeTab === 'dns') {
       const dns = (cfg && cfg.service && cfg.service.dns_forwarder) || {};
+      const [blSt, liveIfs] = await Promise.all([
+        api('/api/v1/dns/blocklist').catch(() => ({})),
+        api('/api/v1/interfaces').catch(() => []),
+      ]);
+      const urlCounts = blSt.url_counts || {};
+      const fmtTs = (ts) => ts ? new Date(ts * 1000).toLocaleString() : 'pending';
+      const ifIps = {};
+      const addIfIp = (name, raw) => {
+        if (!name || !raw || raw.toLowerCase() === 'dhcp') return;
+        const ip = raw.split('/')[0].trim();
+        if (!ip || ip.toLowerCase().startsWith('fe80:')) return;
+        if (!ifIps[name]) ifIps[name] = [];
+        if (!ifIps[name].includes(ip)) ifIps[name].push(ip);
+      };
+      const ifsCfg = (cfg && cfg.interfaces) || {};
+      for (const [n, e] of Object.entries(ifsCfg.ethernet || {})) {
+        if (!ifIps[n]) ifIps[n] = [];
+        for (const a of (e.address || [])) addIfIp(n, a);
+        for (const [vid, v] of Object.entries(e.vif || {})) {
+          const vn = `${n}.${vid}`;
+          if (!ifIps[vn]) ifIps[vn] = [];
+          for (const a of (v.address || [])) addIfIp(vn, a);
+        }
+      }
+      for (const [n, b] of Object.entries(ifsCfg.bonding || {})) {
+        if (!ifIps[n]) ifIps[n] = [];
+        for (const a of (b.address || [])) addIfIp(n, a);
+        for (const [vid, v] of Object.entries(b.vif || {})) {
+          const vn = `${n}.${vid}`;
+          if (!ifIps[vn]) ifIps[vn] = [];
+          for (const a of (v.address || [])) addIfIp(vn, a);
+        }
+      }
+      for (const grp of ['bridge', 'wireguard', 'loopback', 'vti', 'gre', 'vxlan']) {
+        for (const [n, obj] of Object.entries(ifsCfg[grp] || {})) {
+          if (!ifIps[n]) ifIps[n] = [];
+          for (const a of (obj.address || [])) addIfIp(n, a);
+        }
+      }
+      for (const li of (Array.isArray(liveIfs) ? liveIfs : [])) {
+        if (!li.name || li.name === 'lo' || li.name.startsWith('ifb')) continue;
+        if (!ifIps[li.name]) ifIps[li.name] = [];
+        for (const a of (li.addresses || [])) addIfIp(li.name, a);
+      }
+      const dnsIfList = Object.keys(ifIps).filter(n => n !== 'lo' && !n.startsWith('ifb')).sort();
       window._dnsCfg = dns;
+      window._dnsIfIps = ifIps;
+      window._dnsIfList = dnsIfList;
+      const listenNotes = dns.listen_note || {};
+      const upNotes = dns.upstream_note || {};
+      const listenIfs = dns.listen_interface || [];
+      const listenAddrs = dns.listen_address || [];
+      const upstreams = dns.upstream || [];
+      const blSummary = `<div style="color:var(--muted);margin-bottom:8px;display:flex;gap:14px;flex-wrap:wrap;align-items:center">`
+        + `<span><b>Unique Blocked Domains:</b> ${Number(blSt.domain_count || 0).toLocaleString()}</span>`
+        + `<span><b>Blocked Queries:</b> ${Number(blSt.blocked_queries || 0).toLocaleString()}</span>`
+        + `<span><b>Refresh:</b> ${dns.blocklist_refresh_hours || 24}h</span>`
+        + (blSt.last_error ? `<span class="pill err">${esc(blSt.last_error)}</span>` : '')
+        + `</div>`;
       c.innerHTML = pageDesc('Configure the local DNS forwarder, upstream resolvers, DHCP hostname registration, and domain/adblock sinkhole filtering.')
         + `<div class="card">
-          ${cardHdr('DNS Forwarder', `<button class="icon-btn primary" title="Configure DNS Forwarder" onclick="openDnsFwdModal()">+</button>`)}
-          <div style="color:var(--muted);margin-bottom:8px"><b>Register DHCP Leases:</b> ${dns.register_dhcp_leases ? 'enabled' : 'disabled'}</div>
-          <table><thead><tr><th>Type</th><th>IP Address</th><th class="act-col"></th></tr></thead>
+          ${cardHdr('DNS Forwarder', `<button class="sm primary" onclick="openDnsListenModal()">+ Listen Interface</button><button class="sm primary" onclick="openDnsUpstreamModal()">+ Upstream</button>`)}
+          <div style="color:var(--muted);margin-bottom:8px;display:flex;align-items:center;gap:10px">
+            <span><b>Register DHCP Leases:</b> ${dns.register_dhcp_leases ? '<span class="pill ok">enabled</span>' : '<span class="pill">disabled</span>'}</span>
+            <button class="sm" onclick="stageSetPath(['service','dns-forwarder','register-dhcp-leases','${dns.register_dhcp_leases ? 'false' : 'true'}'])">${dns.register_dhcp_leases ? 'Disable' : 'Enable'}</button>
+          </div>
+          <table><thead><tr><th>Type</th><th>Interface / Server</th><th>Assigned IPs</th><th>Note</th><th class="act-col"></th></tr></thead>
           <tbody>
-            ${(dns.listen_address||[]).map(ip => `<tr><td>Listen IP</td><td>${esc(ip)}</td>${rowActs(null, `confirmDelPath('Remove DNS listen IP ${esc(ip)}?', ['service','dns-forwarder','listen-address','${esc(ip)}'])`)}</tr>`).join('')}
-            ${(dns.upstream||[]).map(ip => `<tr><td>Upstream</td><td>${esc(ip)}</td>${rowActs(null, `confirmDelPath('Remove DNS upstream ${esc(ip)}?', ['service','dns-forwarder','upstream','${esc(ip)}'])`)}</tr>`).join('')}
-            ${(!(dns.listen_address||[]).length && !(dns.upstream||[]).length) ? '<tr><td colspan="3">No DNS forwarder addresses configured</td></tr>' : ''}
+            ${listenIfs.map(ifn => `<tr><td>Listen Interface</td><td><b>${esc(ifn)}</b></td><td style="font-family:var(--font-mono);font-size:12px">${esc((ifIps[ifn] || []).join(', ') || 'none')}</td><td>${esc(listenNotes[ifn] || '-')}</td>${rowActs(`openDnsListenModal('${esc(ifn)}')`, `confirmDelPath('Remove DNS listen interface ${esc(ifn)}?', ['service','dns-forwarder','listen-interface','${esc(ifn)}'])`)}</tr>`).join('')}
+            ${listenAddrs.map(ip => `<tr><td>Listen IP</td><td style="font-family:var(--font-mono);font-size:12px">${esc(ip)}</td><td style="font-family:var(--font-mono);font-size:12px">${esc(ip)}</td><td>${esc(listenNotes[ip] || '-')}</td>${rowActs(`openDnsListenModal('', '${esc(ip)}')`, `confirmDelPath('Remove DNS listen IP ${esc(ip)}?', ['service','dns-forwarder','listen-address','${esc(ip)}'])`)}</tr>`).join('')}
+            ${upstreams.map(ip => `<tr><td>Upstream</td><td style="font-family:var(--font-mono);font-size:12px">${esc(ip)}</td><td style="color:var(--muted)">-</td><td>${esc(upNotes[ip] || '-')}</td>${rowActs(`openDnsUpstreamModal('${esc(ip)}')`, `confirmDelPath('Remove DNS upstream ${esc(ip)}?', ['service','dns-forwarder','upstream','${esc(ip)}'])`)}</tr>`).join('')}
+            ${(!listenIfs.length && !listenAddrs.length && !upstreams.length) ? '<tr><td colspan="5">No DNS forwarder listeners or upstream servers configured</td></tr>' : ''}
           </tbody></table>
         </div>
         <div class="card">
-          ${cardHdr('DNS Blocklist &amp; Domain Blocks', `<button class="icon-btn primary" title="Add Domain / Blocklist" onclick="openDnsBlockModal()">+</button>`)}
-          <table><thead><tr><th>Type</th><th>Domain / URL</th><th class="act-col"></th></tr></thead>
+          ${cardHdr('DNS Blocklist &amp; Domain Blocks', `${(dns.blocklist_urls||[]).length ? `<button class="sm" onclick="forceDnsBlocklistRefresh()">Force Update</button>` : ''}<button class="icon-btn primary" title="Add Domain / Blocklist" onclick="openDnsBlockModal()">+</button>`)}
+          ${blSummary}
+          <table><thead><tr><th>Type</th><th>Domain / URL</th><th class="num">Entries</th><th>Last Updated</th><th class="act-col"></th></tr></thead>
           <tbody>
-            ${(dns.block_domains||[]).map(d => `<tr><td>Blocked Domain</td><td>${esc(d)}</td>${rowActs(null, `confirmDelPath('Unblock domain ${esc(d)}?', ['service','dns-forwarder','block-domain','${esc(d)}'])`)}</tr>`).join('')}
-            ${(dns.blocklist_urls||[]).map(u => `<tr><td>Blocklist URL</td><td>${esc(u)}</td>${rowActs(null, `confirmDelPath('Remove blocklist ${esc(u)}?', ['service','dns-forwarder','blocklist','${esc(u)}'])`)}</tr>`).join('')}
-            ${(!(dns.block_domains||[]).length && !(dns.blocklist_urls||[]).length) ? '<tr><td colspan="3">No blocked domains or blocklists</td></tr>' : ''}
+            ${(dns.block_domains||[]).map(d => `<tr><td>Blocked Domain</td><td>${esc(d)}</td><td class="num">1</td><td>static</td>${rowActs(null, `confirmDelPath('Unblock domain ${esc(d)}?', ['service','dns-forwarder','block-domain','${esc(d)}'])`)}</tr>`).join('')}
+            ${(dns.blocklist_urls||[]).map(u => {
+              const cnt = urlCounts[u];
+              const cntTxt = cnt != null ? Number(cnt).toLocaleString() : '-';
+              return `<tr><td>Blocklist URL</td><td>${esc(u)}</td><td class="num">${cntTxt}</td><td>${esc(fmtTs(blSt.last_refresh_unix))}</td>${rowActs(null, `confirmDelPath('Remove blocklist ${esc(u)}?', ['service','dns-forwarder','blocklist','${esc(u)}'])`)}</tr>`;
+            }).join('')}
+            ${(!(dns.block_domains||[]).length && !(dns.blocklist_urls||[]).length) ? '<tr><td colspan="5">No blocked domains or blocklists</td></tr>' : ''}
           </tbody></table>
         </div>`;
     } else if (activeTab === 'routing') {
@@ -2510,18 +2577,57 @@ function confirmClearDhcp(target) {
   }, 'Clear');
 }
 
-function openDnsFwdModal() {
+function openDnsListenModal(ifName = '', legacyIp = '') {
   const dns = window._dnsCfg || {};
-  const body = fld('Add Listen IP', 'm-dns-listen', '', '10.10.10.1')
-    + fld('Add Upstream IP', 'm-dns-up', '', '1.1.1.1')
-    + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-dns-reg" ${dns.register_dhcp_leases?'checked':''}/> Register DHCP Leases in DNS</label></div>`;
-  openFormModal('Configure DNS Forwarder', body, async () => {
-    const l = val('m-dns-listen'), u = val('m-dns-up');
-    const reg = document.getElementById('m-dns-reg')?.checked;
-    if (l) await stageSetPath(['service', 'dns-forwarder', 'listen-address', l], true);
-    if (u) await stageSetPath(['service', 'dns-forwarder', 'upstream', u], true);
-    await stageSetPath(['service', 'dns-forwarder', 'register-dhcp-leases', reg ? 'true' : 'false'], true);
-    toast('Staged DNS forwarder settings');
+  const notes = dns.listen_note || {};
+  const ifIps = window._dnsIfIps || {};
+  const ifList = window._dnsIfList || [];
+  if (legacyIp) {
+    const body = fld('Listen IP', 'm-dns-lip', legacyIp, '10.10.1.1', 'full')
+      + fld('Note (opt)', 'm-dns-lnote', notes[legacyIp] || '', 'e.g. LAN clients', 'full');
+    openFormModal(`Edit DNS Listen IP ${legacyIp}`, body, async () => {
+      const ip = val('m-dns-lip'), note = val('m-dns-lnote');
+      if (!ip) throw new Error('Listen IP required');
+      if (ip !== legacyIp) await stageDelPath(['service', 'dns-forwarder', 'listen-address', legacyIp], true);
+      await stageSetPath(['service', 'dns-forwarder', 'listen-address', ip], true);
+      if (note) await stageSetPath(['service', 'dns-forwarder', 'listen-address', ip, 'note', note], true);
+      else if (notes[ip]) await stageDelPath(['service', 'dns-forwarder', 'listen-address', ip, 'note'], true);
+      toast(`Staged DNS listen IP ${ip}`);
+      await renderTab();
+    });
+    return;
+  }
+  const opts = ifList.map(n => {
+    const ips = (ifIps[n] || []).join(', ');
+    return [n, ips ? `${n} (${ips})` : `${n} (no IP assigned)`];
+  });
+  const body = selFld('Listen Interface (binds all assigned IPs)', 'm-dns-lif', ifName || (ifList[0] || ''), opts, 'full')
+    + fld('Note (opt)', 'm-dns-lnote', ifName ? (notes[ifName] || '') : '', 'e.g. LAN clients, IoT VLAN', 'full');
+  openFormModal(ifName ? `Edit DNS Listen Interface ${ifName}` : 'Add DNS Listen Interface', body, async () => {
+    const lif = val('m-dns-lif'), note = val('m-dns-lnote');
+    if (!lif) throw new Error('Listen interface required');
+    if (ifName && lif !== ifName) await stageDelPath(['service', 'dns-forwarder', 'listen-interface', ifName], true);
+    await stageSetPath(['service', 'dns-forwarder', 'listen-interface', lif], true);
+    if (note) await stageSetPath(['service', 'dns-forwarder', 'listen-interface', lif, 'note', note], true);
+    else if (notes[lif]) await stageDelPath(['service', 'dns-forwarder', 'listen-interface', lif, 'note'], true);
+    toast(`Staged DNS listen interface ${lif}`);
+    await renderTab();
+  });
+}
+
+function openDnsUpstreamModal(ip = '') {
+  const dns = window._dnsCfg || {};
+  const notes = dns.upstream_note || {};
+  const body = fld('Upstream DNS Server IP', 'm-dns-up', ip, '1.1.1.1', 'full')
+    + fld('Note / Vendor (opt)', 'm-dns-upnote', ip ? (notes[ip] || '') : '', 'e.g. Cloudflare, Google, Quad9', 'full');
+  openFormModal(ip ? `Edit Upstream DNS ${ip}` : 'Add Upstream DNS Server', body, async () => {
+    const u = val('m-dns-up'), note = val('m-dns-upnote');
+    if (!u) throw new Error('Upstream DNS IP required');
+    if (ip && u !== ip) await stageDelPath(['service', 'dns-forwarder', 'upstream', ip], true);
+    await stageSetPath(['service', 'dns-forwarder', 'upstream', u], true);
+    if (note) await stageSetPath(['service', 'dns-forwarder', 'upstream', u, 'note', note], true);
+    else if (notes[u]) await stageDelPath(['service', 'dns-forwarder', 'upstream', u, 'note'], true);
+    toast(`Staged DNS upstream ${u}`);
     await renderTab();
   });
 }
@@ -2536,6 +2642,14 @@ function openDnsBlockModal() {
     toast('Staged DNS blocklist entry');
     await renderTab();
   });
+}
+
+async function forceDnsBlocklistRefresh() {
+  try {
+    await api('/api/v1/dns/blocklist/refresh', { method: 'POST', body: '{}' });
+    toast('DNS blocklist refresh triggered');
+    setTimeout(() => { if (activeTab === 'dns') renderTab(); }, 3000);
+  } catch (e) { toast('Error: ' + e.message); }
 }
 
 function openRouteModal(pfx = '') {

@@ -455,7 +455,9 @@ impl ServiceManager {
                 crate::dhcp_client::write_resolv_conf(&v4_upstreams);
             }
         }
-        if !dns.listen_address.is_empty() && !dns.upstream.is_empty() {
+        if (!dns.listen_address.is_empty() || !dns.listen_interface.is_empty())
+            && !dns.upstream.is_empty()
+        {
             let cfg = config.clone();
             let leases = self.leases.clone();
             let bl = self.dns_blocklist.clone();

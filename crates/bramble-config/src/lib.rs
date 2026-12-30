@@ -1568,4 +1568,42 @@ mod tests {
         assert_eq!(rules[&30].description.as_deref(), Some("second"));
         store.commit().unwrap();
     }
+
+    #[test]
+    fn dns_forwarder_listen_interface_and_notes_roundtrip() {
+        let mut store = ConfigStore::default();
+        store
+            .set(&tok("service dns-forwarder listen-interface eth1 note LAN"))
+            .unwrap();
+        store
+            .set(&tok("service dns-forwarder upstream 1.1.1.1 note Cloudflare"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let dns = &store.running().service.dns_forwarder;
+        assert_eq!(dns.listen_interface, vec!["eth1"]);
+        assert_eq!(dns.listen_note.get("eth1").map(String::as_str), Some("LAN"));
+        assert_eq!(dns.upstream, vec!["1.1.1.1"]);
+        assert_eq!(
+            dns.upstream_note.get("1.1.1.1").map(String::as_str),
+            Some("Cloudflare")
+        );
+        let curly = render_curly(store.running());
+        assert!(curly.contains("listen-interface eth1 note LAN"));
+        assert!(curly.contains("upstream 1.1.1.1 note Cloudflare"));
+        let cmds = render_commands(store.running());
+        assert!(cmds.contains("set service dns-forwarder listen-interface eth1 note LAN"));
+        assert!(cmds.contains("set service dns-forwarder upstream 1.1.1.1 note Cloudflare"));
+
+        store
+            .delete(&tok("service dns-forwarder upstream 1.1.1.1 note"))
+            .unwrap();
+        store
+            .delete(&tok("service dns-forwarder listen-interface eth1"))
+            .unwrap();
+        store.commit().unwrap();
+        assert!(store.running().service.dns_forwarder.listen_interface.is_empty());
+        assert!(!store.running().service.dns_forwarder.listen_note.contains_key("eth1"));
+        assert!(!store.running().service.dns_forwarder.upstream_note.contains_key("1.1.1.1"));
+    }
 }

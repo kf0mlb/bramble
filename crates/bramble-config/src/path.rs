@@ -4335,23 +4335,55 @@ fn set_service(config: &mut Config, path: &[String]) -> Result<(), ConfigError> 
                 let ip = need(path, 2, "listen-address")?;
                 validate_ip("listen-address", ip)?;
                 push_unique(&mut config.service.dns_forwarder.listen_address, ip);
+                if path.get(3).map(String::as_str) == Some("note") {
+                    let note = need(path, 4, "note")?.to_owned();
+                    config
+                        .service
+                        .dns_forwarder
+                        .listen_note
+                        .insert(ip.to_owned(), note);
+                }
+            }
+            "listen-interface" => {
+                let iface = need(path, 2, "interface name")?;
+                push_unique(&mut config.service.dns_forwarder.listen_interface, iface);
+                if path.get(3).map(String::as_str) == Some("note") {
+                    let note = need(path, 4, "note")?.to_owned();
+                    config
+                        .service
+                        .dns_forwarder
+                        .listen_note
+                        .insert(iface.to_owned(), note);
+                }
             }
             "upstream" => {
                 if path.len() < 3 {
                     return Err(ConfigError::MissingValue("upstream".into()));
                 }
-                let mut parsed = Vec::new();
-                for token in &path[2..] {
-                    for part in token.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                        validate_ip("upstream", part)?;
-                        parsed.push(part);
-                    }
-                }
-                if parsed.is_empty() {
-                    return Err(ConfigError::MissingValue("upstream".into()));
-                }
-                for ip in parsed {
+                if path.get(3).map(String::as_str) == Some("note") {
+                    let ip = need(path, 2, "upstream")?;
+                    validate_ip("upstream", ip)?;
+                    let note = need(path, 4, "note")?.to_owned();
                     push_unique(&mut config.service.dns_forwarder.upstream, ip);
+                    config
+                        .service
+                        .dns_forwarder
+                        .upstream_note
+                        .insert(ip.to_owned(), note);
+                } else {
+                    let mut parsed = Vec::new();
+                    for token in &path[2..] {
+                        for part in token.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            validate_ip("upstream", part)?;
+                            parsed.push(part);
+                        }
+                    }
+                    if parsed.is_empty() {
+                        return Err(ConfigError::MissingValue("upstream".into()));
+                    }
+                    for ip in parsed {
+                        push_unique(&mut config.service.dns_forwarder.upstream, ip);
+                    }
                 }
             }
             "register-dhcp-leases" => {
@@ -5170,16 +5202,43 @@ fn delete_service(config: &mut Config, path: &[String]) -> Result<(), ConfigErro
         "dns-forwarder" => match need(path, 1, "dns-forwarder property")? {
             "listen-address" => {
                 if let Some(ip) = path.get(2) {
-                    remove_item(&mut config.service.dns_forwarder.listen_address, ip);
+                    if path.get(3).map(String::as_str) == Some("note") {
+                        config.service.dns_forwarder.listen_note.remove(ip);
+                    } else {
+                        remove_item(&mut config.service.dns_forwarder.listen_address, ip);
+                        config.service.dns_forwarder.listen_note.remove(ip);
+                    }
                 } else {
-                    config.service.dns_forwarder.listen_address.clear();
+                    for ip in config.service.dns_forwarder.listen_address.drain(..) {
+                        config.service.dns_forwarder.listen_note.remove(&ip);
+                    }
+                }
+            }
+            "listen-interface" => {
+                if let Some(iface) = path.get(2) {
+                    if path.get(3).map(String::as_str) == Some("note") {
+                        config.service.dns_forwarder.listen_note.remove(iface);
+                    } else {
+                        remove_item(&mut config.service.dns_forwarder.listen_interface, iface);
+                        config.service.dns_forwarder.listen_note.remove(iface);
+                    }
+                } else {
+                    for iface in config.service.dns_forwarder.listen_interface.drain(..) {
+                        config.service.dns_forwarder.listen_note.remove(&iface);
+                    }
                 }
             }
             "upstream" => {
                 if let Some(ip) = path.get(2) {
-                    remove_item(&mut config.service.dns_forwarder.upstream, ip);
+                    if path.get(3).map(String::as_str) == Some("note") {
+                        config.service.dns_forwarder.upstream_note.remove(ip);
+                    } else {
+                        remove_item(&mut config.service.dns_forwarder.upstream, ip);
+                        config.service.dns_forwarder.upstream_note.remove(ip);
+                    }
                 } else {
                     config.service.dns_forwarder.upstream.clear();
+                    config.service.dns_forwarder.upstream_note.clear();
                 }
             }
             "block-domain" => {
@@ -7503,6 +7562,7 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("ip", "Reserved IPv4 address"),
         ],
         ["service", "dns-forwarder"] => vec![
+            PathOption::new("listen-interface", "Interface whose assigned IPs bind DNS listener"),
             PathOption::new("listen-address", "Local IP to bind DNS listener"),
             PathOption::new("upstream", "Upstream DNS resolver IP"),
             PathOption::new(
@@ -7513,6 +7573,12 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("blocklist", "Remote hosts/Adblock/RPZ blocklist URL"),
             PathOption::new("blocklist-refresh", "Refresh interval in hours (default 24)"),
         ],
+        ["service", "dns-forwarder", "listen-interface"] => {
+            vec![PathOption::new("<ifname>", "Interface name (e.g. eth1, eth1.10, br0)")]
+        }
+        ["service", "dns-forwarder", "listen-interface" | "listen-address" | "upstream", _] => {
+            vec![PathOption::new("note", "Optional label / vendor note")]
+        }
         ["service", "dns-forwarder", "listen-address"] => {
             vec![PathOption::new("<ip>", "Local IPv4 address to listen on")]
         }

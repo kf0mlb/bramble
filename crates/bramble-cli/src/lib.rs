@@ -1710,6 +1710,43 @@ impl ShellState {
                 drop(guard);
                 Ok(show_dns_blocklist(self.services.as_deref(), tz.as_deref()))
             }
+            Some("dns") if args.len() == 1 => {
+                let guard = self.store.lock().expect("config store lock");
+                let dns = &guard.running().service.dns_forwarder;
+                let mut out = String::new();
+                writeln!(out, "DNS Forwarder:").ok();
+                for iface in &dns.listen_interface {
+                    let note = dns
+                        .listen_note
+                        .get(iface)
+                        .map(|n| format!(" ({n})"))
+                        .unwrap_or_default();
+                    writeln!(out, "  Listen interface: {iface}{note}").ok();
+                }
+                for ip in &dns.listen_address {
+                    let note = dns
+                        .listen_note
+                        .get(ip)
+                        .map(|n| format!(" ({n})"))
+                        .unwrap_or_default();
+                    writeln!(out, "  Listen address:   {ip}{note}").ok();
+                }
+                for ip in &dns.upstream {
+                    let note = dns
+                        .upstream_note
+                        .get(ip)
+                        .map(|n| format!(" ({n})"))
+                        .unwrap_or_default();
+                    writeln!(out, "  Upstream server:  {ip}{note}").ok();
+                }
+                writeln!(
+                    out,
+                    "  Register leases:  {}",
+                    if dns.register_dhcp_leases { "enabled" } else { "disabled" }
+                )
+                .ok();
+                Ok(out)
+            }
             Some("configuration") | Some("config") | Some("conf") => {
                 let guard = self.store.lock().expect("config store lock");
                 match args.get(1).map(String::as_str) {

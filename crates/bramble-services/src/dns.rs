@@ -1,6 +1,6 @@
 //! Built-in DNS forwarder with automatic DHCP lease hostname resolution.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bramble_config::Config;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 use crate::ServiceError;
@@ -30,12 +31,14 @@ pub struct DnsBlocklist {
     blocked_queries: Arc<AtomicU64>,
     meta: Arc<Mutex<DnsBlocklistMeta>>,
     cached_remote: Arc<Mutex<Option<CachedRemoteBlocklist>>>,
+    refresh_notify: Arc<Notify>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DnsBlocklistMeta {
     pub domain_count: usize,
     pub urls: Vec<String>,
+    pub url_counts: BTreeMap<String, usize>,
     pub last_refresh_unix: Option<u64>,
     pub last_error: Option<String>,
 }
@@ -45,6 +48,7 @@ pub struct DnsBlocklistSnapshot {
     pub domain_count: usize,
     pub blocked_queries: u64,
     pub urls: Vec<String>,
+    pub url_counts: BTreeMap<String, usize>,
     pub last_refresh_unix: Option<u64>,
     pub last_error: Option<String>,
 }
@@ -69,6 +73,15 @@ impl DnsBlocklist {
             );
             meta.last_error = None;
         }
+    }
+
+    pub fn set_url_counts(&self, counts: BTreeMap<String, usize>) {
+        self.meta.lock().expect("dns blocklist meta lock").url_counts = counts;
+    }
+
+    pub fn trigger_refresh(&self) {
+        self.clear_cached_remote();
+        self.refresh_notify.notify_one();
     }
 
     pub fn record_error(&self, err: String) {
@@ -127,6 +140,7 @@ impl DnsBlocklist {
             domain_count: meta.domain_count,
             blocked_queries: self.blocked_queries.load(Ordering::Relaxed),
             urls: meta.urls.clone(),
+            url_counts: meta.url_counts.clone(),
             last_refresh_unix: meta.last_refresh_unix,
             last_error: meta.last_error.clone(),
         }
@@ -210,6 +224,7 @@ pub async fn run_blocklist_refresher(
         .collect();
     if urls.is_empty() {
         blocklist.clear_cached_remote();
+        blocklist.set_url_counts(BTreeMap::new());
         blocklist.set_domains(base, urls, true);
         return;
     }
@@ -222,7 +237,10 @@ pub async fn run_blocklist_refresher(
         blocklist.set_domains(cached, urls.clone(), false);
         let elapsed = fetched_at.elapsed();
         if elapsed < refresh_dur {
-            sleep(refresh_dur - elapsed).await;
+            tokio::select! {
+                _ = sleep(refresh_dur - elapsed) => {}
+                _ = blocklist.refresh_notify.notified() => {}
+            }
         }
     } else {
         blocklist.set_domains(base.clone(), urls.clone(), false);
@@ -234,36 +252,49 @@ pub async fn run_blocklist_refresher(
         let urls_clone = urls.clone();
         let res = tokio::task::spawn_blocking(move || fetch_all_blocklists(&urls_clone)).await;
         match res {
-            Ok(Ok(fetched)) => {
+            Ok(Ok((fetched, url_counts))) => {
                 blocklist.set_cached_remote(urls.clone(), fetched.clone(), Instant::now());
+                blocklist.set_url_counts(url_counts);
                 let mut merged = fetched;
                 merged.extend(base.iter().cloned());
                 let total = merged.len();
                 blocklist.set_domains(merged, urls.clone(), true);
                 logger.info("dns", format!("loaded {total} blocked domains"));
                 failures = 0;
-                sleep(refresh_dur).await;
+                tokio::select! {
+                    _ = sleep(refresh_dur) => {}
+                    _ = blocklist.refresh_notify.notified() => {}
+                }
             }
             Ok(Err(err)) => {
                 blocklist.record_error(err.clone());
                 logger.warn("dns", format!("blocklist refresh failed: {err}"));
                 let delay = retry_secs[failures.min(retry_secs.len() - 1)];
                 failures += 1;
-                sleep(Duration::from_secs(delay)).await;
+                tokio::select! {
+                    _ = sleep(Duration::from_secs(delay)) => {}
+                    _ = blocklist.refresh_notify.notified() => {}
+                }
             }
             Err(_) => {
-                sleep(Duration::from_secs(30)).await;
+                tokio::select! {
+                    _ = sleep(Duration::from_secs(30)) => {}
+                    _ = blocklist.refresh_notify.notified() => {}
+                }
             }
         }
     }
 }
 
-fn fetch_all_blocklists(urls: &[String]) -> Result<HashSet<String>, String> {
+fn fetch_all_blocklists(
+    urls: &[String],
+) -> Result<(HashSet<String>, BTreeMap<String, usize>), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
         .timeout_read(Duration::from_secs(20))
         .build();
     let mut merged = HashSet::new();
+    let mut counts = BTreeMap::new();
     for url in urls {
         let resp = agent
             .get(url)
@@ -274,9 +305,11 @@ fn fetch_all_blocklists(urls: &[String]) -> Result<HashSet<String>, String> {
             .take(32 * 1024 * 1024)
             .read_to_string(&mut text)
             .map_err(|e| format!("read `{url}`: {e}"))?;
-        merged.extend(parse_blocklist_text(&text));
+        let parsed = parse_blocklist_text(&text);
+        counts.insert(url.clone(), parsed.len());
+        merged.extend(parsed);
     }
-    Ok(merged)
+    Ok((merged, counts))
 }
 
 /// Extract the queried QNAME (e.g. `nas.home.arpa`) and QTYPE from a raw DNS packet.
@@ -579,23 +612,124 @@ async fn bind_dns_tcp(addr: SocketAddr) -> std::io::Result<TcpListener> {
     }
 }
 
-/// Run the DNS forwarder on the configured listen addresses (UDP/53 and TCP/53 per RFC 5625/7766).
+/// Resolve all IPv4/IPv6 addresses assigned to `ifname` from config (and live kernel state on Linux).
+pub fn resolve_interface_listen_ips(config: &Config, ifname: &str) -> Vec<IpAddr> {
+    let mut ips = Vec::new();
+    let mut push_cidr = |raw: &str| {
+        if raw.eq_ignore_ascii_case("dhcp") {
+            return;
+        }
+        let ip_part = raw.split('/').next().unwrap_or(raw).trim();
+        if let Ok(ip) = ip_part.parse::<IpAddr>()
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    };
+
+    if let Some((parent, vid_str)) = ifname.split_once('.')
+        && let Ok(vid) = vid_str.parse::<u16>()
+    {
+        if let Some(eth) = config.interfaces.ethernet.get(parent)
+            && let Some(vlan) = eth.vif.get(&vid)
+        {
+            for a in &vlan.address {
+                push_cidr(a);
+            }
+        }
+        if let Some(bond) = config.interfaces.bonding.get(parent)
+            && let Some(vlan) = bond.vif.get(&vid)
+        {
+            for a in &vlan.address {
+                push_cidr(a);
+            }
+        }
+    } else {
+        if let Some(eth) = config.interfaces.ethernet.get(ifname) {
+            for a in &eth.address {
+                push_cidr(a);
+            }
+        }
+        if let Some(bond) = config.interfaces.bonding.get(ifname) {
+            for a in &bond.address {
+                push_cidr(a);
+            }
+        }
+        if let Some(br) = config.interfaces.bridge.get(ifname) {
+            for a in &br.address {
+                push_cidr(a);
+            }
+        }
+        if let Some(wg) = config.interfaces.wireguard.get(ifname) {
+            for a in &wg.address {
+                push_cidr(a);
+            }
+        }
+        if let Some(lo) = config.interfaces.loopback.get(ifname) {
+            for a in &lo.address {
+                push_cidr(a);
+            }
+        }
+        if let Some(vti) = config.interfaces.vti.get(ifname) {
+            for a in &vti.address {
+                push_cidr(a);
+            }
+        }
+        if let Some(gre) = config.interfaces.gre.get(ifname) {
+            for a in &gre.address {
+                push_cidr(a);
+            }
+        }
+        if let Some(vx) = config.interfaces.vxlan.get(ifname) {
+            for a in &vx.address {
+                push_cidr(a);
+            }
+        }
+    }
+
+    if let Ok(live_ifs) = bramble_dataplane::query_interfaces()
+        && let Some(live) = live_ifs.into_iter().find(|i| i.name == ifname)
+    {
+        for a in &live.addresses {
+            push_cidr(a);
+        }
+    }
+    ips
+}
+
+/// Run the DNS forwarder on the configured listen addresses & interfaces (UDP/53 and TCP/53 per RFC 5625/7766).
 pub async fn run_dns_forwarder(
     config: &Config,
     leases: LeaseTable,
     blocklist: DnsBlocklist,
 ) -> Result<(), ServiceError> {
     let dns = &config.service.dns_forwarder;
-    if dns.listen_address.is_empty() || dns.upstream.is_empty() {
+    if (dns.listen_address.is_empty() && dns.listen_interface.is_empty()) || dns.upstream.is_empty()
+    {
         return Ok(());
     }
 
-    let mut listen_ips = Vec::with_capacity(dns.listen_address.len());
+    let mut listen_ips = Vec::with_capacity(dns.listen_address.len() + dns.listen_interface.len());
     for addr in &dns.listen_address {
         let ip: IpAddr = addr
             .parse()
             .map_err(|e| ServiceError::Config(format!("invalid dns listen address `{addr}`: {e}")))?;
-        listen_ips.push(ip);
+        if !listen_ips.contains(&ip) {
+            listen_ips.push(ip);
+        }
+    }
+    for iface in &dns.listen_interface {
+        for ip in resolve_interface_listen_ips(config, iface) {
+            if matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80) {
+                continue;
+            }
+            if !listen_ips.contains(&ip) {
+                listen_ips.push(ip);
+            }
+        }
+    }
+    if listen_ips.is_empty() {
+        return Ok(());
     }
 
     let mut upstream_addrs = Vec::with_capacity(dns.upstream.len());

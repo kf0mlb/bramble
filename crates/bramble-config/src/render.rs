@@ -1626,6 +1626,7 @@ pub fn render_curly(config: &Config) -> String {
     // service
     if !config.service.dhcp_server.network.is_empty()
         || !config.service.dns_forwarder.listen_address.is_empty()
+        || !config.service.dns_forwarder.listen_interface.is_empty()
         || !config.service.dns_forwarder.upstream.is_empty()
         || !config.service.netwatch.host.is_empty()
         || !config.service.ddns.is_empty()
@@ -1704,14 +1705,42 @@ pub fn render_curly(config: &Config) -> String {
             writeln!(out, "    }}").ok();
         }
         if !config.service.dns_forwarder.listen_address.is_empty()
+            || !config.service.dns_forwarder.listen_interface.is_empty()
             || !config.service.dns_forwarder.upstream.is_empty()
         {
             writeln!(out, "    dns-forwarder {{").ok();
+            for iface in &config.service.dns_forwarder.listen_interface {
+                if let Some(note) = config.service.dns_forwarder.listen_note.get(iface) {
+                    writeln!(
+                        out,
+                        "        listen-interface {} note {}",
+                        quote(iface),
+                        quote(note)
+                    )
+                    .ok();
+                } else {
+                    writeln!(out, "        listen-interface {}", quote(iface)).ok();
+                }
+            }
             for ip in &config.service.dns_forwarder.listen_address {
-                writeln!(out, "        listen-address {}", quote(ip)).ok();
+                if let Some(note) = config.service.dns_forwarder.listen_note.get(ip) {
+                    writeln!(
+                        out,
+                        "        listen-address {} note {}",
+                        quote(ip),
+                        quote(note)
+                    )
+                    .ok();
+                } else {
+                    writeln!(out, "        listen-address {}", quote(ip)).ok();
+                }
             }
             for ip in &config.service.dns_forwarder.upstream {
-                writeln!(out, "        upstream {}", quote(ip)).ok();
+                if let Some(note) = config.service.dns_forwarder.upstream_note.get(ip) {
+                    writeln!(out, "        upstream {} note {}", quote(ip), quote(note)).ok();
+                } else {
+                    writeln!(out, "        upstream {}", quote(ip)).ok();
+                }
             }
             if config.service.dns_forwarder.register_dhcp_leases {
                 writeln!(out, "        register-dhcp-leases true").ok();
@@ -3500,11 +3529,46 @@ pub fn render_commands(config: &Config) -> String {
         }
     }
 
+    for iface in &config.service.dns_forwarder.listen_interface {
+        writeln!(
+            out,
+            "set service dns-forwarder listen-interface {}",
+            quote(iface)
+        )
+        .ok();
+        if let Some(note) = config.service.dns_forwarder.listen_note.get(iface) {
+            writeln!(
+                out,
+                "set service dns-forwarder listen-interface {} note {}",
+                quote(iface),
+                quote(note)
+            )
+            .ok();
+        }
+    }
     for ip in &config.service.dns_forwarder.listen_address {
         writeln!(out, "set service dns-forwarder listen-address {}", quote(ip)).ok();
+        if let Some(note) = config.service.dns_forwarder.listen_note.get(ip) {
+            writeln!(
+                out,
+                "set service dns-forwarder listen-address {} note {}",
+                quote(ip),
+                quote(note)
+            )
+            .ok();
+        }
     }
     for ip in &config.service.dns_forwarder.upstream {
         writeln!(out, "set service dns-forwarder upstream {}", quote(ip)).ok();
+        if let Some(note) = config.service.dns_forwarder.upstream_note.get(ip) {
+            writeln!(
+                out,
+                "set service dns-forwarder upstream {} note {}",
+                quote(ip),
+                quote(note)
+            )
+            .ok();
+        }
     }
     if config.service.dns_forwarder.register_dhcp_leases {
         writeln!(out, "set service dns-forwarder register-dhcp-leases true").ok();
