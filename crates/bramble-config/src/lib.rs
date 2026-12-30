@@ -1487,4 +1487,28 @@ mod tests {
         store.commit().expect("clean delete must commit");
         assert!(store.running().firewall.port_knocking.is_empty());
     }
+
+    #[test]
+    fn deleting_zone_and_its_policies_prunes_empty_policy_map_and_commits() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("firewall zone iot interface eth1.10")).unwrap();
+        store.set(&tok("firewall zone lan interface eth1")).unwrap();
+        store
+            .set(&tok("firewall policy from iot to lan default-action drop"))
+            .unwrap();
+        store
+            .set(&tok("firewall policy from lan to iot default-action drop"))
+            .unwrap();
+        store.commit().unwrap();
+
+        // Deleting all policies referencing `iot` must prune the empty `iot` source map.
+        store.delete(&tok("firewall policy from iot to lan")).unwrap();
+        store.delete(&tok("firewall policy from lan to iot")).unwrap();
+        store.delete(&tok("firewall zone iot")).unwrap();
+        store
+            .commit()
+            .expect("zone deletion after removing its policies must commit");
+        assert!(!store.running().firewall.zones.contains_key("iot"));
+        assert!(!store.running().firewall.policies.contains_key("iot"));
+    }
 }

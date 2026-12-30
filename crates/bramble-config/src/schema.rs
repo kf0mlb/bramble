@@ -357,6 +357,9 @@ impl Config {
         }
 
         for (from_zone, targets) in &self.firewall.policies {
+            if targets.is_empty() {
+                continue;
+            }
             if !self.zone_exists(from_zone) {
                 return Err(ConfigError::Validation(format!(
                     "firewall policy references unknown source zone `{from_zone}`"

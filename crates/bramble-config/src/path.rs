@@ -1447,16 +1447,32 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
             }
         }
         "policy" => {
-            if need(path, 1, "from")? != "from" || need(path, 3, "to")? != "to" {
+            if need(path, 1, "from")? != "from" {
                 return Err(ConfigError::InvalidPath(
                     "expected `firewall policy from <zone> to <zone>`".into(),
                 ));
             }
             let from_zone = need(path, 2, "source zone")?;
+            if path.len() == 3 {
+                config.firewall.policies.remove(from_zone);
+                return Ok(());
+            }
+            if need(path, 3, "to")? != "to" {
+                return Err(ConfigError::InvalidPath(
+                    "expected `firewall policy from <zone> to <zone>`".into(),
+                ));
+            }
             let to_zone = need(path, 4, "destination zone")?;
             if path.len() == 5 {
-                if let Some(targets) = config.firewall.policies.get_mut(from_zone) {
+                let remove_from = if let Some(targets) = config.firewall.policies.get_mut(from_zone)
+                {
                     targets.remove(to_zone);
+                    targets.is_empty()
+                } else {
+                    false
+                };
+                if remove_from {
+                    config.firewall.policies.remove(from_zone);
                 }
             } else if path.get(5).map(String::as_str) == Some("rule") {
                 let rule_num = parse_u32("rule", need(path, 6, "rule number")?)?;

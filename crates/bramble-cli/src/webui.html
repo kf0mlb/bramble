@@ -340,7 +340,9 @@
   .modal-field label { font-size: 11px; color: var(--muted); text-transform: uppercase; }
   .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
   .hidden { display: none !important; }
-  .toast { font-size: 12px; color: var(--accent); }
+  .toast { position: fixed; bottom: 20px; right: 20px; z-index: 250; max-width: min(560px, calc(100vw - 40px)); background: var(--card); border: 1px solid var(--accent); color: var(--text); padding: 10px 14px; border-radius: 8px; font-size: 12px; line-height: 1.4; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); word-break: break-word; }
+  .toast:empty { display: none; }
+  .toast.err { border-color: var(--err); color: var(--err); background: var(--err-bg); }
   .zm-table th, .zm-table td { text-align: center; padding: 6px; }
   .zm-cell { cursor: pointer; border-radius: 4px; font-weight: 600; font-size: 11px; transition: outline 0.1s; }
   .zm-accept { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-border); }
@@ -366,7 +368,6 @@
   <span class="pill hidden" id="dirty-pill">Uncommitted changes</span>
   <span class="pill warn hidden" id="confirm-pill" title="Pending commit-confirm auto-rollback timer"></span>
   <div class="spacer"></div>
-  <span class="toast" id="toast"></span>
   <button onclick="openTab('config')">Diff</button>
   <button class="warn hidden" id="hdr-confirm" onclick="confirmPendingCommit()" title="Confirm pending commit-confirm and cancel auto-rollback">Confirm</button>
   <button class="primary" id="hdr-commit" onclick="commitConfig()">Commit</button>
@@ -376,6 +377,7 @@
   <button class="theme-btn" id="theme-toggle" onclick="toggleTheme()" title="Switch color theme" aria-label="Switch color theme"></button>
   <button onclick="logout()">Logout</button>
 </header>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <div class="main">
   <nav>
@@ -549,8 +551,11 @@ let liveSnap = {};
 
 function toast(msg) {
   const el = document.getElementById('toast');
+  if (!el) return;
+  const isErr = /error:/i.test(msg);
+  el.classList.toggle('err', isErr);
   el.textContent = msg;
-  setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 4500);
+  setTimeout(() => { if (el.textContent === msg) { el.textContent = ''; el.classList.remove('err'); } }, isErr ? 8000 : 4500);
 }
 
 async function api(path, opts = {}) {
@@ -1076,7 +1081,7 @@ async function renderTab() {
             ${cardHdr('Firewall Zones', `<button class="icon-btn primary" title="Add Zone" onclick="openZoneModal()">+</button>`)}
             <p style="color:var(--muted);font-size:12px;margin:0 0 10px 0">Assign router interfaces to security zones. Inter-zone traffic is governed by the zone matrix and rules on the Policies page.</p>
             <table><thead><tr><th>Zone</th><th>Interfaces</th><th class="act-col"></th></tr></thead>
-            <tbody>${zones.map(([z, d]) => `<tr><td>${esc(z)}</td><td>${esc((d.interfaces||[]).join(', '))}</td>${rowActs(`openZoneModal('${esc(z)}')`, `confirmDelPath('Delete zone ${esc(z)}?', ['firewall','zone','${esc(z)}'])`)}</tr>`).join('') || '<tr><td colspan="3">No zones</td></tr>'}</tbody></table>
+            <tbody>${zones.map(([z, d]) => `<tr><td>${esc(z)}</td><td>${esc((d.interfaces||[]).join(', '))}</td>${rowActs(`openZoneModal('${esc(z)}')`, `deleteZone('${esc(z)}')`)}</tr>`).join('') || '<tr><td colspan="3">No zones</td></tr>'}</tbody></table>
           </div>`;
       } else if (activeTab === 'fwobjects') {
         c.innerHTML = pageDesc('Define reusable IP/CIDR address groups, port groups, and dynamically resolved FQDN objects for use in firewall rules.')
@@ -1994,6 +1999,10 @@ function openZoneModal(zName = '') {
     if (!zn || !ifs.length) throw new Error('Zone name and at least one interface required');
     const existing = window._allZones || [];
     const polMap = window._polMap || {};
+    const prevIfs = (z && zn === zName) ? (z.interfaces || []) : [];
+    for (const old of prevIfs) {
+      if (!ifs.includes(old)) await stageDelPath(['firewall', 'zone', zn, 'interface', old], true);
+    }
     for (const i of ifs) await stageSetPath(['firewall', 'zone', zn, 'interface', i], true);
     for (const ez of existing) {
       if (ez === zn) continue;
@@ -2006,6 +2015,27 @@ function openZoneModal(zName = '') {
       }
     }
     toast(`Staged zone ${zn}`);
+    await renderTab();
+  });
+}
+
+function deleteZone(zName) {
+  const polMap = window._polMap || {};
+  const refs = [];
+  for (const [fz, targets] of Object.entries(polMap)) {
+    for (const tz of Object.keys(targets || {})) {
+      if (fz === zName || tz === zName) refs.push([fz, tz]);
+    }
+  }
+  const extra = refs.length
+    ? `<br/><span style="color:var(--muted);font-size:12px">This will also remove ${refs.length} firewall policy pair(s) referencing <b>${esc(zName)}</b>.</span>`
+    : '';
+  openConfirmModal('Confirm Delete', `Delete firewall zone <b>${esc(zName)}</b>?${extra}`, async () => {
+    for (const [fz, tz] of refs) {
+      await stageDelPath(['firewall', 'policy', 'from', fz, 'to', tz], true);
+    }
+    await stageDelPath(['firewall', 'zone', zName], true);
+    toast(`Deleted zone ${zName}` + (refs.length ? ` and ${refs.length} policy pair(s)` : ''));
     await renderTab();
   });
 }
