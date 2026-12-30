@@ -320,7 +320,7 @@
   .modal-field input:not([type="checkbox"]):not([type="radio"]), .modal-field select, .modal-field textarea { width: 100%; min-width: 0; box-sizing: border-box; }
   .modal-field input[type="checkbox"], .modal-field input[type="radio"] { width: auto; flex: 0 0 auto; }
   .modal-field.full { grid-column: 1 / -1; }
-  .fw-meta-row { grid-column: 1 / -1; display: grid; grid-template-columns: 76px repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .fw-meta-row { grid-column: 1 / -1; display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; }
   .fw-flow { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: stretch; }
   .fw-flow-arrow { display: flex; align-items: center; justify-content: center; color: var(--muted); font-weight: 700; font-size: 16px; }
   .fw-ep-box { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -330,12 +330,12 @@
   .fw-adv-details summary { font-size: 11px; color: var(--muted); cursor: pointer; user-select: none; }
   .fw-adv-details summary:hover { color: var(--text); }
   .fw-adv-details[open] summary { margin-bottom: 8px; }
-  .fw-opt-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: end; border-top: 1px solid var(--border); padding-top: 10px; }
+  .fw-opt-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px; align-items: end; border-top: 1px solid var(--border); padding-top: 10px; }
   @media (max-width: 680px) {
-    .fw-meta-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .fw-meta-row { grid-template-columns: minmax(0, 1fr); }
     .fw-flow { grid-template-columns: minmax(0, 1fr); }
     .fw-flow-arrow { display: none; }
-    .fw-opt-row { grid-template-columns: minmax(0, 1fr); }
+    .fw-opt-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   }
   .modal-field label { font-size: 11px; color: var(--muted); text-transform: uppercase; }
   .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
@@ -1776,7 +1776,7 @@ async function renderTab() {
           <div style="color:var(--muted);line-height:1.8">
             <b>Hostname:</b> ${esc(sys.host_name||'bramble')} | <b>Domain:</b> ${esc(sys.domain_name||'-')} | <b>Time Zone:</b> ${esc(sys.time_zone||'UTC')}<br/>
             <b>NTP Servers:</b> ${esc((sys.ntp?.servers||[]).join(', ')||'none')} | <b>SSH Port:</b> ${sys.ssh?.port||22}<br/>
-            <b>Web API:</b> ${apiCfg.enable?'enabled':'disabled'} on ${esc(apiCfg.listen_address||'0.0.0.0')}:${apiCfg.port||8443}<br/>
+            <b>Web API:</b> ${apiCfg.enable?'enabled':'disabled'} on ${esc(apiCfg.listen_address||'0.0.0.0')}:${apiCfg.port||8080}${apiCfg.allow_insecure_http ? ' <span style="color:var(--warn)">(insecure HTTP allowed)</span>' : ' (HTTPS)'}<br/>
             <b>ACME TLS:</b> ${apiCfg.acme?.enable ? `enabled [${esc(apiCfg.acme.challenge||'http-01')}] (${esc((apiCfg.acme.domain||[]).join(', ')||'-')}) — ${acmeSt?.has_certificate ? '<span style="color:var(--ok)">cert active</span>' : 'pending'}${acmeSt?.last_error ? ` (${esc(acmeSt.last_error)})` : ''}` : 'disabled'}
           </div>
         </div>
@@ -2018,17 +2018,14 @@ function openFwRuleModal(key = '') {
   const defTo = x?.tz || window._zmSel?.tz || zOpts[1] || zOpts[0] || '';
   const srcAdvCount = [r.source?.fqdn, r.source?.edl, r.source?.geoip, r.source?.port_knock].filter(Boolean).length;
   const dstAdvCount = [r.destination?.fqdn, r.destination?.edl, r.destination?.geoip, r.destination?.port_knock].filter(Boolean).length;
-  const body = fld('Description', 'm-pr-desc', r.description || '', 'Rule description (e.g. Allow SSH from LAN)', 'full')
-    + `<div class="fw-meta-row">`
+  const body = `<div class="fw-meta-row">`
       + fld('Rule #', 'm-pr-num', x?.rnum || '', '10')
-      + selFld('From Zone', 'm-pr-from', defFrom, zOpts)
-      + selFld('To Zone', 'm-pr-to', defTo, zOpts)
-      + selFld('Action', 'm-pr-act', r.action || 'accept', ['accept','drop','reject'])
-      + selFld('Protocol', 'm-pr-proto', r.protocol || '', ['tcp','udp','tcp_udp','icmp','icmpv6'], '', 'any')
+      + fld('Description', 'm-pr-desc', r.description || '', 'Rule description (e.g. Allow SSH from LAN)')
     + `</div>`
     + `<div class="fw-flow">`
       + `<div class="fw-ep-box">`
         + `<div class="fw-ep-title">Source</div>`
+        + selFld('From Zone', 'm-pr-from', defFrom, zOpts)
         + `<div class="fw-ep-grid">`
           + fld('Address / @Group', 'm-pr-saddr', r.source?.address || '', 'CIDR or any')
           + fld('Port(s)', 'm-pr-sport', (r.source?.port || []).join(','), 'e.g. 80,443')
@@ -2046,6 +2043,7 @@ function openFwRuleModal(key = '') {
       + `<div class="fw-flow-arrow">&rarr;</div>`
       + `<div class="fw-ep-box">`
         + `<div class="fw-ep-title">Destination</div>`
+        + selFld('To Zone', 'm-pr-to', defTo, zOpts)
         + `<div class="fw-ep-grid">`
           + fld('Address / @Group', 'm-pr-daddr', r.destination?.address || '', 'CIDR or any')
           + fld('Port(s)', 'm-pr-dport', (r.destination?.port || []).join(','), 'e.g. 22,443')
@@ -2062,9 +2060,11 @@ function openFwRuleModal(key = '') {
       + `</div>`
     + `</div>`
     + `<div class="fw-opt-row">`
+      + selFld('Action', 'm-pr-act', r.action || 'accept', ['accept','drop','reject'])
+      + selFld('Protocol', 'm-pr-proto', r.protocol || '', ['tcp','udp','tcp_udp','icmp','icmpv6'], '', 'any')
       + selFld('Schedule', 'm-pr-sched', r.schedule || '', Object.keys(window._fwSched || {}), '', 'always')
-      + fld('Rate Limit (/sec)', 'm-pr-limit', r.rate_limit_per_sec || '', 'unlimited')
-      + `<div class="modal-field" style="padding-bottom:6px"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text)"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Enable Logging</label></div>`
+      + fld('Rate Limit (/s)', 'm-pr-limit', r.rate_limit_per_sec || '', 'unlimited')
+      + `<div class="modal-field" style="padding-bottom:6px"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text);white-space:nowrap"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Log</label></div>`
     + `</div>`;
   openFormModal(key ? `Edit Firewall Rule #${x.rnum}` : 'Add Firewall Policy Rule', body, async () => {
     const f = val('m-pr-from'), t = val('m-pr-to'), n = val('m-pr-num'), a = val('m-pr-act'), p = val('m-pr-proto');
@@ -3603,12 +3603,14 @@ function openBannerModal() {
 
 function openApiModal() {
   const a = window._apiCfg || {};
-  const body = fld('Listen IP', 'm-api-l', a.listen_address || '0.0.0.0', '0.0.0.0') + fld('Port', 'm-api-p', a.port || '8443', '8443')
+  const body = fld('Listen IP', 'm-api-l', a.listen_address || '0.0.0.0', '0.0.0.0') + fld('Port', 'm-api-p', a.port || '8080', '8080')
     + fld('CORS Origin (opt)', 'm-api-c', a.cors_allow_origin || '', '*', 'full')
-    + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-api-e" ${a.enable?'checked':''}/> Enable Web UI &amp; REST API</label></div>`;
+    + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-api-e" ${a.enable?'checked':''}/> Enable Web UI &amp; REST API</label></div>`
+    + `<div class="modal-field full"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="m-api-http" ${a.allow_insecure_http?'checked':''}/> Allow Insecure HTTP (plaintext when ACME/static TLS are unset)</label></div>`;
   openFormModal('Web UI / REST API Settings', body, async () => {
-    const l = val('m-api-l'), p = val('m-api-p'), c = val('m-api-c'), e = document.getElementById('m-api-e')?.checked;
+    const l = val('m-api-l'), p = val('m-api-p'), c = val('m-api-c'), e = document.getElementById('m-api-e')?.checked, ins = document.getElementById('m-api-http')?.checked;
     await stageSetPath(['service', 'api', 'enable', e ? 'true' : 'false'], true);
+    await stageSetPath(['service', 'api', 'allow-insecure-http', ins ? 'true' : 'false'], true);
     if (l) await stageSetPath(['service', 'api', 'listen-address', l], true);
     if (p) await stageSetPath(['service', 'api', 'port', p], true);
     if (c) await stageSetPath(['service', 'api', 'cors-allow-origin', c], true);

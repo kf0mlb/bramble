@@ -1715,7 +1715,7 @@ impl ShellState {
                 match args.get(1).map(String::as_str) {
                     None => Ok(guard.show_running_curly()),
                     Some("commands") | Some("cmds") => Ok(guard.show_running_commands()),
-                    Some("json") => render_json(guard.running())
+                    Some("json") => render_json(&guard.running().redacted())
                         .map(|s| format!("{s}\n"))
                         .map_err(|e| e.to_string()),
                     Some(other) => Err(format!("unknown configuration format `{other}`")),
@@ -1918,7 +1918,7 @@ impl ShellState {
                 let guard = self.store.lock().expect("config store lock");
                 let args = &tokens[1..];
                 if args.len() == 1 && args[0] == "json" {
-                    render_json(guard.candidate())
+                    render_json(&guard.candidate().redacted())
                         .map(|s| Some(format!("{s}\n")))
                         .map_err(|e| e.to_string())
                 } else if args.last().map(String::as_str) == Some("commands") {

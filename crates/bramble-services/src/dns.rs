@@ -5,7 +5,7 @@ use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bramble_config::Config;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -16,12 +16,20 @@ use crate::ServiceError;
 use crate::lease::LeaseTable;
 use crate::syslog::LogRingBuffer;
 
+#[derive(Debug, Clone)]
+struct CachedRemoteBlocklist {
+    urls: Vec<String>,
+    domains: HashSet<String>,
+    fetched_at: Instant,
+}
+
 /// Live DNS RPZ / blocklist sinkhole state shared between the forwarder and CLI.
 #[derive(Debug, Clone, Default)]
 pub struct DnsBlocklist {
     domains: Arc<RwLock<HashSet<String>>>,
     blocked_queries: Arc<AtomicU64>,
     meta: Arc<Mutex<DnsBlocklistMeta>>,
+    cached_remote: Arc<Mutex<Option<CachedRemoteBlocklist>>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -65,6 +73,27 @@ impl DnsBlocklist {
 
     pub fn record_error(&self, err: String) {
         self.meta.lock().expect("dns blocklist meta lock").last_error = Some(err);
+    }
+
+    fn get_cached_remote(&self, urls: &[String]) -> Option<(HashSet<String>, Instant)> {
+        let guard = self.cached_remote.lock().expect("dns blocklist cache lock");
+        guard
+            .as_ref()
+            .filter(|c| c.urls == urls)
+            .map(|c| (c.domains.clone(), c.fetched_at))
+    }
+
+    fn set_cached_remote(&self, urls: Vec<String>, domains: HashSet<String>, fetched_at: Instant) {
+        *self.cached_remote.lock().expect("dns blocklist cache lock") =
+            Some(CachedRemoteBlocklist {
+                urls,
+                domains,
+                fetched_at,
+            });
+    }
+
+    fn clear_cached_remote(&self) {
+        *self.cached_remote.lock().expect("dns blocklist cache lock") = None;
     }
 
     pub fn is_blocked(&self, qname: &str) -> bool {
@@ -179,9 +208,24 @@ pub async fn run_blocklist_refresher(
         .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    blocklist.set_domains(base.clone(), urls.clone(), urls.is_empty());
     if urls.is_empty() {
+        blocklist.clear_cached_remote();
+        blocklist.set_domains(base, urls, true);
         return;
+    }
+
+    let refresh_dur = Duration::from_secs(refresh_hours.max(1) * 3600);
+    if let Some((mut cached, fetched_at)) = blocklist.get_cached_remote(&urls) {
+        // Reuse already-downloaded blocklists across unrelated commits (while immediately
+        // applying any changes to `static_domains`) and wait out the remaining refresh timer.
+        cached.extend(base.iter().cloned());
+        blocklist.set_domains(cached, urls.clone(), false);
+        let elapsed = fetched_at.elapsed();
+        if elapsed < refresh_dur {
+            sleep(refresh_dur - elapsed).await;
+        }
+    } else {
+        blocklist.set_domains(base.clone(), urls.clone(), false);
     }
 
     let retry_secs = [5u64, 15, 30, 60];
@@ -190,13 +234,15 @@ pub async fn run_blocklist_refresher(
         let urls_clone = urls.clone();
         let res = tokio::task::spawn_blocking(move || fetch_all_blocklists(&urls_clone)).await;
         match res {
-            Ok(Ok(mut merged)) => {
+            Ok(Ok(fetched)) => {
+                blocklist.set_cached_remote(urls.clone(), fetched.clone(), Instant::now());
+                let mut merged = fetched;
                 merged.extend(base.iter().cloned());
                 let total = merged.len();
                 blocklist.set_domains(merged, urls.clone(), true);
                 logger.info("dns", format!("loaded {total} blocked domains"));
                 failures = 0;
-                sleep(Duration::from_secs(refresh_hours.max(1) * 3600)).await;
+                sleep(refresh_dur).await;
             }
             Ok(Err(err)) => {
                 blocklist.record_error(err.clone());
@@ -758,5 +804,21 @@ mod tests {
         assert_ne!(formerr[2] & 0x80, 0);
         assert_eq!(formerr[3] & 0x0F, 1);
         assert_eq!(&formerr[4..12], &[0; 8]);
+    }
+
+    #[test]
+    fn dns_blocklist_remote_cache_reuses_same_urls_and_invalidates_on_change() {
+        let bl = DnsBlocklist::new();
+        let urls = vec!["https://example.invalid/list.txt".to_owned()];
+        let mut doms = HashSet::new();
+        doms.insert("ads.example.com".to_owned());
+        bl.set_cached_remote(urls.clone(), doms, Instant::now());
+
+        let (cached, _) = bl.get_cached_remote(&urls).expect("cache hit for identical URLs");
+        assert!(cached.contains("ads.example.com"));
+        assert!(bl.get_cached_remote(&["https://example.invalid/other.txt".to_owned()]).is_none());
+
+        bl.clear_cached_remote();
+        assert!(bl.get_cached_remote(&urls).is_none());
     }
 }

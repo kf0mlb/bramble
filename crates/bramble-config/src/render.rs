@@ -1875,9 +1875,7 @@ pub fn render_curly(config: &Config) -> String {
             if let Some(peer) = &cts.peer_address {
                 writeln!(out, "        peer-address {}", quote(peer)).ok();
             }
-            if cts.port != 3780 {
-                writeln!(out, "        port {}", cts.port).ok();
-            }
+            writeln!(out, "        port {}", cts.port).ok();
             if cts.sync_interval_secs != 1 {
                 writeln!(out, "        sync-interval {}", cts.sync_interval_secs).ok();
             }
@@ -1898,9 +1896,7 @@ pub fn render_curly(config: &Config) -> String {
             if let Some(la) = &snmp.listen_address {
                 writeln!(out, "        listen-address {}", quote(la)).ok();
             }
-            if snmp.port != 161 {
-                writeln!(out, "        port {}", snmp.port).ok();
-            }
+            writeln!(out, "        port {}", snmp.port).ok();
             if let Some(c) = &snmp.contact {
                 writeln!(out, "        contact {}", quote(c)).ok();
             }
@@ -1952,9 +1948,7 @@ pub fn render_curly(config: &Config) -> String {
             if let Some(la) = &m.listen_address {
                 writeln!(out, "        listen-address {}", quote(la)).ok();
             }
-            if m.port != 9100 {
-                writeln!(out, "        port {}", m.port).ok();
-            }
+            writeln!(out, "        port {}", m.port).ok();
             writeln!(out, "    }}").ok();
         }
         let mdns = &config.service.mdns.repeater;
@@ -2014,9 +2008,7 @@ pub fn render_curly(config: &Config) -> String {
             if let Some(la) = &api.listen_address {
                 writeln!(out, "        listen-address {}", quote(la)).ok();
             }
-            if api.port != 8080 {
-                writeln!(out, "        port {}", api.port).ok();
-            }
+            writeln!(out, "        port {}", api.port).ok();
             if let Some(cors) = &api.cors_allow_origin {
                 writeln!(out, "        cors-allow-origin {}", quote(cors)).ok();
             }
@@ -3703,7 +3695,7 @@ pub fn render_commands(config: &Config) -> String {
     if let Some(peer) = &cts.peer_address {
         writeln!(out, "set service conntrack-sync peer-address {}", quote(peer)).ok();
     }
-    if cts.port != 3780 {
+    if cts.enable || cts.port != 3780 {
         writeln!(out, "set service conntrack-sync port {}", cts.port).ok();
     }
     if cts.sync_interval_secs != 1 {
@@ -3728,7 +3720,7 @@ pub fn render_commands(config: &Config) -> String {
     if let Some(la) = &snmp.listen_address {
         writeln!(out, "set service snmp listen-address {}", quote(la)).ok();
     }
-    if snmp.port != 161 {
+    if !snmp.community.is_empty() || !snmp.v3.user.is_empty() || snmp.port != 161 {
         writeln!(out, "set service snmp port {}", snmp.port).ok();
     }
     if let Some(c) = &snmp.contact {
@@ -3795,7 +3787,7 @@ pub fn render_commands(config: &Config) -> String {
     if let Some(la) = &m.listen_address {
         writeln!(out, "set service metrics listen-address {}", quote(la)).ok();
     }
-    if m.port != 9100 {
+    if m.enable || m.port != 9100 {
         writeln!(out, "set service metrics port {}", m.port).ok();
     }
 
@@ -3818,7 +3810,7 @@ pub fn render_commands(config: &Config) -> String {
     if let Some(la) = &api.listen_address {
         writeln!(out, "set service api listen-address {}", quote(la)).ok();
     }
-    if api.port != 8080 {
+    if api.enable || api.port != 8080 {
         writeln!(out, "set service api port {}", api.port).ok();
     }
     if let Some(cors) = &api.cors_allow_origin {

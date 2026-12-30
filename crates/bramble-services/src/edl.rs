@@ -1,10 +1,10 @@
 //! External Dynamic Lists (EDLs) periodic IP/CIDR blocklist & allowlist fetcher.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bramble_config::{EdlConfig, GeoIpConfig};
 use bramble_dataplane::{EdlDataplaneEntry, apply_edl_sets};
@@ -22,9 +22,18 @@ pub struct EdlEntryStatus {
     pub last_error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct CachedEdl {
+    url: String,
+    host_ips: Vec<Ipv4Addr>,
+    cidrs: Vec<String>,
+    fetched_at: Instant,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct EdlStatus {
     inner: Arc<Mutex<BTreeMap<String, EdlEntryStatus>>>,
+    cache: Arc<Mutex<BTreeMap<String, CachedEdl>>>,
 }
 
 impl EdlStatus {
@@ -50,6 +59,38 @@ impl EdlStatus {
                     last_error: None,
                 });
         }
+        drop(guard);
+
+        let mut cache = self.cache.lock().expect("edl cache lock");
+        cache.retain(|k, v| {
+            edls.get(k)
+                .and_then(|cfg| cfg.url.as_deref())
+                .is_some_and(|u| u == v.url)
+        });
+    }
+
+    fn get_cached(&self, name: &str, url: &str) -> Option<CachedEdl> {
+        let cache = self.cache.lock().expect("edl cache lock");
+        cache.get(name).filter(|c| c.url == url).cloned()
+    }
+
+    fn set_cached(
+        &self,
+        name: &str,
+        url: String,
+        host_ips: Vec<Ipv4Addr>,
+        cidrs: Vec<String>,
+        fetched_at: Instant,
+    ) {
+        self.cache.lock().expect("edl cache lock").insert(
+            name.to_owned(),
+            CachedEdl {
+                url,
+                host_ips,
+                cidrs,
+                fetched_at,
+            },
+        );
     }
 
     pub fn record_success(&self, name: &str, ip_count: usize, cidr_count: usize) {
@@ -134,76 +175,7 @@ pub async fn run_edl_refresher(
     status: EdlStatus,
     logger: LogRingBuffer,
 ) {
-    if edls.is_empty() {
-        let _ = apply_edl_sets(&[]);
-        return;
-    }
-
-    let min_refresh_hrs = edls
-        .values()
-        .map(|e| e.refresh_hours.max(1))
-        .min()
-        .unwrap_or(24);
-    let retry_secs = [5u64, 15, 30, 60];
-    let mut failures = 0usize;
-
-    loop {
-        let mut compiled = Vec::new();
-        let mut any_err = false;
-        for (name, cfg) in &edls {
-            let Some(url) = &cfg.url else {
-                continue;
-            };
-            let url_clone = url.clone();
-            let res = tokio::task::spawn_blocking(move || fetch_edl_url(&url_clone)).await;
-            match res {
-                Ok(Ok(body)) => {
-                    let (host_ips, cidrs) = parse_edl_text(&body);
-                    let ip_count = host_ips.len();
-                    let cidr_count = cidrs.len();
-                    status.record_success(name, ip_count, cidr_count);
-                    logger.info(
-                        "edl",
-                        format!("loaded EDL `{name}` ({ip_count} IPs, {cidr_count} CIDRs)"),
-                    );
-                    compiled.push(EdlDataplaneEntry {
-                        name: format!("edl_{name}"),
-                        host_ips,
-                        cidrs,
-                    });
-                }
-                Ok(Err(err)) => {
-                    any_err = true;
-                    status.record_error(name, err.clone());
-                    logger.warn("edl", format!("EDL `{name}` fetch failed: {err}"));
-                }
-                Err(_) => {
-                    any_err = true;
-                }
-            }
-        }
-
-        if !compiled.is_empty() {
-            match tokio::task::spawn_blocking(move || apply_edl_sets(&compiled)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
-                    logger.error("edl", format!("failed to apply EDL nf_tables sets: {err}"));
-                }
-                Err(err) => {
-                    logger.error("edl", format!("EDL nf_tables apply task panicked: {err}"));
-                }
-            }
-        }
-
-        if any_err {
-            let delay = retry_secs[failures.min(retry_secs.len() - 1)];
-            failures += 1;
-            sleep(Duration::from_secs(delay)).await;
-        } else {
-            failures = 0;
-            sleep(Duration::from_secs(min_refresh_hrs * 3600)).await;
-        }
-    }
+    run_edl_and_geoip_refresher(edls, status, BTreeMap::new(), GeoIpStatus::new(), logger).await;
 }
 
 fn fetch_edl_url(url: &str) -> Result<String, String> {
@@ -233,9 +205,19 @@ pub struct GeoIpEntryStatus {
     pub last_error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct CachedGeoIp {
+    countries: Vec<String>,
+    asns: Vec<String>,
+    host_ips: Vec<Ipv4Addr>,
+    cidrs: Vec<String>,
+    fetched_at: Instant,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GeoIpStatus {
     inner: Arc<Mutex<BTreeMap<String, GeoIpEntryStatus>>>,
+    cache: Arc<Mutex<BTreeMap<String, CachedGeoIp>>>,
 }
 
 impl GeoIpStatus {
@@ -262,6 +244,42 @@ impl GeoIpStatus {
                     last_error: None,
                 });
         }
+        drop(guard);
+
+        let mut cache = self.cache.lock().expect("geoip cache lock");
+        cache.retain(|k, v| {
+            geoips
+                .get(k)
+                .is_some_and(|cfg| cfg.country == v.countries && cfg.asn == v.asns)
+        });
+    }
+
+    fn get_cached(&self, name: &str, cfg: &GeoIpConfig) -> Option<CachedGeoIp> {
+        let cache = self.cache.lock().expect("geoip cache lock");
+        cache
+            .get(name)
+            .filter(|c| c.countries == cfg.country && c.asns == cfg.asn)
+            .cloned()
+    }
+
+    fn set_cached(
+        &self,
+        name: &str,
+        cfg: &GeoIpConfig,
+        host_ips: Vec<Ipv4Addr>,
+        cidrs: Vec<String>,
+        fetched_at: Instant,
+    ) {
+        self.cache.lock().expect("geoip cache lock").insert(
+            name.to_owned(),
+            CachedGeoIp {
+                countries: cfg.country.clone(),
+                asns: cfg.asn.clone(),
+                host_ips,
+                cidrs,
+                fetched_at,
+            },
+        );
     }
 
     pub fn record_success(&self, name: &str, cidr_count: usize) {
@@ -338,7 +356,17 @@ fn parse_ripe_country_resources(json_str: &str) -> Result<Vec<String>, String> {
     Ok(cidrs)
 }
 
+fn apply_edl_sets_serialized(entries: &[EdlDataplaneEntry]) -> Result<(), bramble_dataplane::DataplaneError> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let _guard = LOCK.get_or_init(|| Mutex::new(())).lock().expect("edl apply lock");
+    apply_edl_sets(entries)
+}
+
 /// Periodically download and push both EDLs and GeoIP/ASN sets into `nf_tables`.
+///
+/// Reuses cached payloads across commits and honors each individual EDL/GeoIP entry's
+/// `refresh_hours` timer so unrelated config commits re-apply the cached `nf_tables` sets
+/// without re-downloading lists over the network.
 pub async fn run_edl_and_geoip_refresher(
     edls: BTreeMap<String, EdlConfig>,
     edl_status: EdlStatus,
@@ -347,34 +375,73 @@ pub async fn run_edl_and_geoip_refresher(
     logger: LogRingBuffer,
 ) {
     if edls.is_empty() && geoips.is_empty() {
-        let _ = apply_edl_sets(&[]);
+        let _ = apply_edl_sets_serialized(&[]);
         return;
     }
 
-    let min_edl = edls.values().map(|e| e.refresh_hours.max(1)).min();
-    let min_geo = geoips.values().map(|g| g.refresh_hours.max(1)).min();
-    let min_refresh_hrs = [min_edl, min_geo]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(24);
     let retry_secs = [5u64, 15, 30, 60];
-    let mut failures = 0usize;
+    let mut retries: HashMap<String, (usize, Instant)> = HashMap::new();
+    let mut applied_once = false;
 
     loop {
+        let now = Instant::now();
         let mut compiled = Vec::new();
-        let mut any_err = false;
+        let mut any_changed = !applied_once;
+        let mut next_wake: Option<Duration> = None;
+        let mut record_wake = |d: Duration| {
+            next_wake = Some(match next_wake {
+                Some(cur) => cur.min(d),
+                None => d,
+            });
+        };
 
         for (name, cfg) in &edls {
             let Some(url) = &cfg.url else {
                 continue;
             };
+            let refresh_dur = Duration::from_secs(cfg.refresh_hours.max(1) * 3600);
+            let cached = edl_status.get_cached(name, url);
+            if let Some(ref c) = cached {
+                let elapsed = now.saturating_duration_since(c.fetched_at);
+                if elapsed < refresh_dur {
+                    compiled.push(EdlDataplaneEntry {
+                        name: format!("edl_{name}"),
+                        host_ips: c.host_ips.clone(),
+                        cidrs: c.cidrs.clone(),
+                    });
+                    record_wake(refresh_dur - elapsed);
+                    continue;
+                }
+            }
+
+            let retry_key = format!("edl:{name}");
+            if let Some((_, retry_at)) = retries.get(&retry_key)
+                && *retry_at > now
+            {
+                if let Some(c) = cached {
+                    compiled.push(EdlDataplaneEntry {
+                        name: format!("edl_{name}"),
+                        host_ips: c.host_ips,
+                        cidrs: c.cidrs,
+                    });
+                }
+                record_wake(retry_at.saturating_duration_since(now));
+                continue;
+            }
+
             let url_clone = url.clone();
             match tokio::task::spawn_blocking(move || fetch_edl_url(&url_clone)).await {
                 Ok(Ok(body)) => {
                     let (host_ips, cidrs) = parse_edl_text(&body);
                     let ip_count = host_ips.len();
                     let cidr_count = cidrs.len();
+                    edl_status.set_cached(
+                        name,
+                        url.clone(),
+                        host_ips.clone(),
+                        cidrs.clone(),
+                        Instant::now(),
+                    );
                     edl_status.record_success(name, ip_count, cidr_count);
                     logger.info(
                         "edl",
@@ -385,21 +452,83 @@ pub async fn run_edl_and_geoip_refresher(
                         host_ips,
                         cidrs,
                     });
+                    retries.remove(&retry_key);
+                    any_changed = true;
+                    record_wake(refresh_dur);
                 }
                 Ok(Err(err)) => {
-                    any_err = true;
+                    let attempts = retries.get(&retry_key).map(|(n, _)| *n).unwrap_or(0);
+                    let delay = Duration::from_secs(retry_secs[attempts.min(retry_secs.len() - 1)]);
+                    retries.insert(retry_key, (attempts + 1, Instant::now() + delay));
                     edl_status.record_error(name, err.clone());
                     logger.warn("edl", format!("EDL `{name}` fetch failed: {err}"));
+                    if let Some(c) = cached {
+                        compiled.push(EdlDataplaneEntry {
+                            name: format!("edl_{name}"),
+                            host_ips: c.host_ips,
+                            cidrs: c.cidrs,
+                        });
+                    }
+                    record_wake(delay);
                 }
-                Err(_) => any_err = true,
+                Err(_) => {
+                    let attempts = retries.get(&retry_key).map(|(n, _)| *n).unwrap_or(0);
+                    let delay = Duration::from_secs(retry_secs[attempts.min(retry_secs.len() - 1)]);
+                    retries.insert(retry_key, (attempts + 1, Instant::now() + delay));
+                    if let Some(c) = cached {
+                        compiled.push(EdlDataplaneEntry {
+                            name: format!("edl_{name}"),
+                            host_ips: c.host_ips,
+                            cidrs: c.cidrs,
+                        });
+                    }
+                    record_wake(delay);
+                }
             }
         }
 
         for (name, cfg) in &geoips {
+            let refresh_dur = Duration::from_secs(cfg.refresh_hours.max(1) * 3600);
+            let cached = geoip_status.get_cached(name, cfg);
+            if let Some(ref c) = cached {
+                let elapsed = now.saturating_duration_since(c.fetched_at);
+                if elapsed < refresh_dur {
+                    compiled.push(EdlDataplaneEntry {
+                        name: format!("geo_{name}"),
+                        host_ips: c.host_ips.clone(),
+                        cidrs: c.cidrs.clone(),
+                    });
+                    record_wake(refresh_dur - elapsed);
+                    continue;
+                }
+            }
+
+            let retry_key = format!("geo:{name}");
+            if let Some((_, retry_at)) = retries.get(&retry_key)
+                && *retry_at > now
+            {
+                if let Some(c) = cached {
+                    compiled.push(EdlDataplaneEntry {
+                        name: format!("geo_{name}"),
+                        host_ips: c.host_ips,
+                        cidrs: c.cidrs,
+                    });
+                }
+                record_wake(retry_at.saturating_duration_since(now));
+                continue;
+            }
+
             let cfg_clone = cfg.clone();
             match tokio::task::spawn_blocking(move || fetch_geoip_prefixes(&cfg_clone)).await {
                 Ok(Ok((host_ips, cidrs))) => {
                     let total = host_ips.len() + cidrs.len();
+                    geoip_status.set_cached(
+                        name,
+                        cfg,
+                        host_ips.clone(),
+                        cidrs.clone(),
+                        Instant::now(),
+                    );
                     geoip_status.record_success(name, total);
                     logger.info(
                         "geoip",
@@ -410,36 +539,61 @@ pub async fn run_edl_and_geoip_refresher(
                         host_ips,
                         cidrs,
                     });
+                    retries.remove(&retry_key);
+                    any_changed = true;
+                    record_wake(refresh_dur);
                 }
                 Ok(Err(err)) => {
-                    any_err = true;
+                    let attempts = retries.get(&retry_key).map(|(n, _)| *n).unwrap_or(0);
+                    let delay = Duration::from_secs(retry_secs[attempts.min(retry_secs.len() - 1)]);
+                    retries.insert(retry_key, (attempts + 1, Instant::now() + delay));
                     geoip_status.record_error(name, err.clone());
                     logger.warn("geoip", format!("GeoIP/ASN `{name}` fetch failed: {err}"));
+                    if let Some(c) = cached {
+                        compiled.push(EdlDataplaneEntry {
+                            name: format!("geo_{name}"),
+                            host_ips: c.host_ips,
+                            cidrs: c.cidrs,
+                        });
+                    }
+                    record_wake(delay);
                 }
-                Err(_) => any_err = true,
+                Err(_) => {
+                    let attempts = retries.get(&retry_key).map(|(n, _)| *n).unwrap_or(0);
+                    let delay = Duration::from_secs(retry_secs[attempts.min(retry_secs.len() - 1)]);
+                    retries.insert(retry_key, (attempts + 1, Instant::now() + delay));
+                    if let Some(c) = cached {
+                        compiled.push(EdlDataplaneEntry {
+                            name: format!("geo_{name}"),
+                            host_ips: c.host_ips,
+                            cidrs: c.cidrs,
+                        });
+                    }
+                    record_wake(delay);
+                }
             }
         }
 
-        if !compiled.is_empty() {
-            match tokio::task::spawn_blocking(move || apply_edl_sets(&compiled)).await {
-                Ok(Ok(())) => {}
+        if any_changed && !compiled.is_empty() {
+            match tokio::task::spawn_blocking(move || apply_edl_sets_serialized(&compiled)).await {
+                Ok(Ok(())) => {
+                    applied_once = true;
+                }
                 Ok(Err(err)) => {
                     logger.error("edl", format!("failed to apply nf_tables sets: {err}"));
+                    record_wake(Duration::from_secs(30));
                 }
                 Err(err) => {
                     logger.error("edl", format!("nf_tables set apply task panicked: {err}"));
+                    record_wake(Duration::from_secs(30));
                 }
             }
         }
 
-        if any_err {
-            let delay = retry_secs[failures.min(retry_secs.len() - 1)];
-            failures += 1;
-            sleep(Duration::from_secs(delay)).await;
-        } else {
-            failures = 0;
-            sleep(Duration::from_secs(min_refresh_hrs * 3600)).await;
-        }
+        let sleep_dur = next_wake
+            .unwrap_or(Duration::from_secs(3600))
+            .max(Duration::from_secs(1));
+        sleep(sleep_dur).await;
     }
 }
 
@@ -620,5 +774,62 @@ not-an-address
         let (ips, cidrs) = parse_edl_text("198.51.100.0/64\n2001:db8::/129\n");
         assert!(ips.is_empty(), "got {ips:?}");
         assert!(cidrs.is_empty(), "got {cidrs:?}");
+    }
+
+    #[test]
+    fn edl_and_geoip_caches_survive_unchanged_reconfigure_and_invalidate_on_change() {
+        let edl_status = EdlStatus::new();
+        let mut edls = BTreeMap::new();
+        edls.insert(
+            "drop".to_owned(),
+            EdlConfig {
+                url: Some("https://example.invalid/drop.txt".to_owned()),
+                refresh_hours: 24,
+                description: None,
+            },
+        );
+        edl_status.configure(&edls);
+        edl_status.set_cached(
+            "drop",
+            "https://example.invalid/drop.txt".to_owned(),
+            vec![Ipv4Addr::new(192, 0, 2, 1)],
+            vec!["198.51.100.0/24".to_owned()],
+            Instant::now(),
+        );
+        // Unrelated reconfigure keeps cache intact.
+        edl_status.configure(&edls);
+        assert!(edl_status.get_cached("drop", "https://example.invalid/drop.txt").is_some());
+
+        // Changing the URL invalidates the cached payload.
+        edls.get_mut("drop").unwrap().url = Some("https://example.invalid/drop-v2.txt".to_owned());
+        edl_status.configure(&edls);
+        assert!(edl_status.get_cached("drop", "https://example.invalid/drop.txt").is_none());
+        assert!(edl_status.get_cached("drop", "https://example.invalid/drop-v2.txt").is_none());
+
+        let geo_status = GeoIpStatus::new();
+        let mut geoips = BTreeMap::new();
+        let cfg = GeoIpConfig {
+            country: vec!["CN".to_owned()],
+            asn: vec![],
+            refresh_hours: 168,
+            description: None,
+        };
+        geoips.insert("blocked".to_owned(), cfg.clone());
+        geo_status.configure(&geoips);
+        geo_status.set_cached(
+            "blocked",
+            &cfg,
+            vec![],
+            vec!["203.0.113.0/24".to_owned()],
+            Instant::now(),
+        );
+        geo_status.configure(&geoips);
+        assert!(geo_status.get_cached("blocked", &cfg).is_some());
+
+        let mut cfg2 = cfg.clone();
+        cfg2.country.push("RU".to_owned());
+        geoips.insert("blocked".to_owned(), cfg2.clone());
+        geo_status.configure(&geoips);
+        assert!(geo_status.get_cached("blocked", &cfg2).is_none());
     }
 }
