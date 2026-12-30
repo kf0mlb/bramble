@@ -556,9 +556,6 @@ pub fn render_curly(config: &Config) -> String {
                         }
                         writeln!(out, "            }}").ok();
                     }
-                    if rule.log {
-                        writeln!(out, "            log enable").ok();
-                    }
                     if let Some(pps) = rule.rate_limit_per_sec {
                         writeln!(out, "            limit {pps}").ok();
                     }
@@ -2550,13 +2547,6 @@ pub fn render_commands(config: &Config) -> String {
                         out,
                         "set firewall policy from {from_z} to {to_z} rule {rnum} destination port-knock {}",
                         quote(pk)
-                    )
-                    .ok();
-                }
-                if rule.log {
-                    writeln!(
-                        out,
-                        "set firewall policy from {from_z} to {to_z} rule {rnum} log enable"
                     )
                     .ok();
                 }

@@ -23,7 +23,6 @@ pub struct FirewallRuleStats {
     pub action: FirewallAction,
     pub packets: u64,
     pub bytes: u64,
-    pub log: bool,
     pub description: Option<String>,
 }
 
@@ -178,7 +177,6 @@ pub fn correlate_firewall_stats(
                 action: rule.action,
                 packets,
                 bytes,
-                log: rule.log,
                 description: rule.description.clone(),
             });
         }
@@ -193,7 +191,6 @@ pub fn correlate_firewall_stats(
             action: zc.default_action,
             packets,
             bytes,
-            log: false,
             description: Some("Default policy action".into()),
         });
     }

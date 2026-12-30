@@ -2049,7 +2049,10 @@ fn parse_kmsg_firewall_line(record: &str) -> Option<serde_json::Value> {
     let after = &msg[idx + "bramble:".len()..];
     let mut parts = after.split_whitespace();
     let tag = parts.next()?;
-    let (zone_raw, rule) = tag.split_once(':')?;
+    let mut tag_parts = tag.split(':');
+    let zone_raw = tag_parts.next()?;
+    let rule = tag_parts.next()?;
+    let action = tag_parts.next().unwrap_or("");
     let zone_pair = if let Some((fz, tz)) = zone_raw.split_once('-') {
         format!("{fz} -> {tz}")
     } else {
@@ -2090,6 +2093,7 @@ fn parse_kmsg_firewall_line(record: &str) -> Option<serde_json::Value> {
         "uptime_ms": ts_us / 1000,
         "zone_pair": zone_pair,
         "rule": rule,
+        "action": action,
         "in_if": in_if,
         "out_if": out_if,
         "src": src,
@@ -2342,11 +2346,12 @@ mod tests {
 
     #[test]
     fn parses_firewall_kmsg_and_conntrack_live_flows() {
-        let kmsg = "4,1823,49102345,-;bramble:lan-wan:10 IN=eth1 OUT=eth0 SRC=10.10.1.199 DST=1.1.1.1 LEN=84 PROTO=ICMP TYPE=8 CODE=0\n";
+        let kmsg = "4,1823,49102345,-;bramble:lan-wan:10:reject IN=eth1 OUT=eth0 SRC=10.10.1.199 DST=1.1.1.1 LEN=84 PROTO=ICMP TYPE=8 CODE=0\n";
         let ev = parse_kmsg_firewall_line(kmsg).expect("bramble kmsg line parses");
         assert_eq!(ev["seq"], 1823);
         assert_eq!(ev["zone_pair"], "lan -> wan");
         assert_eq!(ev["rule"], "10");
+        assert_eq!(ev["action"], "reject");
         assert_eq!(ev["in_if"], "eth1");
         assert_eq!(ev["out_if"], "eth0");
         assert_eq!(ev["src"], "10.10.1.199");

@@ -39,7 +39,7 @@ use crate::routing_proto::{
     run_segment_routing_daemon,
 };
 use crate::snmp::{SnmpStatus, run_snmp_agent};
-use crate::syslog::{LogRingBuffer, run_syslog_forwarder};
+use crate::syslog::{LogRingBuffer, run_firewall_kmsg_syslog_forwarder, run_syslog_forwarder};
 use crate::vrrp::{VrrpStatus, run_vrrp_group};
 use crate::wireguard::{reconcile_wireguard, validate_wireguard};
 
@@ -316,8 +316,13 @@ impl ServiceManager {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
+            let fw_hostname = hostname.clone();
+            let fw_hosts = hosts.clone();
             tasks.push(self.runtime.spawn(async move {
                 run_syslog_forwarder(rx, hostname, hosts).await;
+            }));
+            tasks.push(self.runtime.spawn(async move {
+                run_firewall_kmsg_syslog_forwarder(fw_hostname, fw_hosts).await;
             }));
         }
 

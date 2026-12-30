@@ -997,7 +997,6 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                         }
                         "action" => rule.action = parse_action(need(path, 8, "action")?)?,
                         "protocol" => rule.protocol = Some(need(path, 8, "protocol")?.to_owned()),
-                        "log" => rule.log = need(path, 8, "log")? == "enable",
                         "limit" => {
                             let raw = need(path, 8, "packets/sec")?;
                             let trimmed = raw.strip_suffix("/sec").unwrap_or(raw);
@@ -1491,7 +1490,6 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                         match path[7].as_str() {
                             "description" => rule.description = None,
                             "protocol" => rule.protocol = None,
-                            "log" => rule.log = false,
                             "limit" => rule.rate_limit_per_sec = None,
                             "schedule" => rule.schedule = None,
                             "disable" => rule.disable = false,
@@ -6530,7 +6528,6 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("protocol", "tcp | udp | icmp | all"),
             PathOption::new("source", "Match source address or port"),
             PathOption::new("destination", "Match destination address or port"),
-            PathOption::new("log", "enable | disable packet logging"),
             PathOption::new("limit", "Rate limit in packets/sec (e.g. 50 or 50/sec)"),
             PathOption::new("schedule", "Time-based schedule name"),
             PathOption::new("disable", "Temporarily disable this rule (true | false)"),
@@ -6598,10 +6595,6 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("udp", "UDP protocol"),
             PathOption::new("icmp", "ICMP protocol"),
             PathOption::new("all", "Any IP protocol"),
-        ],
-        ["firewall", "policy", "from", _, "to", _, "rule", _, "log"] => vec![
-            PathOption::new("enable", "Enable packet logging"),
-            PathOption::new("disable", "Disable packet logging"),
         ],
         ["nat"] => vec![
             PathOption::new("source", "Source NAT (masquerade / SNAT)"),

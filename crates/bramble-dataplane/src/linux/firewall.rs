@@ -207,14 +207,25 @@ fn build_ruleset_batch<'a>(
         chain_objs.push((chain, zc));
     }
 
-    // Populate each zone-pair chain with its rules + default action.
+    // Populate each zone-pair chain with its rules + default action (all rules and default
+    // actions emit a kernel `bramble:<from>-<to>:<rule>:<action> ` log event for new flows).
     for (chain, zc) in &chain_objs {
         for (id, rule_cfg) in &zc.rules {
-            let prefix = format!("bramble:{}-{}:{id} ", zc.from_zone, zc.to_zone);
+            let prefix = format!(
+                "bramble:{}-{}:{id}:{} ",
+                zc.from_zone, zc.to_zone, rule_cfg.action
+            );
             add_policy_rule(&mut batch, chain, rule_cfg, &prefix)?;
         }
+        let def_prefix = format!(
+            "bramble:{}-{}:default:{} ",
+            zc.from_zone, zc.to_zone, zc.default_action
+        );
         let mut default_rule = Rule::new(chain);
         default_rule.add_expr(&Counter);
+        default_rule.add_expr(&NftLog {
+            prefix: cstr(&def_prefix)?,
+        });
         default_rule.add_expr(&action_to_verdict(zc.default_action));
         batch.add(&default_rule, MsgType::Add);
     }
@@ -1140,11 +1151,9 @@ fn emit_policy_variant<'a>(
             });
         }
         rule.add_expr(&Counter);
-        if cfg.log {
-            rule.add_expr(&NftLog {
-                prefix: cstr(log_prefix)?,
-            });
-        }
+        rule.add_expr(&NftLog {
+            prefix: cstr(log_prefix)?,
+        });
         rule.add_expr(&action_to_verdict(cfg.action));
         batch.add(&rule, MsgType::Add);
         return Ok(());
@@ -1183,11 +1192,9 @@ fn emit_policy_variant<'a>(
         });
     }
     final_rule.add_expr(&Counter);
-    if cfg.log {
-        final_rule.add_expr(&NftLog {
-            prefix: cstr(log_prefix)?,
-        });
-    }
+    final_rule.add_expr(&NftLog {
+        prefix: cstr(log_prefix)?,
+    });
     final_rule.add_expr(&action_to_verdict(cfg.action));
     batch.add(&final_rule, MsgType::Add);
     Ok(())

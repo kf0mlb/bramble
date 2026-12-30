@@ -1762,19 +1762,18 @@ impl ShellState {
                     let stats = bramble_dataplane::query_firewall_statistics(guard.running())
                         .map_err(|e| e.to_string())?;
                     let mut out = String::from(
-                        "From         To           Rule     Action   Packets      Bytes        Log  Description\n",
+                        "From         To           Rule     Action   Packets      Bytes        Description\n",
                     );
                     for s in stats {
                         writeln!(
                             out,
-                            "{:<12} {:<12} {:<8} {:<8} {:<12} {:<12} {:<4} {}",
+                            "{:<12} {:<12} {:<8} {:<8} {:<12} {:<12} {}",
                             s.from_zone,
                             s.to_zone,
                             s.rule_label,
                             s.action,
                             s.packets,
                             s.bytes,
-                            if s.log { "on" } else { "-" },
                             s.description.as_deref().unwrap_or("-")
                         )
                         .ok();

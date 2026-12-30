@@ -1205,7 +1205,7 @@ async function renderTab() {
           const defStatHtml = defSt
             ? `<span class="grp-stat">default: ${fmtNum(defSt.packets)} pkts / ${fmtBytes(defSt.bytes)}</span>`
             : '';
-          const hdrRow = `<tr class="grp-hdr"><td colspan="12"><div class="grp-hdr-flex">
+          const hdrRow = `<tr class="grp-hdr"><td colspan="11"><div class="grp-hdr-flex">
             <span>${esc(g.fz)} &rarr; ${esc(g.tz)}</span>
             <span class="pill ${defCls}">default: ${esc(defAct)}</span>
             ${defStatHtml}
@@ -1221,10 +1221,10 @@ async function renderTab() {
             const togBtn = `<button class="icon-btn" title="${x.r.disable ? 'Enable Rule' : 'Disable Rule'}" onclick="toggleFwRuleDisable('${esc(x.fz)}','${esc(x.tz)}','${esc(x.rnum)}',${x.r.disable ? 'false' : 'true'})">${x.r.disable ? '&#x25B6;' : '&#x23F8;'}</button>`;
             const acts = `<td class="act-col">${togBtn}<button class="icon-btn" title="Edit" onclick="openFwRuleModal('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')">&#x270E;</button><button class="icon-btn danger" title="Delete" onclick="confirmDelPath('Delete firewall rule ${esc(x.fz)}→${esc(x.tz)} #${esc(x.rnum)}?', ['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])">&#x2715;</button></td>`;
             const pairKey = `${x.fz}|${x.tz}`;
-            return `<tr${rowSty} draggable="true" data-pair="${esc(pairKey)}" data-rnum="${esc(x.rnum)}" ondragstart="fwDragStart(event)" ondragover="fwDragOver(event)" ondragleave="fwDragLeave(event)" ondrop="fwDrop(event)" ondragend="fwDragEnd(event)"><td><span class="drag-handle" title="Drag to reorder within ${esc(x.fz)} → ${esc(x.tz)}">&#x22EE;&#x22EE;</span>${esc(x.rnum)}</td><td>${actHtml}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${esc(x.r.schedule||'always')}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td class="num"${dim}>${pkts}</td><td class="num"${dim}>${byts}</td><td>${esc(x.r.description||'-')}</td>${acts}</tr>`;
-          }).join('') || `<tr><td colspan="12" style="color:var(--muted);padding-left:20px">No explicit rules (governed by default ${esc(defAct)} policy)</td></tr>`;
+            return `<tr${rowSty} draggable="true" data-pair="${esc(pairKey)}" data-rnum="${esc(x.rnum)}" ondragstart="fwDragStart(event)" ondragover="fwDragOver(event)" ondragleave="fwDragLeave(event)" ondrop="fwDrop(event)" ondragend="fwDragEnd(event)"><td><span class="drag-handle" title="Drag to reorder within ${esc(x.fz)} → ${esc(x.tz)}">&#x22EE;&#x22EE;</span>${esc(x.rnum)}</td><td>${actHtml}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${esc(x.r.schedule||'always')}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td class="num"${dim}>${pkts}</td><td class="num"${dim}>${byts}</td><td>${esc(x.r.description||'-')}</td>${acts}</tr>`;
+          }).join('') || `<tr><td colspan="11" style="color:var(--muted);padding-left:20px">No explicit rules (governed by default ${esc(defAct)} policy)</td></tr>`;
           return hdrRow + rows;
-        }).join('') || '<tr><td colspan="12">No rules</td></tr>';
+        }).join('') || '<tr><td colspan="11">No rules</td></tr>';
         const matrixHtml = `<table class="zm-table"><thead><tr><th>From \\ To</th>${mtxZones.map(tz=>`<th>${esc(tz)}</th>`).join('')}</tr></thead><tbody>
           ${mtxZones.map(fz => `<tr><th>${esc(fz)}</th>${mtxZones.map(tz => {
             const p = (polMap[fz] || {})[tz];
@@ -1243,7 +1243,7 @@ async function renderTab() {
           </div>
           <div class="card">
             ${cardHdr(pairTitle, `<button class="sm" onclick="renderTab()">Refresh Stats</button><button class="icon-btn primary" title="Add Policy Rule" onclick="openFwRuleModal()">+</button>`)}
-            <table><thead><tr><th>Rule</th><th>Action</th><th>Proto</th><th>Source</th><th>Destination</th><th>Schedule</th><th>Limit</th><th>Log</th><th class="num">Packets</th><th class="num">Bytes</th><th>Description</th><th class="act-col"></th></tr></thead>
+            <table><thead><tr><th>Rule</th><th>Action</th><th>Proto</th><th>Source</th><th>Destination</th><th>Schedule</th><th>Limit</th><th class="num">Packets</th><th class="num">Bytes</th><th>Description</th><th class="act-col"></th></tr></thead>
             <tbody>${ruleRowsHtml}</tbody></table>
           </div>`;
       } else {
@@ -1925,8 +1925,8 @@ async function renderTab() {
           </div>
           <div class="card-title" style="margin-bottom:6px">Firewall Log Events <span id="trf-ev-cnt" style="font-weight:400;color:var(--muted);font-size:12px"></span></div>
           <div class="traffic-scroll">
-            <table><thead><tr><th>Seq</th><th>Zone Pair</th><th>Rule</th><th>In / Out</th><th>Proto</th><th>Source</th><th>Destination</th><th class="num">Len</th></tr></thead>
-            <tbody id="trf-ev-body"><tr><td colspan="8" style="color:var(--muted)">Loading...</td></tr></tbody></table>
+            <table><thead><tr><th>Seq</th><th>Action</th><th>Zone Pair</th><th>Rule</th><th>In / Out</th><th>Proto</th><th>Source</th><th>Destination</th><th class="num">Len</th></tr></thead>
+            <tbody id="trf-ev-body"><tr><td colspan="9" style="color:var(--muted)">Loading...</td></tr></tbody></table>
           </div>
         </div>
         <div class="card">
@@ -1993,7 +1993,7 @@ function renderLiveTraffic() {
     if (Number(e.seq || 0) <= minSeq) return false;
     if (proto && String(e.proto || '').toLowerCase() !== proto) return false;
     if (q) {
-      const hay = `${e.zone_pair} ${e.rule} ${e.in_if} ${e.out_if} ${e.proto} ${e.src} ${e.spt} ${e.dst} ${e.dpt}`.toLowerCase();
+      const hay = `${e.action} ${e.zone_pair} ${e.rule} ${e.in_if} ${e.out_if} ${e.proto} ${e.src} ${e.spt} ${e.dst} ${e.dpt}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -2007,8 +2007,12 @@ function renderLiveTraffic() {
       const src = e.spt ? `${e.src}:${e.spt}` : e.src;
       const dst = e.dpt ? `${e.dst}:${e.dpt}` : e.dst;
       const io = `${e.in_if || '-'} → ${e.out_if || '-'}`;
-      return `<tr><td class="num">${esc(e.seq)}</td><td>${esc(e.zone_pair)}</td><td>#${esc(e.rule)}</td><td>${esc(io)}</td><td>${esc(e.proto || '-')}</td><td>${esc(src)}</td><td>${esc(dst)}</td><td class="num">${esc(e.len || '-')}</td></tr>`;
-    }).join('') || '<tr><td colspan="8" style="color:var(--muted)">No matching firewall log events (enable Logging on a policy rule to capture packet hits)</td></tr>';
+      const act = String(e.action || '').toLowerCase();
+      const actCls = act === 'accept' ? 'ok' : (act === 'reject' ? 'warn' : (act === 'drop' ? 'err' : ''));
+      const actPill = act ? `<span class="pill ${actCls}">${esc(act.toUpperCase())}</span>` : '-';
+      const ruleTxt = e.rule === 'default' ? 'default' : `#${e.rule}`;
+      return `<tr><td class="num">${esc(e.seq)}</td><td>${actPill}</td><td>${esc(e.zone_pair)}</td><td>${esc(ruleTxt)}</td><td>${esc(io)}</td><td>${esc(e.proto || '-')}</td><td>${esc(src)}</td><td>${esc(dst)}</td><td class="num">${esc(e.len || '-')}</td></tr>`;
+    }).join('') || '<tr><td colspan="9" style="color:var(--muted)">No matching firewall log events yet</td></tr>';
   }
 
   const flows = (data.flows || []).filter(f => {
@@ -2284,13 +2288,13 @@ function openFwRuleModal(key = '') {
       + selFld('Protocol', 'm-pr-proto', r.protocol || '', ['tcp','udp','tcp_udp','icmp','icmpv6'], '', 'any')
       + selFld('Schedule', 'm-pr-sched', r.schedule || '', Object.keys(window._fwSched || {}), '', 'always')
       + fld('Rate Limit (/s)', 'm-pr-limit', r.rate_limit_per_sec || '', 'unlimited')
-      + `<div class="modal-field" style="padding-bottom:6px;flex-direction:row;gap:12px;align-items:center"><label style="display:flex;align-items:center;gap:5px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text);white-space:nowrap"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Log</label><label style="display:flex;align-items:center;gap:5px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text);white-space:nowrap"><input type="checkbox" id="m-pr-dis" ${r.disable?'checked':''}/> Disable</label></div>`
+      + `<div class="modal-field" style="padding-bottom:6px"><label style="display:flex;align-items:center;gap:5px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text);white-space:nowrap"><input type="checkbox" id="m-pr-dis" ${r.disable?'checked':''}/> Disable</label></div>`
     + `</div>`;
   openFormModal(key ? `Edit Firewall Rule #${x.rnum}` : 'Add Firewall Policy Rule', body, async () => {
     const f = val('m-pr-from'), t = val('m-pr-to'), n = val('m-pr-num'), a = val('m-pr-act'), p = val('m-pr-proto');
     const sa = val('m-pr-saddr'), sp = val('m-pr-sport'), sfq = val('m-pr-sfqdn'), sedl = val('m-pr-sedl'), sgeo = val('m-pr-sgeo'), spk = val('m-pr-spk');
     const da = val('m-pr-daddr'), dp = val('m-pr-dport'), dfq = val('m-pr-dfqdn'), dedl = val('m-pr-dedl'), dgeo = val('m-pr-dgeo'), dpk = val('m-pr-dpk');
-    const lim = val('m-pr-limit'), sch = val('m-pr-sched'), desc = val('m-pr-desc'), log = document.getElementById('m-pr-log')?.checked, dis = document.getElementById('m-pr-dis')?.checked;
+    const lim = val('m-pr-limit'), sch = val('m-pr-sched'), desc = val('m-pr-desc'), dis = document.getElementById('m-pr-dis')?.checked;
     if (!f || !t || !n) throw new Error('From, To, and Rule # required');
     const base = ['firewall', 'policy', 'from', f, 'to', t, 'rule', n];
     await stageSetPath([...base, 'action', a], true);
@@ -2326,8 +2330,6 @@ function openFwRuleModal(key = '') {
     else if (r.schedule) await stageDelPath([...base, 'schedule'], true).catch(() => {});
     if (desc) await stageSetPath([...base, 'description', desc], true);
     else if (r.description) await stageDelPath([...base, 'description'], true).catch(() => {});
-    if (log) await stageSetPath([...base, 'log', 'enable'], true);
-    else if (r.log) await stageDelPath([...base, 'log'], true).catch(() => {});
     if (dis) await stageSetPath([...base, 'disable', 'true'], true);
     else if (r.disable) await stageDelPath([...base, 'disable'], true).catch(() => {});
     toast(`Staged firewall rule ${f}->${t} #${n}`);

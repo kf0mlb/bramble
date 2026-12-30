@@ -151,6 +151,35 @@ pub fn format_rfc5424(entry: &LogEntry, hostname: &str) -> String {
     truncate_utf8(&full, MAX_UDP_SYSLOG_BYTES).to_owned()
 }
 
+async fn send_rfc5424_to_hosts(
+    sock4: &Option<UdpSocket>,
+    sock6: &Option<UdpSocket>,
+    hosts: &[(String, SyslogHostConfig)],
+    entry: &LogEntry,
+    hostname: &str,
+) {
+    let payload = format_rfc5424(entry, hostname);
+    for (target, cfg) in hosts {
+        if entry.level <= cfg.level
+            && let Ok(mut addrs) = tokio::net::lookup_host((target.as_str(), cfg.port)).await
+            && let Some(addr) = addrs.next()
+        {
+            match addr {
+                std::net::SocketAddr::V4(_) => {
+                    if let Some(s4) = sock4 {
+                        let _ = s4.send_to(payload.as_bytes(), addr).await;
+                    }
+                }
+                std::net::SocketAddr::V6(_) => {
+                    if let Some(s6) = sock6 {
+                        let _ = s6.send_to(payload.as_bytes(), addr).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Forward log entries over UDP (IPv4 & IPv6) in RFC 5424 / RFC 5426 format to configured hosts.
 pub async fn run_syslog_forwarder(
     mut rx: broadcast::Receiver<LogEntry>,
@@ -168,31 +197,160 @@ pub async fn run_syslog_forwarder(
     loop {
         match rx.recv().await {
             Ok(entry) => {
-                let payload = format_rfc5424(&entry, &hostname);
-                for (target, cfg) in &hosts {
-                    if entry.level <= cfg.level
-                        && let Ok(mut addrs) =
-                            tokio::net::lookup_host((target.as_str(), cfg.port)).await
-                        && let Some(addr) = addrs.next()
-                    {
-                        match addr {
-                            std::net::SocketAddr::V4(_) => {
-                                if let Some(ref s4) = sock4 {
-                                    let _ = s4.send_to(payload.as_bytes(), addr).await;
-                                }
-                            }
-                            std::net::SocketAddr::V6(_) => {
-                                if let Some(ref s6) = sock6 {
-                                    let _ = s6.send_to(payload.as_bytes(), addr).await;
-                                }
-                            }
-                        }
-                    }
-                }
+                send_rfc5424_to_hosts(&sock4, &sock6, &hosts, &entry, &hostname).await;
             }
             Err(broadcast::error::RecvError::Lagged(_)) => continue,
             Err(broadcast::error::RecvError::Closed) => break,
         }
+    }
+}
+
+/// Parse a Linux `/dev/kmsg` `bramble:<from>-<to>:<rule>[:<action>]` record into
+/// `(SyslogLevel, logfmt_payload)` for remote syslog / SIEM forwarding.
+pub fn format_kmsg_firewall_logfmt(record: &str) -> Option<(SyslogLevel, String)> {
+    let (_, msg) = record.split_once(';')?;
+    let msg = msg.trim();
+    let idx = msg.find("bramble:")?;
+    let after = &msg[idx + "bramble:".len()..];
+    let mut parts = after.split_whitespace();
+    let tag = parts.next()?;
+    let mut tag_parts = tag.split(':');
+    let zone_raw = tag_parts.next()?;
+    let rule = tag_parts.next()?;
+    let action = tag_parts.next().unwrap_or("match");
+    let (from_zone, to_zone) = zone_raw.split_once('-').unwrap_or((zone_raw, "-"));
+
+    let mut in_if = "";
+    let mut out_if = "";
+    let mut src = "";
+    let mut dst = "";
+    let mut proto = "";
+    let mut spt = "";
+    let mut dpt = "";
+    let mut len = "";
+    for tok in parts {
+        if let Some((k, v)) = tok.split_once('=') {
+            match k {
+                "IN" => in_if = v,
+                "OUT" => out_if = v,
+                "SRC" => src = v,
+                "DST" => dst = v,
+                "PROTO" => proto = v,
+                "SPT" => spt = v,
+                "DPT" => dpt = v,
+                "LEN" => len = v,
+                _ => {}
+            }
+        }
+    }
+
+    let level = match action {
+        "drop" | "reject" => SyslogLevel::Notice,
+        _ => SyslogLevel::Info,
+    };
+
+    let mut kv = vec![
+        format!("action={action}"),
+        format!("from_zone={from_zone}"),
+        format!("to_zone={to_zone}"),
+        format!("rule={rule}"),
+    ];
+    if !in_if.is_empty() {
+        kv.push(format!("in={in_if}"));
+    }
+    if !out_if.is_empty() {
+        kv.push(format!("out={out_if}"));
+    }
+    if !proto.is_empty() {
+        kv.push(format!("proto={proto}"));
+    }
+    if !src.is_empty() {
+        kv.push(format!("src={src}"));
+    }
+    if !spt.is_empty() {
+        kv.push(format!("spt={spt}"));
+    }
+    if !dst.is_empty() {
+        kv.push(format!("dst={dst}"));
+    }
+    if !dpt.is_empty() {
+        kv.push(format!("dpt={dpt}"));
+    }
+    if !len.is_empty() {
+        kv.push(format!("len={len}"));
+    }
+    Some((level, kv.join(" ")))
+}
+
+/// Tail Linux `/dev/kmsg` for `bramble:` `nf_tables` firewall log events and forward them as
+/// RFC 5424 `logfmt` (`app-name = firewall`) to configured remote syslog hosts.
+pub async fn run_firewall_kmsg_syslog_forwarder(
+    hostname: String,
+    hosts: Vec<(String, SyslogHostConfig)>,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::time::Duration;
+
+        if hosts.is_empty() {
+            return;
+        }
+        let sock4 = UdpSocket::bind("0.0.0.0:0").await.ok();
+        let sock6 = UdpSocket::bind("[::]:0").await.ok();
+        if sock4.is_none() && sock6.is_none() {
+            return;
+        }
+        let Ok(mut file) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open("/dev/kmsg")
+        else {
+            return;
+        };
+        // Start at the tail so config commits do not replay historical kernel messages.
+        let _ = file.seek(SeekFrom::End(0));
+
+        let mut buf = [0u8; 8192];
+        loop {
+            let mut batch: Vec<(SyslogLevel, String)> = Vec::new();
+            for _ in 0..512 {
+                match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let line = String::from_utf8_lossy(&buf[..n]);
+                        if let Some(ev) = format_kmsg_firewall_logfmt(&line) {
+                            batch.push(ev);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.raw_os_error() == Some(libc::EPIPE) => continue,
+                    Err(_) => break,
+                }
+            }
+            if !batch.is_empty() {
+                let now_unix = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                for (level, message) in batch {
+                    let entry = LogEntry {
+                        timestamp_unix: now_unix,
+                        level,
+                        facility: LOCAL0_FACILITY,
+                        app_name: "firewall".to_owned(),
+                        message,
+                    };
+                    send_rfc5424_to_hosts(&sock4, &sock6, &hosts, &entry, &hostname).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (hostname, hosts);
     }
 }
 
@@ -223,5 +381,25 @@ mod tests {
         let trunc = format_rfc5424(&long_entry, &"h".repeat(300));
         assert!(trunc.len() <= MAX_UDP_SYSLOG_BYTES);
         assert!(std::str::from_utf8(trunc.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn formats_kmsg_firewall_events_as_logfmt() {
+        let tcp = "4,100,12345,-;bramble:lan-wan:default:accept IN=eth1 OUT=eth0 SRC=10.10.1.50 DST=1.1.1.1 LEN=60 PROTO=TCP SPT=54321 DPT=443\n";
+        let (lvl, msg) = format_kmsg_firewall_logfmt(tcp).expect("tcp logfmt");
+        assert_eq!(lvl, SyslogLevel::Info);
+        assert_eq!(
+            msg,
+            "action=accept from_zone=lan to_zone=wan rule=default in=eth1 out=eth0 proto=TCP src=10.10.1.50 spt=54321 dst=1.1.1.1 dpt=443 len=60"
+        );
+
+        let icmp = "4,101,12346,-;bramble:lan-wan:10:reject IN=eth1 OUT=eth0 SRC=10.10.1.199 DST=198.51.100.10 LEN=84 PROTO=ICMP TYPE=8 CODE=0\n";
+        let (lvl2, msg2) = format_kmsg_firewall_logfmt(icmp).expect("icmp logfmt");
+        assert_eq!(lvl2, SyslogLevel::Notice);
+        assert_eq!(
+            msg2,
+            "action=reject from_zone=lan to_zone=wan rule=10 in=eth1 out=eth0 proto=ICMP src=10.10.1.199 dst=198.51.100.10 len=84"
+        );
+        assert!(format_kmsg_firewall_logfmt("6,1,10,-;unrelated kernel log\n").is_none());
     }
 }

@@ -2315,7 +2315,6 @@ pub struct FirewallRule {
     pub protocol: Option<String>,
     pub source: RuleEndpoint,
     pub destination: RuleEndpoint,
-    pub log: bool,
     /// Optional packet rate limit (packets/sec) for this rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit_per_sec: Option<u32>,
