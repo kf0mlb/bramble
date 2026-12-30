@@ -665,23 +665,8 @@ pub fn resolve_interface_listen_ips(config: &Config, ifname: &str) -> Vec<IpAddr
                 push_cidr(a);
             }
         }
-        if let Some(lo) = config.interfaces.loopback.get(ifname) {
-            for a in &lo.address {
-                push_cidr(a);
-            }
-        }
-        if let Some(vti) = config.interfaces.vti.get(ifname) {
-            for a in &vti.address {
-                push_cidr(a);
-            }
-        }
-        if let Some(gre) = config.interfaces.gre.get(ifname) {
-            for a in &gre.address {
-                push_cidr(a);
-            }
-        }
-        if let Some(vx) = config.interfaces.vxlan.get(ifname) {
-            for a in &vx.address {
+        if let Some(tun) = config.interfaces.tunnel.get(ifname) {
+            for a in &tun.address {
                 push_cidr(a);
             }
         }

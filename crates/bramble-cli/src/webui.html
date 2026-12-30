@@ -1325,7 +1325,7 @@ async function renderTab() {
           for (const a of (v.address || [])) addIfIp(vn, a);
         }
       }
-      for (const grp of ['bridge', 'wireguard', 'loopback', 'vti', 'gre', 'vxlan']) {
+      for (const grp of ['bridge', 'wireguard', 'tunnel']) {
         for (const [n, obj] of Object.entries(ifsCfg[grp] || {})) {
           if (!ifIps[n]) ifIps[n] = [];
           for (const a of (obj.address || [])) addIfIp(n, a);
