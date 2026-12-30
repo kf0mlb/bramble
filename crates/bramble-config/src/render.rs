@@ -565,6 +565,9 @@ pub fn render_curly(config: &Config) -> String {
                     if let Some(sched) = &rule.schedule {
                         writeln!(out, "            schedule {}", quote(sched)).ok();
                     }
+                    if rule.disable {
+                        writeln!(out, "            disable").ok();
+                    }
                     writeln!(out, "        }}").ok();
                 }
                 writeln!(out, "    }}").ok();
@@ -2569,6 +2572,13 @@ pub fn render_commands(config: &Config) -> String {
                         out,
                         "set firewall policy from {from_z} to {to_z} rule {rnum} schedule {}",
                         quote(sched)
+                    )
+                    .ok();
+                }
+                if rule.disable {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} disable"
                     )
                     .ok();
                 }

@@ -353,6 +353,10 @@
   .grp-hdr td { background: var(--bg2, rgba(127,127,127,0.08)); border-top: 2px solid var(--border); font-weight: 600; padding: 7px 10px; }
   .grp-hdr-flex { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .grp-stat { font-family: var(--font-mono); font-size: 11px; color: var(--muted); font-weight: 400; }
+  .drag-handle { cursor: grab; color: var(--muted); user-select: none; padding-right: 6px; font-size: 13px; letter-spacing: -1px; }
+  tr.dragging { opacity: 0.35; }
+  tr.drag-over-top td { border-top: 2px solid var(--accent) !important; }
+  tr.drag-over-bot td { border-bottom: 2px solid var(--accent) !important; }
   .num { text-align: right; font-family: var(--font-mono); font-size: 12px; white-space: nowrap; }
   .traffic-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
   .traffic-bar input { flex: 1; min-width: 200px; }
@@ -1209,10 +1213,15 @@ async function renderTab() {
           </div></td></tr>`;
           const rows = g.rules.map(x => {
             const st = statsMap[`${x.fz}|${x.tz}|${x.rnum}`];
-            const pkts = st ? fmtNum(st.packets) : '-';
-            const byts = st ? fmtBytes(st.bytes) : '-';
-            const dim = st && st.packets === 0 ? ' style="color:var(--muted)"' : '';
-            return `<tr><td>${esc(x.rnum)}</td><td>${esc(x.r.action)}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${esc(x.r.schedule||'always')}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td class="num"${dim}>${pkts}</td><td class="num"${dim}>${byts}</td><td>${esc(x.r.description||'-')}</td>${rowActs(`openFwRuleModal('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')`, `confirmDelPath('Delete firewall rule ${esc(x.fz)}→${esc(x.tz)} #${esc(x.rnum)}?', ['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])`)}</tr>`;
+            const pkts = x.r.disable ? '-' : (st ? fmtNum(st.packets) : '-');
+            const byts = x.r.disable ? '-' : (st ? fmtBytes(st.bytes) : '-');
+            const dim = (x.r.disable || (st && st.packets === 0)) ? ' style="color:var(--muted)"' : '';
+            const rowSty = x.r.disable ? ' style="opacity:0.55"' : '';
+            const actHtml = x.r.disable ? `<span style="text-decoration:line-through">${esc(x.r.action)}</span> <span class="pill warn">disabled</span>` : esc(x.r.action);
+            const togBtn = `<button class="icon-btn" title="${x.r.disable ? 'Enable Rule' : 'Disable Rule'}" onclick="toggleFwRuleDisable('${esc(x.fz)}','${esc(x.tz)}','${esc(x.rnum)}',${x.r.disable ? 'false' : 'true'})">${x.r.disable ? '&#x25B6;' : '&#x23F8;'}</button>`;
+            const acts = `<td class="act-col">${togBtn}<button class="icon-btn" title="Edit" onclick="openFwRuleModal('${esc(x.fz)}|${esc(x.tz)}|${esc(x.rnum)}')">&#x270E;</button><button class="icon-btn danger" title="Delete" onclick="confirmDelPath('Delete firewall rule ${esc(x.fz)}→${esc(x.tz)} #${esc(x.rnum)}?', ['firewall','policy','from','${esc(x.fz)}','to','${esc(x.tz)}','rule','${esc(x.rnum)}'])">&#x2715;</button></td>`;
+            const pairKey = `${x.fz}|${x.tz}`;
+            return `<tr${rowSty} draggable="true" data-pair="${esc(pairKey)}" data-rnum="${esc(x.rnum)}" ondragstart="fwDragStart(event)" ondragover="fwDragOver(event)" ondragleave="fwDragLeave(event)" ondrop="fwDrop(event)" ondragend="fwDragEnd(event)"><td><span class="drag-handle" title="Drag to reorder within ${esc(x.fz)} → ${esc(x.tz)}">&#x22EE;&#x22EE;</span>${esc(x.rnum)}</td><td>${actHtml}</td><td>${esc(x.r.protocol||'any')}</td><td>${esc(fmtEp(x.r.source))}</td><td>${esc(fmtEp(x.r.destination))}</td><td>${esc(x.r.schedule||'always')}</td><td>${x.r.rate_limit_per_sec?x.r.rate_limit_per_sec+'/s':'-'}</td><td>${x.r.log?'yes':'no'}</td><td class="num"${dim}>${pkts}</td><td class="num"${dim}>${byts}</td><td>${esc(x.r.description||'-')}</td>${acts}</tr>`;
           }).join('') || `<tr><td colspan="12" style="color:var(--muted);padding-left:20px">No explicit rules (governed by default ${esc(defAct)} policy)</td></tr>`;
           return hdrRow + rows;
         }).join('') || '<tr><td colspan="12">No rules</td></tr>';
@@ -2275,13 +2284,13 @@ function openFwRuleModal(key = '') {
       + selFld('Protocol', 'm-pr-proto', r.protocol || '', ['tcp','udp','tcp_udp','icmp','icmpv6'], '', 'any')
       + selFld('Schedule', 'm-pr-sched', r.schedule || '', Object.keys(window._fwSched || {}), '', 'always')
       + fld('Rate Limit (/s)', 'm-pr-limit', r.rate_limit_per_sec || '', 'unlimited')
-      + `<div class="modal-field" style="padding-bottom:6px"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text);white-space:nowrap"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Log</label></div>`
+      + `<div class="modal-field" style="padding-bottom:6px;flex-direction:row;gap:12px;align-items:center"><label style="display:flex;align-items:center;gap:5px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text);white-space:nowrap"><input type="checkbox" id="m-pr-log" ${r.log?'checked':''}/> Log</label><label style="display:flex;align-items:center;gap:5px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text);white-space:nowrap"><input type="checkbox" id="m-pr-dis" ${r.disable?'checked':''}/> Disable</label></div>`
     + `</div>`;
   openFormModal(key ? `Edit Firewall Rule #${x.rnum}` : 'Add Firewall Policy Rule', body, async () => {
     const f = val('m-pr-from'), t = val('m-pr-to'), n = val('m-pr-num'), a = val('m-pr-act'), p = val('m-pr-proto');
     const sa = val('m-pr-saddr'), sp = val('m-pr-sport'), sfq = val('m-pr-sfqdn'), sedl = val('m-pr-sedl'), sgeo = val('m-pr-sgeo'), spk = val('m-pr-spk');
     const da = val('m-pr-daddr'), dp = val('m-pr-dport'), dfq = val('m-pr-dfqdn'), dedl = val('m-pr-dedl'), dgeo = val('m-pr-dgeo'), dpk = val('m-pr-dpk');
-    const lim = val('m-pr-limit'), sch = val('m-pr-sched'), desc = val('m-pr-desc'), log = document.getElementById('m-pr-log')?.checked;
+    const lim = val('m-pr-limit'), sch = val('m-pr-sched'), desc = val('m-pr-desc'), log = document.getElementById('m-pr-log')?.checked, dis = document.getElementById('m-pr-dis')?.checked;
     if (!f || !t || !n) throw new Error('From, To, and Rule # required');
     const base = ['firewall', 'policy', 'from', f, 'to', t, 'rule', n];
     await stageSetPath([...base, 'action', a], true);
@@ -2319,9 +2328,74 @@ function openFwRuleModal(key = '') {
     else if (r.description) await stageDelPath([...base, 'description'], true).catch(() => {});
     if (log) await stageSetPath([...base, 'log', 'enable'], true);
     else if (r.log) await stageDelPath([...base, 'log'], true).catch(() => {});
+    if (dis) await stageSetPath([...base, 'disable', 'true'], true);
+    else if (r.disable) await stageDelPath([...base, 'disable'], true).catch(() => {});
     toast(`Staged firewall rule ${f}->${t} #${n}`);
     await renderTab();
   }, 'Stage Set', true);
+}
+
+async function toggleFwRuleDisable(fz, tz, rnum, disable) {
+  const base = ['firewall', 'policy', 'from', fz, 'to', tz, 'rule', rnum];
+  try {
+    if (disable) await stageSetPath([...base, 'disable', 'true'], true);
+    else await stageDelPath([...base, 'disable'], true);
+    toast(`${disable ? 'Disabled' : 'Enabled'} rule ${fz}->${tz} #${rnum}`);
+    await renderTab();
+  } catch (e) { toast('Error: ' + e.message); }
+}
+
+let _fwDrag = null;
+function fwDragStart(e) {
+  const tr = e.currentTarget;
+  _fwDrag = { pair: tr.dataset.pair, rnum: Number(tr.dataset.rnum), tr };
+  tr.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', tr.dataset.rnum);
+}
+function fwDragOver(e) {
+  if (!_fwDrag) return;
+  const tr = e.currentTarget;
+  if (tr.dataset.pair !== _fwDrag.pair || tr === _fwDrag.tr) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  const rect = tr.getBoundingClientRect();
+  const after = (e.clientY - rect.top) > rect.height / 2;
+  tr.classList.toggle('drag-over-top', !after);
+  tr.classList.toggle('drag-over-bot', after);
+}
+function fwDragLeave(e) {
+  e.currentTarget.classList.remove('drag-over-top', 'drag-over-bot');
+}
+function fwDragEnd(e) {
+  e.currentTarget.classList.remove('dragging');
+  document.querySelectorAll('tr.drag-over-top, tr.drag-over-bot').forEach(el => el.classList.remove('drag-over-top', 'drag-over-bot'));
+  _fwDrag = null;
+}
+async function fwDrop(e) {
+  e.preventDefault();
+  const tr = e.currentTarget;
+  const after = tr.classList.contains('drag-over-bot');
+  tr.classList.remove('drag-over-top', 'drag-over-bot');
+  if (!_fwDrag || tr.dataset.pair !== _fwDrag.pair || tr === _fwDrag.tr) return;
+  const pair = _fwDrag.pair;
+  const [fz, tz] = pair.split('|');
+  const rows = Array.from(tr.parentElement.querySelectorAll(`tr[data-pair="${CSS.escape(pair)}"]`));
+  const order = rows.map(r => Number(r.dataset.rnum)).filter(n => n !== _fwDrag.rnum);
+  const targetNum = Number(tr.dataset.rnum);
+  const idx = order.indexOf(targetNum);
+  if (idx < 0) return;
+  order.splice(after ? idx + 1 : idx, 0, _fwDrag.rnum);
+  try {
+    await api('/api/v1/firewall/policy/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ from_zone: fz, to_zone: tz, order }),
+    });
+    toast(`Reordered ${fz} → ${tz} rules (staged)`);
+    await renderTab();
+  } catch (err) {
+    toast('Error: ' + err.message);
+  }
 }
 
 function openSnatModal(n = '') {

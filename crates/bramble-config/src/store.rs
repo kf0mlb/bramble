@@ -172,6 +172,82 @@ impl ConfigStore {
         apply_delete(&mut self.candidate, path)
     }
 
+    /// Rename a firewall policy rule number (`rename firewall policy from <z> to <z> rule <old> to <new>`).
+    pub fn rename_firewall_rule(
+        &mut self,
+        from_zone: &str,
+        to_zone: &str,
+        old_id: u32,
+        new_id: u32,
+    ) -> Result<(), ConfigError> {
+        if old_id == new_id {
+            return Ok(());
+        }
+        let policy = self
+            .candidate
+            .firewall
+            .policies
+            .get_mut(from_zone)
+            .and_then(|t| t.get_mut(to_zone))
+            .ok_or_else(|| {
+                ConfigError::InvalidPath(format!(
+                    "firewall policy from `{from_zone}` to `{to_zone}` does not exist"
+                ))
+            })?;
+        if policy.rules.contains_key(&new_id) {
+            return Err(ConfigError::InvalidValue {
+                field: "firewall rule".into(),
+                value: new_id.to_string(),
+                reason: format!("rule #{new_id} already exists in `{from_zone}` -> `{to_zone}`"),
+            });
+        }
+        let rule = policy.rules.remove(&old_id).ok_or_else(|| {
+            ConfigError::InvalidPath(format!(
+                "firewall rule #{old_id} does not exist in `{from_zone}` -> `{to_zone}`"
+            ))
+        })?;
+        policy.rules.insert(new_id, rule);
+        Ok(())
+    }
+
+    /// Reorder firewall policy rules within a single zone pair by assigning the existing sorted
+    /// rule numbers onto the rules in `order`.
+    pub fn reorder_firewall_rules(
+        &mut self,
+        from_zone: &str,
+        to_zone: &str,
+        order: &[u32],
+    ) -> Result<(), ConfigError> {
+        let policy = self
+            .candidate
+            .firewall
+            .policies
+            .get_mut(from_zone)
+            .and_then(|t| t.get_mut(to_zone))
+            .ok_or_else(|| {
+                ConfigError::InvalidPath(format!(
+                    "firewall policy from `{from_zone}` to `{to_zone}` does not exist"
+                ))
+            })?;
+        let slots: Vec<u32> = policy.rules.keys().copied().collect();
+        let mut sorted_req = order.to_vec();
+        sorted_req.sort_unstable();
+        if sorted_req != slots {
+            return Err(ConfigError::InvalidValue {
+                field: "order".into(),
+                value: format!("{order:?}"),
+                reason: "reorder list must contain each existing rule number exactly once".into(),
+            });
+        }
+        let mut old_rules = std::mem::take(&mut policy.rules);
+        for (slot, old_id) in slots.into_iter().zip(order.iter().copied()) {
+            if let Some(rule) = old_rules.remove(&old_id) {
+                policy.rules.insert(slot, rule);
+            }
+        }
+        Ok(())
+    }
+
     /// Discard all uncommitted changes in the candidate configuration.
     pub fn discard(&mut self) {
         self.candidate = self.running.clone();

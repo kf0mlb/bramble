@@ -156,6 +156,7 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
                 .map(|p| {
                     p.rules
                         .iter()
+                        .filter(|(_, r)| !r.disable)
                         .filter(|(_, r)| match &r.schedule {
                             Some(sname) => config
                                 .firewall
@@ -441,5 +442,43 @@ mod tests {
         );
         let plan = compile_firewall_plan(&cfg);
         assert!(plan.object_names.contains(&"pk_ssh-knock".to_string()));
+    }
+
+    #[test]
+    fn disabled_firewall_rules_are_skipped_by_plan() {
+        let mut cfg = Config::default();
+        cfg.firewall.zones.insert(
+            "lan".into(),
+            bramble_config::schema::ZoneConfig {
+                interfaces: vec!["eth1".into()],
+                ..Default::default()
+            },
+        );
+        cfg.firewall.zones.insert(
+            "wan".into(),
+            bramble_config::schema::ZoneConfig {
+                interfaces: vec!["eth0".into()],
+                ..Default::default()
+            },
+        );
+        let mut pol = bramble_config::schema::PolicyConfig::default();
+        let mut disabled = rule(None, None, &["80"]);
+        disabled.disable = true;
+        pol.rules.insert(10, disabled);
+        pol.rules.insert(20, rule(None, None, &["443"]));
+        cfg.firewall
+            .policies
+            .entry("lan".into())
+            .or_default()
+            .insert("wan".into(), pol);
+
+        let plan = compile_firewall_plan(&cfg);
+        let zc = plan
+            .zone_chains
+            .iter()
+            .find(|z| z.from_zone == "lan" && z.to_zone == "wan")
+            .expect("lan->wan chain");
+        assert_eq!(zc.rules.len(), 1);
+        assert_eq!(zc.rules[0].0, 20);
     }
 }

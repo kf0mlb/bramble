@@ -1511,4 +1511,61 @@ mod tests {
         assert!(!store.running().firewall.zones.contains_key("iot"));
         assert!(!store.running().firewall.policies.contains_key("iot"));
     }
+
+    #[test]
+    fn firewall_rule_disable_enable_roundtrips_and_renders() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("firewall zone lan interface eth1")).unwrap();
+        store.set(&tok("firewall zone wan interface eth0")).unwrap();
+        store
+            .set(&tok("firewall policy from lan to wan rule 10 action drop"))
+            .unwrap();
+        store
+            .set(&tok("firewall policy from lan to wan rule 10 disable"))
+            .unwrap();
+        store.commit().unwrap();
+
+        let rule = &store.running().firewall.policies["lan"]["wan"].rules[&10];
+        assert!(rule.disable);
+        assert!(render_curly(store.running()).contains("disable"));
+        assert!(
+            render_commands(store.running())
+                .contains("set firewall policy from lan to wan rule 10 disable")
+        );
+
+        store
+            .delete(&tok("firewall policy from lan to wan rule 10 disable"))
+            .unwrap();
+        store.commit().unwrap();
+        assert!(!store.running().firewall.policies["lan"]["wan"].rules[&10].disable);
+    }
+
+    #[test]
+    fn firewall_rule_rename_and_reorder_preserve_rule_contents() {
+        let mut store = ConfigStore::default();
+        store.set(&tok("firewall zone lan interface eth1")).unwrap();
+        store.set(&tok("firewall zone wan interface eth0")).unwrap();
+        store.set(&tok("firewall policy from lan to wan rule 10 action drop")).unwrap();
+        store.set(&tok("firewall policy from lan to wan rule 10 description first")).unwrap();
+        store.set(&tok("firewall policy from lan to wan rule 11 action reject")).unwrap();
+        store.set(&tok("firewall policy from lan to wan rule 11 description second")).unwrap();
+        store.set(&tok("firewall policy from lan to wan rule 20 action accept")).unwrap();
+        store.set(&tok("firewall policy from lan to wan rule 20 description third")).unwrap();
+
+        // Rename fails on collision, succeeds to free slot.
+        assert!(store.rename_firewall_rule("lan", "wan", 10, 11).is_err());
+        store.rename_firewall_rule("lan", "wan", 20, 30).unwrap();
+        assert_eq!(
+            store.candidate().firewall.policies["lan"]["wan"].rules[&30].description.as_deref(),
+            Some("third")
+        );
+
+        // Reorder [30, 10, 11] maps onto sorted slots [10, 11, 30].
+        store.reorder_firewall_rules("lan", "wan", &[30, 10, 11]).unwrap();
+        let rules = &store.candidate().firewall.policies["lan"]["wan"].rules;
+        assert_eq!(rules[&10].description.as_deref(), Some("third"));
+        assert_eq!(rules[&11].description.as_deref(), Some("first"));
+        assert_eq!(rules[&30].description.as_deref(), Some("second"));
+        store.commit().unwrap();
+    }
 }

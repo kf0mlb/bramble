@@ -1899,6 +1899,34 @@ impl ShellState {
                     .map_err(|e| e.to_string())?;
                 Ok(Some(String::new()))
             }
+            "rename" => {
+                // VyOS-style: rename firewall policy from <z> to <z> rule <old> to <new>
+                let mut full = self.edit_path.clone();
+                full.extend_from_slice(&tokens[1..]);
+                if full.len() == 10
+                    && full[0] == "firewall"
+                    && full[1] == "policy"
+                    && full[2] == "from"
+                    && full[4] == "to"
+                    && full[6] == "rule"
+                    && full[8] == "to"
+                {
+                    let old_id: u32 = full[7]
+                        .parse()
+                        .map_err(|_| format!("invalid rule number `{}`", full[7]))?;
+                    let new_id: u32 = full[9]
+                        .parse()
+                        .map_err(|_| format!("invalid target rule number `{}`", full[9]))?;
+                    self.store
+                        .lock()
+                        .expect("config store lock")
+                        .rename_firewall_rule(&full[3], &full[5], old_id, new_id)
+                        .map_err(|e| e.to_string())?;
+                    Ok(Some(String::new()))
+                } else {
+                    Err("usage: rename firewall policy from <zone> to <zone> rule <old> to <new>".into())
+                }
+            }
             "edit" => {
                 if tokens.len() < 2 {
                     return Err("usage: edit <path...>".into());
@@ -2501,6 +2529,7 @@ pub(crate) fn static_completions(eff_mode: Mode, eff_parts: &[String]) -> Vec<St
         (Mode::Configuration, None) => words(&[
             "set",
             "delete",
+            "rename",
             "edit",
             "up",
             "top",

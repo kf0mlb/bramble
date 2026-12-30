@@ -73,6 +73,13 @@ struct DhcpClearReq {
     target: String,
 }
 
+#[derive(Deserialize)]
+struct ReorderFwRulesReq {
+    from_zone: String,
+    to_zone: String,
+    order: Vec<u32>,
+}
+
 #[derive(Serialize)]
 struct ApiErrorBody {
     error: String,
@@ -1539,6 +1546,23 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         &serde_json::json!({ "cleared": cleared }).to_string(),
                         cors_ref,
                     )
+                }
+                Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+            }
+        }
+        ("POST", "/api/v1/firewall/policy/reorder") => {
+            match serde_json::from_str::<ReorderFwRulesReq>(body) {
+                Ok(req) => {
+                    let mut guard = store.lock().expect("config store lock");
+                    match guard.reorder_firewall_rules(&req.from_zone, &req.to_zone, &req.order) {
+                        Ok(()) => json_resp(
+                            "200 OK",
+                            &serde_json::json!({ "dirty": guard.running() != guard.candidate() })
+                                .to_string(),
+                            cors_ref,
+                        ),
+                        Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
+                    }
                 }
                 Err(e) => err_resp("400 Bad Request", &e.to_string(), cors_ref),
             }

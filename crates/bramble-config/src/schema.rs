@@ -2322,6 +2322,9 @@ pub struct FirewallRule {
     /// Optional time-based schedule name (`firewall schedule <name>`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
+    /// Temporarily disable this rule without deleting it (`set ... rule <n> disable`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

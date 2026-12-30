@@ -1019,6 +1019,9 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                         "schedule" => {
                             rule.schedule = Some(need(path, 8, "schedule name")?.to_owned());
                         }
+                        "disable" => {
+                            rule.disable = parse_bool_flag(path, 8, "firewall rule disable")?;
+                        }
                         "source" => match need(path, 8, "source property")? {
                             "address" => {
                                 rule.source.address = Some(need(path, 9, "address")?.to_owned())
@@ -1491,6 +1494,7 @@ fn delete_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigErr
                             "log" => rule.log = false,
                             "limit" => rule.rate_limit_per_sec = None,
                             "schedule" => rule.schedule = None,
+                            "disable" => rule.disable = false,
                             "source" => match path.get(8).map(String::as_str) {
                                 Some("address") => rule.source.address = None,
                                 Some("port") => {
@@ -6529,6 +6533,11 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("log", "enable | disable packet logging"),
             PathOption::new("limit", "Rate limit in packets/sec (e.g. 50 or 50/sec)"),
             PathOption::new("schedule", "Time-based schedule name"),
+            PathOption::new("disable", "Temporarily disable this rule (true | false)"),
+        ],
+        ["firewall", "policy", "from", _, "to", _, "rule", _, "disable"] => vec![
+            PathOption::new("true", "Disable rule without deleting it"),
+            PathOption::new("false", "Re-enable rule"),
         ],
         ["firewall", "policy", "from", _, "to", _, "rule", _, "schedule"] => config
             .firewall
