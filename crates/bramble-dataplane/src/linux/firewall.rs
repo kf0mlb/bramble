@@ -331,8 +331,14 @@ fn build_ruleset_batch<'a>(
         batch.add(&r, MsgType::Add);
     }
 
-    // NAT chains (if any SNAT, DNAT, or Hairpin rules exist).
-    if !plan.snat_rules.is_empty() || !plan.hairpin_lan_interfaces.is_empty() {
+    // NAT chains: in Linux nf_tables, `type nat` only registers a netfilter NAT hook on base
+    // chains that actually exist. Reverse-SNAT (un-masquerading returning replies) runs in
+    // `prerouting`, and reverse-DNAT runs in `postrouting`, so whenever ANY NAT rule is
+    // configured we MUST create BOTH `prerouting` and `postrouting` `type nat` base chains.
+    let has_nat = !plan.snat_rules.is_empty()
+        || !plan.dnat_rules.is_empty()
+        || !plan.hairpin_lan_interfaces.is_empty();
+    if has_nat {
         let post_name = cstr("postrouting")?;
         let mut post_chain = Chain::new(&post_name, table);
         post_chain.set_hook(Hook::PostRouting, PRI_NAT_SRC);
@@ -403,7 +409,7 @@ fn build_ruleset_batch<'a>(
         }
     }
 
-    if !plan.dnat_rules.is_empty() {
+    if has_nat {
         let pre_name = cstr("prerouting")?;
         let mut pre_chain = Chain::new(&pre_name, table);
         pre_chain.set_hook(Hook::PreRouting, PRI_NAT_DST);

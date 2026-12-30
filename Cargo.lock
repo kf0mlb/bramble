@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "bramble-cli"
-version = "0.15.19"
+version = "0.15.20"
 dependencies = [
  "argon2",
  "async-trait",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "bramble-config"
-version = "0.15.19"
+version = "0.15.20"
 dependencies = [
  "argon2",
  "chrono-tz",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "bramble-dataplane"
-version = "0.15.19"
+version = "0.15.20"
 dependencies = [
  "bramble-config",
  "chrono",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "bramble-services"
-version = "0.15.19"
+version = "0.15.20"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "brambled"
-version = "0.15.19"
+version = "0.15.20"
 dependencies = [
  "bramble-cli",
  "bramble-config",
