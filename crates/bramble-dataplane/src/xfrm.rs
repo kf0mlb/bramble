@@ -574,18 +574,29 @@ mod linux {
         }
         let mut buf = [0u8; 4096];
         let n = unsafe { libc::recv(sock.0, buf.as_mut_ptr().cast(), buf.len(), 0) };
+        if n < 0 {
+            return Err(DataplaneError::Netlink(format!(
+                "recv XFRM netlink ack: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
         if n < 20 {
-            return Err(DataplaneError::Netlink("short XFRM netlink ack".into()));
+            return Err(DataplaneError::Netlink(format!(
+                "short XFRM netlink ack ({n} bytes)"
+            )));
         }
         let ntype = u16::from_ne_bytes([buf[4], buf[5]]);
-        if ntype == NLMSG_ERROR {
-            let err_code = i32::from_ne_bytes([buf[16], buf[17], buf[18], buf[19]]);
-            if err_code != 0 {
-                return Err(DataplaneError::Netlink(format!(
-                    "XFRM netlink error: {}",
-                    std::io::Error::from_raw_os_error(-err_code)
-                )));
-            }
+        if ntype != NLMSG_ERROR {
+            return Err(DataplaneError::Netlink(format!(
+                "unexpected XFRM netlink reply type {ntype} ({n} bytes)"
+            )));
+        }
+        let err_code = i32::from_ne_bytes([buf[16], buf[17], buf[18], buf[19]]);
+        if err_code != 0 {
+            return Err(DataplaneError::Netlink(format!(
+                "XFRM netlink error: {}",
+                std::io::Error::from_raw_os_error(-err_code)
+            )));
         }
         Ok(())
     }
@@ -604,7 +615,13 @@ mod linux {
         let mut buf = [0u8; 16384];
         loop {
             let n = unsafe { libc::recv(sock.0, buf.as_mut_ptr().cast(), buf.len(), 0) };
-            if n <= 0 {
+            if n < 0 {
+                return Err(DataplaneError::Netlink(format!(
+                    "recv XFRM_MSG_GETSA: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            if n == 0 {
                 break;
             }
             let mut off = 0usize;
@@ -615,6 +632,21 @@ mod linux {
                 let ntype = u16::from_ne_bytes([buf[off + 4], buf[off + 5]]);
                 if len < 16 || off + len > total {
                     break;
+                }
+                if ntype == NLMSG_ERROR && len >= 20 {
+                    let err_code = i32::from_ne_bytes([
+                        buf[off + 16],
+                        buf[off + 17],
+                        buf[off + 18],
+                        buf[off + 19],
+                    ]);
+                    if err_code != 0 {
+                        return Err(DataplaneError::Netlink(format!(
+                            "XFRM_MSG_GETSA error: {}",
+                            std::io::Error::from_raw_os_error(-err_code)
+                        )));
+                    }
+                    return Ok(out);
                 }
                 if ntype == NLMSG_DONE {
                     return Ok(out);
@@ -644,7 +676,13 @@ mod linux {
         let mut buf = [0u8; 16384];
         loop {
             let n = unsafe { libc::recv(sock.0, buf.as_mut_ptr().cast(), buf.len(), 0) };
-            if n <= 0 {
+            if n < 0 {
+                return Err(DataplaneError::Netlink(format!(
+                    "recv XFRM_MSG_GETPOLICY: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            if n == 0 {
                 break;
             }
             let mut off = 0usize;
@@ -655,6 +693,21 @@ mod linux {
                 let ntype = u16::from_ne_bytes([buf[off + 4], buf[off + 5]]);
                 if len < 16 || off + len > total {
                     break;
+                }
+                if ntype == NLMSG_ERROR && len >= 20 {
+                    let err_code = i32::from_ne_bytes([
+                        buf[off + 16],
+                        buf[off + 17],
+                        buf[off + 18],
+                        buf[off + 19],
+                    ]);
+                    if err_code != 0 {
+                        return Err(DataplaneError::Netlink(format!(
+                            "XFRM_MSG_GETPOLICY error: {}",
+                            std::io::Error::from_raw_os_error(-err_code)
+                        )));
+                    }
+                    return Ok(out);
                 }
                 if ntype == NLMSG_DONE {
                     return Ok(out);

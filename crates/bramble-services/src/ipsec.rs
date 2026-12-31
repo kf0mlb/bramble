@@ -901,6 +901,7 @@ fn install_tunnel_xfrm_with_pfs(
 
     // One SA pair carries every tunnel of this peer; each tunnel needs its own policy triple.
     // Installing only the first pair is what left `tunnel 2` and beyond inert.
+    let mut policies_ok = 0usize;
     for (local_pfx, remote_pfx) in tunnels {
         let (Some((lnet, lplen)), Some((rnet, rplen))) =
             (parse_cidr(local_pfx), parse_cidr(remote_pfx))
@@ -938,9 +939,19 @@ fn install_tunnel_xfrm_with_pfs(
                     "ipsec",
                     format!("XFRM policy install failed for {}: {e}", peer.name),
                 );
+            } else {
+                policies_ok += 1;
             }
         }
     }
+    logger.log(
+        SyslogLevel::Info,
+        "ipsec",
+        format!(
+            "installed XFRM SAs for {} ({} <-> {}, spi_in={:08x}, spi_out={:08x}) and {} polic(y/ies)",
+            peer.name, peer.local_ip, peer.remote_ip, spi_in, spi_out, policies_ok
+        ),
+    );
 }
 
 /// Run the background IPsec IKEv2/IKEv1 daemon.
@@ -2055,36 +2066,42 @@ pub fn format_ipsec_status(config: &Config, status: &IpsecStatus) -> String {
         )
         .ok();
     }
-    if let Ok(ksas) = xfrm::dump_sas()
-        && !ksas.is_empty()
-    {
-        writeln!(out, "\nKernel XFRM SAs ({}):", ksas.len()).ok();
-        for sa in ksas {
-            writeln!(
-                out,
-                "  {} -> {}  spi={:08x} reqid={} pkts={} bytes={}",
-                sa.src, sa.dst, sa.spi, sa.reqid, sa.packets, sa.bytes
-            )
-            .ok();
+    match xfrm::dump_sas() {
+        Ok(ksas) => {
+            writeln!(out, "\nKernel XFRM SAs ({}):", ksas.len()).ok();
+            for sa in ksas {
+                writeln!(
+                    out,
+                    "  {} -> {}  spi={:08x} reqid={} pkts={} bytes={}",
+                    sa.src, sa.dst, sa.spi, sa.reqid, sa.packets, sa.bytes
+                )
+                .ok();
+            }
+        }
+        Err(e) => {
+            writeln!(out, "\nKernel XFRM SAs: error: {e}").ok();
         }
     }
-    if let Ok(kpols) = xfrm::dump_policies()
-        && !kpols.is_empty()
-    {
-        writeln!(out, "\nKernel XFRM Policies ({}):", kpols.len()).ok();
-        for p in kpols {
-            let dir = match p.dir {
-                XFRM_POLICY_IN => "IN ",
-                XFRM_POLICY_OUT => "OUT",
-                XFRM_POLICY_FWD => "FWD",
-                _ => "???",
-            };
-            writeln!(
-                out,
-                "  {}  {}/{} -> {}/{}  prio={}",
-                dir, p.src, p.src_prefix, p.dst, p.dst_prefix, p.priority
-            )
-            .ok();
+    match xfrm::dump_policies() {
+        Ok(kpols) => {
+            writeln!(out, "\nKernel XFRM Policies ({}):", kpols.len()).ok();
+            for p in kpols {
+                let dir = match p.dir {
+                    XFRM_POLICY_IN => "IN ",
+                    XFRM_POLICY_OUT => "OUT",
+                    XFRM_POLICY_FWD => "FWD",
+                    _ => "???",
+                };
+                writeln!(
+                    out,
+                    "  {}  {}/{} -> {}/{}  prio={}",
+                    dir, p.src, p.src_prefix, p.dst, p.dst_prefix, p.priority
+                )
+                .ok();
+            }
+        }
+        Err(e) => {
+            writeln!(out, "\nKernel XFRM Policies: error: {e}").ok();
         }
     }
     out
