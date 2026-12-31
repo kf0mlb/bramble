@@ -5881,6 +5881,13 @@ fn set_vpn(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                         return Err(ConfigError::InvalidPath(format!("authentication {other}")));
                     }
                 },
+                "vti" => {
+                    if need(path, 5, "vti field")? != "bind" {
+                        return Err(ConfigError::InvalidPath(format!("vti {}", path[5])));
+                    }
+                    let vti = need(path, 6, "vti interface")?.to_owned();
+                    peer.vti_bind = Some(vti);
+                }
                 "tunnel" => {
                     let tid_s = need(path, 5, "tunnel id")?;
                     let tid = tid_s.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
@@ -6016,6 +6023,7 @@ fn delete_vpn(config: &mut Config, path: &[String]) -> Result<(), ConfigError> {
                         }
                         "ike-group" => peer.ike_group = None,
                         "default-esp-group" => peer.default_esp_group = None,
+                        "vti" => peer.vti_bind = None,
                         "authentication" => {
                             if let Some(sub) = path.get(5) {
                                 match sub.as_str() {
@@ -7720,9 +7728,20 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
             PathOption::new("connection-type", "initiate | respond"),
             PathOption::new("ike-group", "IKE group profile name"),
             PathOption::new("default-esp-group", "Default ESP group profile name"),
+            PathOption::new("vti", "Route-based VTI interface binding"),
             PathOption::new("authentication", "Peer authentication settings"),
             PathOption::new("tunnel", "Traffic-selector tunnel ID"),
         ],
+        ["vpn", "ipsec", "site-to-site", "peer", _, "vti"] => vec![
+            PathOption::new("bind", "Bind this peer to a VTI tunnel interface"),
+        ],
+        ["vpn", "ipsec", "site-to-site", "peer", _, "vti", "bind"] => config
+            .interfaces
+            .tunnel
+            .iter()
+            .filter(|(_, t)| t.encapsulation == crate::schema::TunnelEncap::Vti)
+            .map(|(k, _)| PathOption::new(k, "VTI tunnel interface"))
+            .collect(),
         ["vpn", "ipsec", "site-to-site", "peer", _, "connection-type"] => vec![
             PathOption::new("initiate", "Actively initiate IKE SA"),
             PathOption::new("respond", "Wait passively for remote peer to initiate"),

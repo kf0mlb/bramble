@@ -6,15 +6,6 @@
 
 ## Remaining Work (Priority Order)
 
-### Milestone 15 (1.0.0) — Production Readiness
-See [Security & Hardening — The Bar for 1.0](wiki/09-reference/security-and-hardening.md#the-bar-for-10) for the full bar and rationale.
-- [x] TLS on the REST API by default (self-signed fallback under `/config/tls/` + configurable static `tls cert`/`key` alongside ACMEv2, plus `allow-insecure-http` opt-in)
-- [x] Signed upgrade bundles verified against an embedded Ed25519 release public key (`manifest.sig`, with `allow-unsigned` dev override and `scripts/sign_manifest.py`)
-- [x] Forced password change on first login for the seeded `admin` account (`must_change_password` across console, SSH `passwd`, REST API `/api/v1/auth/change-password`, and Web UI modal)
-- [x] Authentication rate limiting and lockout (progressive 1–5s delay on physical console without hard lockout; IP lockout on SSH and REST API; `show/clear system auth-lockouts`)
-- [x] Configuration audit log recording account, source, revision, and redacted diff per commit/rollback (`/config/audit.jsonl` + RFC 5424 syslog; `show system audit`, `GET /api/v1/system/audit`)
-- [x] Conntrack-sync v3 wire encryption (`ChaCha20-Poly1305` default-on; optional `service conntrack-sync encryption enable|disable`)
-
 ### Milestone 16 (1.1.0) — New Hardware Platforms
 - [x] Add `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` cross-compilation CI/checks
 - [ ] ARM64 (`aarch64-unknown-linux-musl`) support for multi-NIC SBCs (e.g., Banana Pi R3/R4)
@@ -23,6 +14,15 @@ See [Security & Hardening — The Bar for 1.0](wiki/09-reference/security-and-ha
 ---
 
 ## Completed Milestones & Passes
+
+### Milestone 15 (1.0.0) — Production Readiness
+See [Security & Hardening — The Bar for 1.0](wiki/09-reference/security-and-hardening.md#the-bar-for-10) for the full bar and rationale.
+- [x] TLS on the REST API by default (self-signed fallback under `/config/tls/` + configurable static `tls cert`/`key` alongside ACMEv2, plus `allow-insecure-http` opt-in)
+- [x] Signed upgrade bundles verified against an embedded Ed25519 release public key (`manifest.sig`, with `allow-unsigned` dev override and `scripts/sign_manifest.py`)
+- [x] Forced password change on first login for the seeded `admin` account (`must_change_password` across console, SSH `passwd`, REST API `/api/v1/auth/change-password`, and Web UI modal)
+- [x] Authentication rate limiting and lockout (progressive 1–5s delay on physical console without hard lockout; IP lockout on SSH and REST API; `show/clear system auth-lockouts`)
+- [x] Configuration audit log recording account, source, revision, and redacted diff per commit/rollback (`/config/audit.jsonl` + RFC 5424 syslog; `show system audit`, `GET /api/v1/system/audit`)
+- [x] Conntrack-sync v3 wire encryption (`ChaCha20-Poly1305` default-on; optional `service conntrack-sync encryption enable|disable`)
 
 ### Milestone 14 (0.14.0) — Extended Open-Standard (RFC) Routing Suite
 > **Scope boundary:** Published, open IETF/ISO routing standards only. IoT/wireless mesh protocols (`RPL` RFC 6550, `OLSRv2` RFC 7181) are outside Bramble's wired edge/appliance scope, and vendor-origin protocols (`EIGRP` RFC 7868, `HSRP` RFC 2281) are excluded to avoid vendor lock-in.
@@ -215,3 +215,4 @@ Every protocol and service implemented in Bramble must conform to its governing 
 | **0.15.34** | Dataplane UAPI & firewall fixes: exclude IPsec tunnel traffic from `flowtable-offload` and filter flowtable devices to existing Ethernet links; fix hairpin DNAT `forward` rule missing `iifname` check; fix QoS `TCA_CAKE_*` / `TCA_HTB_RATE64`/`CEIL64` / `HTB_VER` UAPI constants; emit `IFLA_GRE_IFLAGS`/`OFLAGS` (`GRE_KEY`) for keyed GRE tunnels; fix `conntrack.rs` `0x3FFF` NLA mask & `recv` error handling; and flush both IPv4+IPv6 with timeout in `pbr::flush_conntrack`. |
 | **0.15.35** | Tunnel & routing fixes: complete IPsec NAT-T (`UDP_ENCAP_ESPINUDP` sockopt, RFC 3948 Non-ESP marker on UDP 4500 sends, swapped inbound encap ports, NAT-T rekeys), unique per-peer XFRM `reqid`, mismatched IKE/ESP hash derivation & RFC 7296 §2.18 IKE rekey PRF fix; PPPoE kernel MTU & PAP/CHAP auth ordering; WireGuard `allowed-ips` kernel device routes & async endpoint DNS; and loose `rp_filter=2` + VTI `disable_policy=1` sysctls. |
 | **0.15.36** | CI build/test fixes for `v0.15.34`–`v0.15.35`: update GRE NLA count unit test (`7` NLAs with `IFLAGS`/`OFLAGS`) and unwrap `Option<u32>` PPPoE MTU (`unwrap_or(1492)`). |
+| **0.15.37** | Route-based IPsec VTI: add `vpn ipsec site-to-site peer <peer> vti bind <vtiN>` (schema, CLI/completion, render, Web UI selector & badge), emit `XFRMA_MARK` (`21`) on XFRM SAs/policies with wildcard `0.0.0.0/0 ↔ 0.0.0.0/0` selectors when VTI-bound, and include `interfaces.tunnel` in `addressable_interfaces` for OSPF/RIP over VTI/GRE/VXLAN. |

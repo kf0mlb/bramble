@@ -532,6 +532,7 @@ struct ResolvedPeer {
     remote_id: Option<String>,
     initiate: bool,
     reqid: u32,
+    vti_mark: Option<u32>,
     tunnels: Vec<(u16, String, String)>,
 }
 
@@ -775,6 +776,12 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
             .clone()
             .unwrap_or_else(|| local_ip.to_string());
         let remote_id = pcfg.authentication.remote_id.clone();
+        let vti_mark = pcfg
+            .vti_bind
+            .as_deref()
+            .and_then(|vti_name| config.interfaces.tunnel.get(vti_name))
+            .filter(|t| t.encapsulation == bramble_config::TunnelEncap::Vti)
+            .and_then(|t| t.key);
         let mut tunnels = Vec::new();
         for (&tid, tun) in &pcfg.tunnel {
             if tun.disable {
@@ -783,6 +790,9 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
             if let (Some(lp), Some(rp)) = (&tun.local_prefix, &tun.remote_prefix) {
                 tunnels.push((tid, lp.clone(), rp.clone()));
             }
+        }
+        if vti_mark.is_some() && tunnels.is_empty() {
+            tunnels.push((0, "0.0.0.0/0".to_string(), "0.0.0.0/0".to_string()));
         }
         out.push(ResolvedPeer {
             name: name.clone(),
@@ -804,6 +814,7 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
             remote_id,
             initiate: pcfg.connection_type == IpsecConnectionType::Initiate,
             reqid: (out.len() as u32) + 1,
+            vti_mark,
             tunnels,
         });
     }
@@ -882,6 +893,7 @@ fn install_tunnel_xfrm_with_pfs(
         cipher: make_cipher(out_ek),
         auth: make_auth(out_ak),
         encap_ports,
+        mark: peer.vti_mark,
         lifetime_secs: peer.esp_lifetime,
     };
     let in_sa = XfrmSaSpec {
@@ -892,6 +904,7 @@ fn install_tunnel_xfrm_with_pfs(
         cipher: make_cipher(in_ek),
         auth: make_auth(in_ak),
         encap_ports: encap_ports.map(|(sport, dport)| (dport, sport)),
+        mark: peer.vti_mark,
         lifetime_secs: peer.esp_lifetime,
     };
 
@@ -937,6 +950,7 @@ fn install_tunnel_xfrm_with_pfs(
                 tunnel_dst: td,
                 reqid,
                 priority: 1000,
+                mark: peer.vti_mark,
             };
             if let Err(e) = xfrm::upsert_policy(&pol) {
                 logger.log(
@@ -2255,6 +2269,7 @@ mod tests {
             remote_id: remote_id.map(str::to_owned),
             initiate: false,
             reqid: 1,
+            vti_mark: None,
             tunnels: Vec::new(),
         }
     }

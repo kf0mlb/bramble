@@ -2167,6 +2167,11 @@ pub fn render_curly(config: &Config) -> String {
                 if let Some(esp) = &peer.default_esp_group {
                     writeln!(out, "                default-esp-group {}", quote(esp)).ok();
                 }
+                if let Some(vti) = &peer.vti_bind {
+                    writeln!(out, "                vti {{").ok();
+                    writeln!(out, "                    bind {}", quote(vti)).ok();
+                    writeln!(out, "                }}").ok();
+                }
                 if peer.authentication.pre_shared_secret.is_some()
                     || peer.authentication.id.is_some()
                     || peer.authentication.remote_id.is_some()
@@ -4070,6 +4075,14 @@ pub fn render_commands(config: &Config) -> String {
                 out,
                 "set vpn ipsec site-to-site peer {paddr} authentication remote-id {}",
                 quote(rid)
+            )
+            .ok();
+        }
+        if let Some(vti) = &peer.vti_bind {
+            writeln!(
+                out,
+                "set vpn ipsec site-to-site peer {paddr} vti bind {}",
+                quote(vti)
             )
             .ok();
         }

@@ -403,6 +403,11 @@ pub(crate) fn addressable_interfaces(config: &Config) -> Vec<(String, &Vec<Strin
             out.push((ifname.clone(), &br.address));
         }
     }
+    for (ifname, tun) in &config.interfaces.tunnel {
+        if !tun.disable {
+            out.push((ifname.clone(), &tun.address));
+        }
+    }
 
     out
 }

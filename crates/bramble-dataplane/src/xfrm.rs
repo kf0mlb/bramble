@@ -33,6 +33,7 @@ const XFRMA_ENCAP: u16 = 4;
 const XFRMA_TMPL: u16 = 5;
 const XFRMA_ALG_AEAD: u16 = 18;
 const XFRMA_ALG_AUTH_TRUNC: u16 = 20;
+const XFRMA_MARK: u16 = 21;
 
 const NLM_F_REQUEST: u16 = 0x0001;
 const NLM_F_ACK: u16 = 0x0004;
@@ -72,6 +73,7 @@ pub struct XfrmSaSpec {
     pub cipher: XfrmCipher,
     pub auth: Option<XfrmAuth>,
     pub encap_ports: Option<(u16, u16)>,
+    pub mark: Option<u32>,
     pub lifetime_secs: u64,
 }
 
@@ -87,6 +89,7 @@ pub struct XfrmPolicySpec {
     pub tunnel_dst: IpAddr,
     pub reqid: u32,
     pub priority: u32,
+    pub mark: Option<u32>,
 }
 
 /// Parsed live kernel XFRM SA entry from `XFRM_MSG_GETSA` dump.
@@ -281,6 +284,13 @@ pub fn encode_updsa_msg(sa: &XfrmSaSpec, seq: u32) -> Vec<u8> {
         push_nlattr(&mut msg, XFRMA_ENCAP, &encap);
     }
 
+    if let Some(mark_val) = sa.mark {
+        let mut mark = [0u8; 8];
+        mark[0..4].copy_from_slice(&mark_val.to_ne_bytes());
+        mark[4..8].copy_from_slice(&u32::MAX.to_ne_bytes());
+        push_nlattr(&mut msg, XFRMA_MARK, &mark);
+    }
+
     finish_nl_msg(&mut msg);
     msg
 }
@@ -344,6 +354,13 @@ pub fn encode_updpolicy_msg(pol: &XfrmPolicySpec, seq: u32) -> Vec<u8> {
     tmpl.extend_from_slice(&u32::MAX.to_ne_bytes()); // ealgos
     tmpl.extend_from_slice(&u32::MAX.to_ne_bytes()); // calgos -> 64
     push_nlattr(&mut msg, XFRMA_TMPL, &tmpl);
+
+    if let Some(mark_val) = pol.mark {
+        let mut mark = [0u8; 8];
+        mark[0..4].copy_from_slice(&mark_val.to_ne_bytes());
+        mark[4..8].copy_from_slice(&u32::MAX.to_ne_bytes());
+        push_nlattr(&mut msg, XFRMA_MARK, &mark);
+    }
 
     finish_nl_msg(&mut msg);
     msg
@@ -746,6 +763,7 @@ mod tests {
                 trunc_bits: 128,
             }),
             encap_ports: Some((4500, 4500)),
+            mark: None,
             lifetime_secs: 3600,
         };
         let msg = encode_updsa_msg(&sa, 1);
@@ -772,10 +790,14 @@ mod tests {
             tunnel_dst: "198.51.100.2".parse().unwrap(),
             reqid: 1,
             priority: 1000,
+            mark: Some(100),
         };
         let pmsg = encode_updpolicy_msg(&pol, 2);
-        // 16 (nlmsghdr) + 168 (xfrm_userpolicy_info) + 4 (nlattr) + 64 (xfrm_user_tmpl) = 252
-        assert_eq!(pmsg.len(), 252);
+        // 16 (nlmsghdr) + 168 (xfrm_userpolicy_info) + 4 (nlattr) + 64 (xfrm_user_tmpl) + 12 (XFRMA_MARK) = 264
+        assert_eq!(pmsg.len(), 264);
+        assert_eq!(u16::from_ne_bytes([pmsg[254], pmsg[255]]), XFRMA_MARK);
+        assert_eq!(u32::from_ne_bytes(pmsg[256..260].try_into().unwrap()), 100);
+        assert_eq!(u32::from_ne_bytes(pmsg[260..264].try_into().unwrap()), u32::MAX);
         // Policy lifetime_cfg starts at 16 + 56 = 72: all time expiry fields must be 0 (never expire).
         assert_eq!(u64::from_ne_bytes(pmsg[104..112].try_into().unwrap()), 0);
         assert_eq!(u64::from_ne_bytes(pmsg[112..120].try_into().unwrap()), 0);

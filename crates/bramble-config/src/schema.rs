@@ -1453,6 +1453,26 @@ impl Config {
                     "vpn ipsec site-to-site peer `{peer_addr}` references unknown default-esp-group `{esp}`"
                 )));
             }
+            if let Some(vti_name) = &peer.vti_bind {
+                match self.interfaces.tunnel.get(vti_name) {
+                    Some(t) if t.encapsulation == TunnelEncap::Vti && t.key.is_some() => {}
+                    Some(t) if t.encapsulation != TunnelEncap::Vti => {
+                        return Err(ConfigError::Validation(format!(
+                            "vpn ipsec site-to-site peer `{peer_addr}` vti bind `{vti_name}` must reference a tunnel with `encapsulation vti`"
+                        )));
+                    }
+                    Some(_) => {
+                        return Err(ConfigError::Validation(format!(
+                            "vpn ipsec site-to-site peer `{peer_addr}` vti bind `{vti_name}` requires `interfaces tunnel {vti_name} key <id>`"
+                        )));
+                    }
+                    None => {
+                        return Err(ConfigError::Validation(format!(
+                            "vpn ipsec site-to-site peer `{peer_addr}` references unknown VTI interface `{vti_name}`"
+                        )));
+                    }
+                }
+            }
             for (&tid, tun) in &peer.tunnel {
                 if tun.disable {
                     continue;
@@ -4351,6 +4371,10 @@ pub struct IpsecPeerConfig {
     pub ike_group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_address: Option<String>,
+    /// Optional VTI interface name (`interfaces tunnel <name>` with `encapsulation vti`) for
+    /// route-based IPsec (`0.0.0.0/0 <-> 0.0.0.0/0` XFRM SAs/policies bound by `XFRMA_MARK`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vti_bind: Option<String>,
     pub tunnel: BTreeMap<u16, IpsecTunnelConfig>,
 }
 
@@ -4364,6 +4388,7 @@ impl Default for IpsecPeerConfig {
             default_esp_group: None,
             ike_group: None,
             local_address: None,
+            vti_bind: None,
             tunnel: BTreeMap::new(),
         }
     }
