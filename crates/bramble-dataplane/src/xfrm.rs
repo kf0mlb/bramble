@@ -13,10 +13,11 @@ pub const XFRM_MSG_DELSA: u16 = 17;
 pub const XFRM_MSG_GETSA: u16 = 18;
 pub const XFRM_MSG_NEWPOLICY: u16 = 19;
 pub const XFRM_MSG_DELPOLICY: u16 = 20;
-pub const XFRM_MSG_FLUSHSA: u16 = 22;
-pub const XFRM_MSG_FLUSHPOLICY: u16 = 23;
+pub const XFRM_MSG_GETPOLICY: u16 = 21;
 pub const XFRM_MSG_UPDPOLICY: u16 = 25;
 pub const XFRM_MSG_UPDSA: u16 = 26;
+pub const XFRM_MSG_FLUSHSA: u16 = 28;
+pub const XFRM_MSG_FLUSHPOLICY: u16 = 29;
 
 pub const XFRM_MODE_TUNNEL: u8 = 1;
 pub const XFRM_POLICY_IN: u8 = 0;
@@ -28,8 +29,8 @@ pub const IPPROTO_ESP: u8 = 50;
 pub const UDP_ENCAP_ESPINUDP: u16 = 2;
 
 const XFRMA_ALG_CRYPT: u16 = 2;
+const XFRMA_ENCAP: u16 = 4;
 const XFRMA_TMPL: u16 = 5;
-const XFRMA_ENCAP: u16 = 7;
 const XFRMA_ALG_AEAD: u16 = 18;
 const XFRMA_ALG_AUTH_TRUNC: u16 = 20;
 
@@ -97,6 +98,17 @@ pub struct KernelXfrmSa {
     pub reqid: u32,
     pub bytes: u64,
     pub packets: u64,
+}
+
+/// Parsed live kernel XFRM Policy entry from `XFRM_MSG_GETPOLICY` dump.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelXfrmPolicy {
+    pub dir: u8,
+    pub src: IpAddr,
+    pub src_prefix: u8,
+    pub dst: IpAddr,
+    pub dst_prefix: u8,
+    pub priority: u32,
 }
 
 fn ip_to_xfrm_addr(ip: IpAddr) -> ([u8; 16], u16) {
@@ -369,6 +381,36 @@ pub fn encode_getsa_dump_msg(seq: u32) -> Vec<u8> {
     msg
 }
 
+/// Encode `XFRM_MSG_GETPOLICY` dump request.
+pub fn encode_getpolicy_dump_msg(seq: u32) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(20);
+    push_nl_header(&mut msg, XFRM_MSG_GETPOLICY, NLM_F_REQUEST | NLM_F_DUMP, seq);
+    finish_nl_msg(&mut msg);
+    msg
+}
+
+/// Parse an `xfrm_userpolicy_info` payload (starting right after the 16-byte `nlmsghdr`).
+pub fn parse_userpolicy_info(payload: &[u8]) -> Option<KernelXfrmPolicy> {
+    if payload.len() < 168 {
+        return None;
+    }
+    let daddr = &payload[0..16];
+    let saddr = &payload[16..32];
+    let family = u16::from_ne_bytes(payload[40..42].try_into().ok()?);
+    let dst_prefix = payload[42];
+    let src_prefix = payload[43];
+    let priority = u32::from_ne_bytes(payload[152..156].try_into().ok()?);
+    let dir = payload[160];
+    Some(KernelXfrmPolicy {
+        dir,
+        src: xfrm_addr_to_ip(saddr, family),
+        src_prefix,
+        dst: xfrm_addr_to_ip(daddr, family),
+        dst_prefix,
+        priority,
+    })
+}
+
 /// Parse an `xfrm_usersa_info` payload (starting right after the 16-byte `nlmsghdr`).
 pub fn parse_usersa_info(payload: &[u8]) -> Option<KernelXfrmSa> {
     if payload.len() < 224 {
@@ -451,6 +493,18 @@ pub fn dump_sas() -> Result<Vec<KernelXfrmSa>, DataplaneError> {
     #[cfg(target_os = "linux")]
     {
         linux::dump_sas_linux()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+/// Dump all live kernel XFRM policies.
+pub fn dump_policies() -> Result<Vec<KernelXfrmPolicy>, DataplaneError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::dump_policies_linux()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -569,6 +623,46 @@ mod linux {
                     && let Some(sa) = parse_usersa_info(&buf[off + 16..off + len])
                 {
                     out.push(sa);
+                }
+                off += (len + 3) & !3;
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn dump_policies_linux() -> Result<Vec<KernelXfrmPolicy>, DataplaneError> {
+        let sock = open_xfrm_socket()?;
+        let req = encode_getpolicy_dump_msg(2);
+        let sent = unsafe { libc::send(sock.0, req.as_ptr().cast(), req.len(), 0) };
+        if sent < 0 {
+            return Err(DataplaneError::Netlink(format!(
+                "send XFRM_MSG_GETPOLICY: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let mut out = Vec::new();
+        let mut buf = [0u8; 16384];
+        loop {
+            let n = unsafe { libc::recv(sock.0, buf.as_mut_ptr().cast(), buf.len(), 0) };
+            if n <= 0 {
+                break;
+            }
+            let mut off = 0usize;
+            let total = n as usize;
+            while off + 16 <= total {
+                let len = u32::from_ne_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+                    as usize;
+                let ntype = u16::from_ne_bytes([buf[off + 4], buf[off + 5]]);
+                if len < 16 || off + len > total {
+                    break;
+                }
+                if ntype == NLMSG_DONE {
+                    return Ok(out);
+                }
+                if ntype == XFRM_MSG_NEWPOLICY
+                    && let Some(pol) = parse_userpolicy_info(&buf[off + 16..off + len])
+                {
+                    out.push(pol);
                 }
                 off += (len + 3) & !3;
             }

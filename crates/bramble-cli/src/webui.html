@@ -3898,19 +3898,42 @@ function openEspModal(n = '') {
   });
 }
 
+function ipsecTunRowHtml(tid, localPfx = '', remotePfx = '') {
+  return `<div class="ipsec-tun-row" style="display:grid;grid-template-columns:56px 1fr 1fr auto;gap:6px;align-items:center;margin-bottom:6px">
+    <input class="m-ip-tid" value="${esc(tid)}" placeholder="1" title="Tunnel #" />
+    <input class="m-ip-tl" value="${esc(localPfx)}" placeholder="10.27.1.0/24" title="Local CIDR" />
+    <input class="m-ip-tr" value="${esc(remotePfx)}" placeholder="10.10.1.0/24" title="Remote CIDR" />
+    <button type="button" class="icon-btn danger" title="Remove Tunnel" onclick="this.closest('.ipsec-tun-row').remove()">&#x2715;</button>
+  </div>`;
+}
+function addIpsecTunRow() {
+  const wrap = document.getElementById('m-ip-tuns');
+  if (!wrap) return;
+  const nums = Array.from(wrap.querySelectorAll('.m-ip-tid')).map(el => parseInt(el.value, 10) || 0);
+  const nextId = nums.length ? Math.max(...nums) + 1 : 1;
+  wrap.insertAdjacentHTML('beforeend', ipsecTunRowHtml(String(nextId), '', ''));
+}
 function openIpsecPeerModal(n = '') {
   const p = n ? (window._ipsPeers || {})[n] : null;
-  const t1 = (p?.tunnel || {})['1'] || {};
+  const existingTuns = Object.entries(p?.tunnel || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
+  const tunRows = existingTuns.length
+    ? existingTuns.map(([tid, t]) => ipsecTunRowHtml(tid, t.local_prefix || '', t.remote_prefix || '')).join('')
+    : ipsecTunRowHtml('1', '', '');
   const ikeOpts = [...new Set([...Object.keys(window._ikeGrps || {}), ...(p?.ike_group ? [p.ike_group] : [])])];
   const espOpts = [...new Set([...Object.keys(window._espGrps || {}), ...(p?.default_esp_group ? [p.default_esp_group] : [])])];
   const body = fld('Peer IP / Host', 'm-ip-n', n, '203.0.113.2') + fld('Local Address', 'm-ip-loc', p?.local_address || '', '198.51.100.2')
     + selFld('IKE Group', 'm-ip-ike', p?.ike_group || ikeOpts[0] || '', ikeOpts, '', '(select IKE group)')
     + selFld('ESP Group', 'm-ip-esp', p?.default_esp_group || espOpts[0] || '', espOpts, '', '(select ESP group)')
     + fld('Pre-Shared Key', 'm-ip-psk', '', p?.authentication?.pre_shared_secret ? '(unchanged — enter new PSK to replace)' : 'secret', 'full')
-    + fld('Tunnel 1 Local CIDR', 'm-ip-tl', t1.local_prefix || '', '10.10.0.0/24')
-    + fld('Tunnel 1 Remote CIDR', 'm-ip-tr', t1.remote_prefix || '', '10.20.0.0/24');
+    + `<div class="modal-field full">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+          <label style="margin:0">Tunnels (# / Local CIDR / Remote CIDR)</label>
+          <button type="button" class="sm" onclick="addIpsecTunRow()">+ Add Tunnel</button>
+        </div>
+        <div id="m-ip-tuns">${tunRows}</div>
+      </div>`;
   openFormModal(n ? `Edit IPsec Peer ${n}` : 'Add IPsec Site-to-Site Peer', body, async () => {
-    const peer = val('m-ip-n'), loc = val('m-ip-loc'), ike = val('m-ip-ike'), esp = val('m-ip-esp'), psk = val('m-ip-psk'), tl = val('m-ip-tl'), tr = val('m-ip-tr');
+    const peer = val('m-ip-n'), loc = val('m-ip-loc'), ike = val('m-ip-ike'), esp = val('m-ip-esp'), psk = val('m-ip-psk');
     if (!peer) throw new Error('Peer IP required');
     if (n && peer !== n) {
       if (!psk && p?.authentication?.pre_shared_secret) throw new Error('Enter Pre-Shared Key when renaming an IPsec peer');
@@ -3921,8 +3944,23 @@ function openIpsecPeerModal(n = '') {
     if (ike) await stageSetPath([...base, 'ike-group', ike], true);
     if (esp) await stageSetPath([...base, 'default-esp-group', esp], true);
     if (psk) await stageSetPath([...base, 'authentication', 'pre-shared-secret', psk], true);
-    if (tl) await stageSetPath([...base, 'tunnel', '1', 'local', 'prefix', tl], true);
-    if (tr) await stageSetPath([...base, 'tunnel', '1', 'remote', 'prefix', tr], true);
+    const nextTuns = [];
+    document.querySelectorAll('#m-ip-tuns .ipsec-tun-row').forEach(row => {
+      const tid = (row.querySelector('.m-ip-tid')?.value || '').trim();
+      const tl = (row.querySelector('.m-ip-tl')?.value || '').trim();
+      const tr = (row.querySelector('.m-ip-tr')?.value || '').trim();
+      if (tid && (tl || tr)) nextTuns.push([tid, tl, tr]);
+    });
+    const nextIds = new Set(nextTuns.map(([tid]) => tid));
+    if (n && peer === n) {
+      for (const [oldTid] of existingTuns) {
+        if (!nextIds.has(oldTid)) await stageDelPath([...base, 'tunnel', oldTid], true).catch(() => {});
+      }
+    }
+    for (const [tid, tl, tr] of nextTuns) {
+      if (tl) await stageSetPath([...base, 'tunnel', tid, 'local', 'prefix', tl], true);
+      if (tr) await stageSetPath([...base, 'tunnel', tid, 'remote', 'prefix', tr], true);
+    }
     toast(`Staged IPsec peer ${peer}`);
     await renderTab();
   });

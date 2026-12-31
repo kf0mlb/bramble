@@ -2026,8 +2026,8 @@ pub fn format_ipsec_status(config: &Config, status: &IpsecStatus) -> String {
     let mut out = String::new();
     writeln!(
         out,
-        "{:<16} {:<6} {:<11} {:<18} {:<18} {:<10} {:<10} {:>8}",
-        "Peer", "IKE", "State", "Local Subnet", "Remote Subnet", "SPI In", "SPI Out", "Uptime"
+        "{:<16} {:<6} {:<11} {:<18} {:<18} {:<10} {:<10} {:>10} {:>10} {:>8}",
+        "Peer", "IKE", "State", "Local Subnet", "Remote Subnet", "SPI In", "SPI Out", "Bytes In", "Bytes Out", "Uptime"
     )
     .ok();
     for r in rows {
@@ -2041,7 +2041,7 @@ pub fn format_ipsec_status(config: &Config, status: &IpsecStatus) -> String {
             .unwrap_or_else(|| "-".into());
         writeln!(
             out,
-            "{:<16} {:<6} {:<11} {:<18} {:<18} {:<10} {:<10} {:>7}s",
+            "{:<16} {:<6} {:<11} {:<18} {:<18} {:<10} {:<10} {:>10} {:>10} {:>7}s",
             r.peer,
             r.ike_version,
             r.state,
@@ -2049,9 +2049,43 @@ pub fn format_ipsec_status(config: &Config, status: &IpsecStatus) -> String {
             r.remote_prefix,
             sin,
             sout,
+            r.bytes_in,
+            r.bytes_out,
             r.uptime_secs
         )
         .ok();
+    }
+    if let Ok(ksas) = xfrm::dump_sas()
+        && !ksas.is_empty()
+    {
+        writeln!(out, "\nKernel XFRM SAs ({}):", ksas.len()).ok();
+        for sa in ksas {
+            writeln!(
+                out,
+                "  {} -> {}  spi={:08x} reqid={} pkts={} bytes={}",
+                sa.src, sa.dst, sa.spi, sa.reqid, sa.packets, sa.bytes
+            )
+            .ok();
+        }
+    }
+    if let Ok(kpols) = xfrm::dump_policies()
+        && !kpols.is_empty()
+    {
+        writeln!(out, "\nKernel XFRM Policies ({}):", kpols.len()).ok();
+        for p in kpols {
+            let dir = match p.dir {
+                XFRM_POLICY_IN => "IN ",
+                XFRM_POLICY_OUT => "OUT",
+                XFRM_POLICY_FWD => "FWD",
+                _ => "???",
+            };
+            writeln!(
+                out,
+                "  {}  {}/{} -> {}/{}  prio={}",
+                dir, p.src, p.src_prefix, p.dst, p.dst_prefix, p.priority
+            )
+            .ok();
+        }
     }
     out
 }
