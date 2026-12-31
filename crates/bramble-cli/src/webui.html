@@ -3899,9 +3899,10 @@ function openEspModal(n = '') {
 }
 
 function ipsecTunRowHtml(tid, localPfx = '', remotePfx = '') {
-  return `<div class="ipsec-tun-row" style="display:grid;grid-template-columns:56px 1fr 1fr auto;gap:6px;align-items:center;margin-bottom:6px">
+  return `<div class="ipsec-tun-row" style="display:grid;grid-template-columns:56px minmax(0,1fr) 20px minmax(0,1fr) auto;gap:8px;align-items:center;margin-bottom:6px">
     <input class="m-ip-tid" value="${esc(tid)}" placeholder="1" title="Tunnel #" />
     <input class="m-ip-tl" value="${esc(localPfx)}" placeholder="10.27.1.0/24" title="Local CIDR" />
+    <span style="text-align:center;color:var(--muted);font-weight:700">&harr;</span>
     <input class="m-ip-tr" value="${esc(remotePfx)}" placeholder="10.10.1.0/24" title="Remote CIDR" />
     <button type="button" class="icon-btn danger" title="Remove Tunnel" onclick="this.closest('.ipsec-tun-row').remove()">&#x2715;</button>
   </div>`;
@@ -3921,19 +3922,38 @@ function openIpsecPeerModal(n = '') {
     : ipsecTunRowHtml('1', '', '');
   const ikeOpts = [...new Set([...Object.keys(window._ikeGrps || {}), ...(p?.ike_group ? [p.ike_group] : [])])];
   const espOpts = [...new Set([...Object.keys(window._espGrps || {}), ...(p?.default_esp_group ? [p.default_esp_group] : [])])];
-  const body = fld('Peer IP / Host', 'm-ip-n', n, '203.0.113.2') + fld('Local Address', 'm-ip-loc', p?.local_address || '', '198.51.100.2')
-    + selFld('IKE Group', 'm-ip-ike', p?.ike_group || ikeOpts[0] || '', ikeOpts, '', '(select IKE group)')
-    + selFld('ESP Group', 'm-ip-esp', p?.default_esp_group || espOpts[0] || '', espOpts, '', '(select ESP group)')
-    + fld('Pre-Shared Key', 'm-ip-psk', '', p?.authentication?.pre_shared_secret ? '(unchanged — enter new PSK to replace)' : 'secret', 'full')
-    + `<div class="modal-field full">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-          <label style="margin:0">Tunnels (# / Local CIDR / Remote CIDR)</label>
-          <button type="button" class="sm" onclick="addIpsecTunRow()">+ Add Tunnel</button>
-        </div>
-        <div id="m-ip-tuns">${tunRows}</div>
-      </div>`;
+  const body = `<div class="fw-flow">`
+      + `<div class="fw-ep-box">`
+        + `<div class="fw-ep-title">Local</div>`
+        + fld('Local Address', 'm-ip-loc', p?.local_address || '', '172.30.19.11')
+        + selFld('Connection Type', 'm-ip-conn', p?.connection_type || 'initiate', [
+            ['initiate', 'initiate (active)'],
+            ['respond', 'respond (passive)'],
+          ])
+      + `</div>`
+      + `<div class="fw-flow-arrow">&harr;</div>`
+      + `<div class="fw-ep-box">`
+        + `<div class="fw-ep-title">Remote Peer</div>`
+        + fld('Peer IP / Host', 'm-ip-n', n, '172.30.19.140')
+        + fld('Description (opt)', 'm-ip-desc', p?.description || '', 'e.g. Branch Office VPN')
+      + `</div>`
+    + `</div>`
+    + `<div class="fw-ep-box full" style="grid-column:1/-1">`
+      + `<div style="display:flex;justify-content:space-between;align-items:center">`
+        + `<div class="fw-ep-title">Tunnels (Local CIDR &harr; Remote CIDR)</div>`
+        + `<button type="button" class="sm" onclick="addIpsecTunRow()">+ Add Tunnel</button>`
+      + `</div>`
+      + `<div style="display:grid;grid-template-columns:56px minmax(0,1fr) 20px minmax(0,1fr) 30px;gap:8px;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;margin-bottom:-4px"><span>#</span><span>Local CIDR</span><span></span><span>Remote CIDR</span><span></span></div>`
+      + `<div id="m-ip-tuns">${tunRows}</div>`
+    + `</div>`
+    + `<div style="grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.4fr);gap:10px;border-top:1px solid var(--border);padding-top:10px">`
+      + selFld('IKE Group', 'm-ip-ike', p?.ike_group || ikeOpts[0] || '', ikeOpts, '', '(select IKE group)')
+      + selFld('ESP Group', 'm-ip-esp', p?.default_esp_group || espOpts[0] || '', espOpts, '', '(select ESP group)')
+      + fld('Pre-Shared Key', 'm-ip-psk', '', p?.authentication?.pre_shared_secret ? '(unchanged — enter new PSK)' : 'secret')
+    + `</div>`;
   openFormModal(n ? `Edit IPsec Peer ${n}` : 'Add IPsec Site-to-Site Peer', body, async () => {
-    const peer = val('m-ip-n'), loc = val('m-ip-loc'), ike = val('m-ip-ike'), esp = val('m-ip-esp'), psk = val('m-ip-psk');
+    const peer = val('m-ip-n'), loc = val('m-ip-loc'), conn = val('m-ip-conn'), desc = val('m-ip-desc');
+    const ike = val('m-ip-ike'), esp = val('m-ip-esp'), psk = val('m-ip-psk');
     if (!peer) throw new Error('Peer IP required');
     if (n && peer !== n) {
       if (!psk && p?.authentication?.pre_shared_secret) throw new Error('Enter Pre-Shared Key when renaming an IPsec peer');
@@ -3941,6 +3961,9 @@ function openIpsecPeerModal(n = '') {
     }
     const base = ['vpn', 'ipsec', 'site-to-site', 'peer', peer];
     if (loc) await stageSetPath([...base, 'local-address', loc], true);
+    if (conn) await stageSetPath([...base, 'connection-type', conn], true);
+    if (desc) await stageSetPath([...base, 'description', desc], true);
+    else if (n && peer === n && p?.description) await stageDelPath([...base, 'description'], true).catch(() => {});
     if (ike) await stageSetPath([...base, 'ike-group', ike], true);
     if (esp) await stageSetPath([...base, 'default-esp-group', esp], true);
     if (psk) await stageSetPath([...base, 'authentication', 'pre-shared-secret', psk], true);
@@ -3963,7 +3986,7 @@ function openIpsecPeerModal(n = '') {
     }
     toast(`Staged IPsec peer ${peer}`);
     await renderTab();
-  });
+  }, 'Stage Set', true);
 }
 
 function openQosHostModal(key = '') {
