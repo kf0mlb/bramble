@@ -2456,6 +2456,14 @@ pub fn render_commands(config: &Config) -> String {
         }
     }
     for (zname, zone) in &config.firewall.zones {
+        if let Some(desc) = &zone.description {
+            writeln!(
+                out,
+                "set firewall zone {zname} description {}",
+                quote(desc)
+            )
+            .ok();
+        }
         for iface in &zone.interfaces {
             writeln!(out, "set firewall zone {zname} interface {}", quote(iface)).ok();
         }
@@ -2469,6 +2477,14 @@ pub fn render_commands(config: &Config) -> String {
             )
             .ok();
             for (rnum, rule) in &policy.rules {
+                if let Some(desc) = &rule.description {
+                    writeln!(
+                        out,
+                        "set firewall policy from {from_z} to {to_z} rule {rnum} description {}",
+                        quote(desc)
+                    )
+                    .ok();
+                }
                 writeln!(
                     out,
                     "set firewall policy from {from_z} to {to_z} rule {rnum} action {}",
