@@ -1375,11 +1375,14 @@ pub async fn withdraw_dynamic_route_async(
 }
 
 // Kernel `<linux/if_tunnel.h>` IFLA_GRE_* / IFLA_VTI_* NLA attribute types.
+const IFLA_GRE_IFLAGS: u16 = 2;
+const IFLA_GRE_OFLAGS: u16 = 3;
 const IFLA_GRE_IKEY: u16 = 4;
 const IFLA_GRE_OKEY: u16 = 5;
 const IFLA_GRE_LOCAL: u16 = 6;
 const IFLA_GRE_REMOTE: u16 = 7;
 const IFLA_GRE_TTL: u16 = 8;
+const GRE_KEY_FLAG: u16 = 0x2000;
 
 const IFLA_VTI_IKEY: u16 = 2;
 const IFLA_VTI_OKEY: u16 = 3;
@@ -1399,6 +1402,15 @@ fn build_tunnel_link_info(
         TunnelEncap::Gre => {
             let mut nlas = Vec::new();
             if let Some(k) = tun.key {
+                let flag_bytes = GRE_KEY_FLAG.to_be_bytes().to_vec();
+                nlas.push(InfoGreTun::Other(DefaultNla::new(
+                    IFLA_GRE_IFLAGS,
+                    flag_bytes.clone(),
+                )));
+                nlas.push(InfoGreTun::Other(DefaultNla::new(
+                    IFLA_GRE_OFLAGS,
+                    flag_bytes,
+                )));
                 let bytes = k.to_be_bytes().to_vec();
                 nlas.push(InfoGreTun::Other(DefaultNla::new(IFLA_GRE_IKEY, bytes.clone())));
                 nlas.push(InfoGreTun::Other(DefaultNla::new(IFLA_GRE_OKEY, bytes)));

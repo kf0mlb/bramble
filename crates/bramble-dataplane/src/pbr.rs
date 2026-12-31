@@ -311,7 +311,22 @@ pub fn flush_conntrack() {
         msg[4..6].copy_from_slice(&MSG_TYPE.to_ne_bytes());
         msg[6..8].copy_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
         msg[8..12].copy_from_slice(&1u32.to_ne_bytes());
-        msg[16] = libc::AF_INET as u8;
+        // AF_UNSPEC (0) flushes both IPv4 and IPv6 conntrack entries on failover.
+        msg[16] = libc::AF_UNSPEC as u8;
+
+        let tv = libc::timeval {
+            tv_sec: 2,
+            tv_usec: 0,
+        };
+        unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                (&tv as *const libc::timeval).cast(),
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            );
+        }
 
         let mut sa: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
         sa.nl_family = libc::AF_NETLINK as u16;
@@ -323,10 +338,10 @@ pub fn flush_conntrack() {
             )
         } >= 0
         {
-            unsafe {
-                libc::send(fd, msg.as_ptr().cast(), msg.len(), 0);
+            let sent = unsafe { libc::send(fd, msg.as_ptr().cast(), msg.len(), 0) };
+            if sent >= 0 {
                 let mut ack = [0u8; 256];
-                libc::recv(fd, ack.as_mut_ptr().cast(), ack.len(), 0);
+                let _ = unsafe { libc::recv(fd, ack.as_mut_ptr().cast(), ack.len(), 0) };
             }
         }
         unsafe { libc::close(fd) };

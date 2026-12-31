@@ -157,10 +157,23 @@ pub fn apply_firewall_plan(plan: &FirewallPlan) -> Result<(), DataplaneError> {
     send_batch(reset_batch.finalize())?;
 
     // From here the table is empty: any failure leaves the box unfiltered unless we fail closed.
-    let devs: Vec<&str> = plan.iface_to_zone.keys().map(String::as_str).collect();
+    // Only register existing Ethernet-like devices (ARPHRD_ETHER == 1, excluding VXLAN overlays)
+    // in the flowtable so virtual L3 tunnels (`wg*`, `gre*`, `vti*`, `ppp*`) or not-yet-up links
+    // do not cause `NFT_MSG_NEWFLOWTABLE` to fail.
+    let devs: Vec<&str> = plan
+        .iface_to_zone
+        .keys()
+        .map(String::as_str)
+        .filter(|dev| {
+            !dev.starts_with("vxlan")
+                && std::fs::read_to_string(format!("/sys/class/net/{dev}/type"))
+                    .map(|t| t.trim() == "1")
+                    .unwrap_or(false)
+        })
+        .collect();
     let hw = plan.flowtable_offload == bramble_config::FlowtableOffloadMode::Hardware;
-    let flowtable_ready =
-        create_flowtable(&devs, hw).is_ok() || (hw && create_flowtable(&devs, false).is_ok());
+    let flowtable_ready = !devs.is_empty()
+        && (create_flowtable(&devs, hw).is_ok() || (hw && create_flowtable(&devs, false).is_ok()));
 
     let result = build_ruleset_batch(plan, &table, false, flowtable_ready)
         .and_then(|batch| send_batch(batch.finalize()));
@@ -280,6 +293,25 @@ fn build_ruleset_batch<'a>(
     forward_chain.set_policy(Policy::Drop);
     batch.add(&forward_chain, MsgType::Add);
     if flowtable_ready {
+        // Keep established/related IPsec tunnel flows out of the software/hardware flowtable
+        // fastpath so packets still traverse Linux XFRM policy lookup and ESP encryption.
+        for (local_pfx, remote_pfx) in &plan.ipsec_bypass_pairs {
+            for (src_pfx, dst_pfx) in [(local_pfx, remote_pfx), (remote_pfx, local_pfx)] {
+                let mut r = Rule::new(&forward_chain);
+                r.add_expr(&nft_expr!(ct state));
+                r.add_expr(&Bitwise::new(
+                    &(States::ESTABLISHED | States::RELATED)
+                        .bits()
+                        .to_ne_bytes()[..],
+                    &[0u8; 4][..],
+                ));
+                r.add_expr(&Cmp::new(CmpOp::Neq, &[0u8; 4][..]));
+                add_cidr_match(&mut r, src_pfx, true)?;
+                add_cidr_match(&mut r, dst_pfx, false)?;
+                r.add_expr(&Verdict::Accept);
+                batch.add(&r, MsgType::Add);
+            }
+        }
         add_flowtable_offload_rule(&mut batch, &forward_chain)?;
     }
     add_conntrack_rules(&mut batch, &forward_chain)?;
@@ -291,6 +323,8 @@ fn build_ruleset_batch<'a>(
     }
     for lan_iface in &plan.hairpin_lan_interfaces {
         let mut r = Rule::new(&forward_chain);
+        r.add_expr(&nft_expr!(meta iifname));
+        r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(lan_iface)?.as_slice()));
         r.add_expr(&nft_expr!(meta oifname));
         r.add_expr(&Cmp::new(CmpOp::Eq, pad_ifname(lan_iface)?.as_slice()));
         r.add_expr(&nft_expr!(ct status));

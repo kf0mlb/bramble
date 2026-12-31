@@ -18,12 +18,13 @@ fn push_tc_nla(buf: &mut Vec<u8>, attr_type: u16, payload: &[u8]) {
 
 /// Build raw `TCA_OPTIONS` NLA payload for `sch_cake`.
 pub fn build_cake_options_nla(mbps: u32, cfg: &QosInterfaceConfig, ingress: bool) -> Vec<u8> {
+    // `<linux/pkt_sched.h>` `enum { TCA_CAKE_UNSPEC, ... }`
     const TCA_CAKE_BASE_RATE64: u16 = 2;
     const TCA_CAKE_DIFFSERV_MODE: u16 = 3;
-    const TCA_CAKE_INGRESS: u16 = 6;
-    const TCA_CAKE_ACK_FILTER: u16 = 7;
-    const TCA_CAKE_OVERHEAD: u16 = 14;
-    const TCA_CAKE_RAW: u16 = 15;
+    const TCA_CAKE_OVERHEAD: u16 = 6;
+    const TCA_CAKE_RAW: u16 = 12;
+    const TCA_CAKE_INGRESS: u16 = 15;
+    const TCA_CAKE_ACK_FILTER: u16 = 16;
 
     let mut opts = Vec::new();
     let bytes_per_sec = u64::from(mbps) * 125_000; // mbps * 1_000_000 / 8
@@ -45,8 +46,9 @@ pub fn build_cake_options_nla(mbps: u32, cfg: &QosInterfaceConfig, ingress: bool
 
 /// Build `TCA_HTB_INIT` (`struct tc_htb_glob`, 20 bytes) payload for `sch_htb`.
 pub fn build_htb_init_nla(default_minor: u32) -> Vec<u8> {
+    const HTB_VER: u32 = 0x0003_0011; // `net/sched/sch_htb.c`: major version 3 in upper 16 bits
     let mut g = Vec::with_capacity(20);
-    g.extend_from_slice(&3u32.to_ne_bytes()); // version = 3
+    g.extend_from_slice(&HTB_VER.to_ne_bytes()); // version
     g.extend_from_slice(&10u32.to_ne_bytes()); // rate2quantum = 10
     g.extend_from_slice(&default_minor.to_ne_bytes()); // defcls
     g.extend_from_slice(&0u32.to_ne_bytes()); // debug
@@ -185,10 +187,11 @@ async fn apply_htb_tree(
     };
     use netlink_packet_utils::nla::DefaultNla;
 
+    // `<linux/pkt_sched.h>` `enum { TCA_HTB_UNSPEC, ... }`
     const TCA_HTB_PARMS: u16 = 1;
     const TCA_HTB_INIT: u16 = 2;
-    const TCA_HTB_RATE64: u16 = 4;
-    const TCA_HTB_CEIL64: u16 = 5;
+    const TCA_HTB_RATE64: u16 = 6;
+    const TCA_HTB_CEIL64: u16 = 7;
 
     // 1. Root qdisc 1:0 htb default 0x999
     del_qdisc_best_effort(handle, ifindex, u32::from(TcHandle::ROOT), 0).await;
@@ -823,9 +826,21 @@ mod tests {
         let cake = build_cake_options_nla(50, &cfg, false);
         assert!(!cake.is_empty());
         assert_eq!(cake.len() % 4, 0);
+        // Verify UAPI attribute types: BASE_RATE64(2), DIFFSERV_MODE(3), ACK_FILTER(16), OVERHEAD(6).
+        let mut attr_types = Vec::new();
+        let mut off = 0;
+        while off + 4 <= cake.len() {
+            let nlen = u16::from_ne_bytes([cake[off], cake[off + 1]]) as usize;
+            let ntype = u16::from_ne_bytes([cake[off + 2], cake[off + 3]]);
+            attr_types.push(ntype);
+            off += (nlen + 3) & !3;
+        }
+        assert_eq!(attr_types, vec![2, 3, 16, 6]);
 
         let init = build_htb_init_nla(0x999);
         assert_eq!(init.len(), 20);
+        let ver = u32::from_ne_bytes(init[0..4].try_into().unwrap());
+        assert_eq!(ver >> 16, 3);
 
         let (parms, r64, c64) = build_htb_class_parms(100, 200);
         assert_eq!(parms.len(), 44);

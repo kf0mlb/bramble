@@ -60,7 +60,8 @@ fn iter_nlas(mut buf: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
             return None;
         }
         let nla_len = u16::from_ne_bytes([buf[0], buf[1]]) as usize;
-        let nla_type = u16::from_ne_bytes([buf[2], buf[3]]) & 0x7FFF;
+        // NLA_TYPE_MASK = 0x3FFF (clears NLA_F_NESTED 0x8000 and NLA_F_NET_BYTEORDER 0x4000).
+        let nla_type = u16::from_ne_bytes([buf[2], buf[3]]) & 0x3FFF;
         if nla_len < 4 || nla_len > buf.len() {
             buf = &[];
             return None;
@@ -278,7 +279,15 @@ fn dump_ctnetlink_proc_format() -> Result<String, DataplaneError> {
     let mut buf = vec![0u8; 65536];
     loop {
         let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
-        if n <= 0 {
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            unsafe { libc::close(fd) };
+            return Err(DataplaneError::Netlink(format!("ctnetlink recv: {err}")));
+        }
+        if n == 0 {
             break;
         }
         let mut slice = &buf[..n as usize];
