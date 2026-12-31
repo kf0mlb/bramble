@@ -96,6 +96,14 @@ bramble# set firewall policy from wan to dmz rule 10 destination address @web_se
 bramble# set firewall policy from wan to dmz rule 10 destination port @web_ports
 ```
 
+### Using Groups in the Web UI
+
+1. Create **Address Groups** and **Port Groups** under **Firewall → Objects**.
+2. Open **Firewall → Policies** and add or edit a policy rule.
+3. In **Address / @Group** or **Port(s) / @Group**, type `@` to open the live group autocomplete dropdown (showing each group's name and member preview; navigate with `↑`/`↓`/`Enter` or click to insert).
+   - **Address Groups:** e.g. `@web_servers` or `@rfc1918`.
+   - **Port Groups:** e.g. `@web_ports`, or combine with individual ports like `@web_ports,8443` (requires `Protocol` set to `tcp`, `udp`, or `tcp_udp`).
+
 ### How Groups Compile
 
 - Groups are expanded at plan-build time before `nf_tables` rules are emitted.

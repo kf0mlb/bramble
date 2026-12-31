@@ -330,6 +330,13 @@
   .fw-adv-details summary { font-size: 11px; color: var(--muted); cursor: pointer; user-select: none; }
   .fw-adv-details summary:hover { color: var(--text); }
   .fw-adv-details[open] summary { margin-bottom: 8px; }
+  .at-wrap { position: relative; }
+  .at-drop { position: absolute; top: 100%; left: 0; right: 0; z-index: 300; margin-top: 2px; background: var(--card); border: 1px solid var(--accent); border-radius: 6px; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35); max-height: 180px; overflow-y: auto; }
+  .at-item { padding: 6px 9px; cursor: pointer; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; border-bottom: 1px solid var(--border); }
+  .at-item:last-child { border-bottom: none; }
+  .at-item:hover, .at-item.sel { background: var(--accent-bg, rgba(168,85,247,0.14)); }
+  .at-name { font-family: var(--font-mono); font-weight: 600; color: var(--accent); white-space: nowrap; }
+  .at-vals { font-family: var(--font-mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .fw-opt-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px; align-items: end; border-top: 1px solid var(--border); padding-top: 10px; }
   @media (max-width: 680px) {
     .fw-meta-row { grid-template-columns: minmax(0, 1fr); }
@@ -2115,6 +2122,72 @@ function renderLiveTraffic() {
 function fld(label, id, v = '', ph = '', cls = '') {
   return `<div class="modal-field ${cls}"><label>${label}</label><input id="${id}" value="${esc(v)}" placeholder="${esc(ph)}" /></div>`;
 }
+function atFld(label, id, v = '', ph = '', kind = 'addr') {
+  return `<div class="modal-field at-wrap"><label>${label}</label><input id="${id}" value="${esc(v)}" placeholder="${esc(ph)}" autocomplete="off" oninput="atGroupInput(this,'${kind}')" onfocus="atGroupInput(this,'${kind}')" onkeydown="atGroupKey(event,this,'${kind}')" onblur="setTimeout(()=>atGroupClose(this),150)" /><div class="at-drop hidden" id="${id}-drop"></div></div>`;
+}
+function atGroupInput(inp, kind) {
+  const drop = document.getElementById(inp.id + '-drop');
+  if (!drop) return;
+  const raw = inp.value || '';
+  const token = kind === 'port' ? raw.slice(raw.lastIndexOf(',') + 1).trimStart() : raw.trimStart();
+  if (!token.startsWith('@')) { drop.classList.add('hidden'); return; }
+  const q = token.slice(1).toLowerCase();
+  const srcMap = kind === 'port' ? (window._fwPortGroups || {}) : (window._fwAddrGroups || {});
+  const items = Object.entries(srcMap).filter(([n]) => n.toLowerCase().includes(q));
+  if (!items.length) {
+    drop.innerHTML = `<div class="at-item" style="color:var(--muted);cursor:default">No matching ${kind === 'port' ? 'port' : 'address'} groups</div>`;
+    drop.classList.remove('hidden');
+    return;
+  }
+  drop.innerHTML = items.map(([n, vals], idx) => {
+    const preview = Array.isArray(vals) ? vals.join(', ') : '';
+    return `<div class="at-item${idx===0?' sel':''}" data-val="${esc(n)}" onmousedown="event.preventDefault();atGroupPick('${esc(inp.id)}','${esc(n)}','${kind}')"><span class="at-name">@${esc(n)}</span><span class="at-vals">${esc(preview)}</span></div>`;
+  }).join('');
+  drop.classList.remove('hidden');
+}
+function atGroupPick(id, name, kind) {
+  const inp = document.getElementById(id);
+  const drop = document.getElementById(id + '-drop');
+  if (!inp) return;
+  if (kind === 'port') {
+    const idx = inp.value.lastIndexOf(',');
+    const prefix = idx >= 0 ? inp.value.slice(0, idx + 1) : '';
+    inp.value = prefix + '@' + name;
+  } else {
+    inp.value = '@' + name;
+  }
+  if (drop) drop.classList.add('hidden');
+  inp.focus();
+}
+function atGroupClose(inp) {
+  const drop = document.getElementById(inp.id + '-drop');
+  if (drop) drop.classList.add('hidden');
+}
+function atGroupKey(e, inp, kind) {
+  const drop = document.getElementById(inp.id + '-drop');
+  if (!drop || drop.classList.contains('hidden')) return;
+  const items = Array.from(drop.querySelectorAll('.at-item[data-val]'));
+  if (!items.length) return;
+  const cur = items.findIndex(el => el.classList.contains('sel'));
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (cur >= 0) items[cur].classList.remove('sel');
+    items[(cur + 1) % items.length].classList.add('sel');
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (cur >= 0) items[cur].classList.remove('sel');
+    items[(cur - 1 + items.length) % items.length].classList.add('sel');
+  } else if (e.key === 'Enter' || e.key === 'Tab') {
+    const active = items[cur >= 0 ? cur : 0];
+    if (active) {
+      e.preventDefault();
+      atGroupPick(inp.id, active.dataset.val, kind);
+    }
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    drop.classList.add('hidden');
+  }
+}
 function selFld(label, id, cur, opts, cls = '', emptyLabel = '') {
   const list = (opts || []).map(o => typeof o === 'string' ? [o, o] : o);
   const items = (emptyLabel ? [[ '', emptyLabel ]] : []).concat(list);
@@ -2325,8 +2398,8 @@ function openFwRuleModal(key = '') {
         + `<div class="fw-ep-title">Source</div>`
         + selFld('From Zone', 'm-pr-from', defFrom, zOpts)
         + `<div class="fw-ep-grid">`
-          + fld('Address / @Group', 'm-pr-saddr', r.source?.address || '', 'CIDR or any')
-          + fld('Port(s)', 'm-pr-sport', (r.source?.port || []).join(','), 'e.g. 80,443')
+          + atFld('Address / @Group', 'm-pr-saddr', r.source?.address || '', 'CIDR, @group, or any', 'addr')
+          + atFld('Port(s) / @Group', 'm-pr-sport', (r.source?.port || []).join(','), 'e.g. 80,443 or @group', 'port')
         + `</div>`
         + `<details class="fw-adv-details" ${srcAdvCount ? 'open' : ''}>`
           + `<summary>Advanced matchers${srcAdvCount ? ` (${srcAdvCount} active)` : ' (FQDN, EDL, GeoIP, Port-Knock)'}</summary>`
@@ -2343,8 +2416,8 @@ function openFwRuleModal(key = '') {
         + `<div class="fw-ep-title">Destination</div>`
         + selFld('To Zone', 'm-pr-to', defTo, zOpts)
         + `<div class="fw-ep-grid">`
-          + fld('Address / @Group', 'm-pr-daddr', r.destination?.address || '', 'CIDR or any')
-          + fld('Port(s)', 'm-pr-dport', (r.destination?.port || []).join(','), 'e.g. 22,443')
+          + atFld('Address / @Group', 'm-pr-daddr', r.destination?.address || '', 'CIDR, @group, or any', 'addr')
+          + atFld('Port(s) / @Group', 'm-pr-dport', (r.destination?.port || []).join(','), 'e.g. 22,443 or @group', 'port')
         + `</div>`
         + `<details class="fw-adv-details" ${dstAdvCount ? 'open' : ''}>`
           + `<summary>Advanced matchers${dstAdvCount ? ` (${dstAdvCount} active)` : ' (FQDN, EDL, GeoIP, Port-Knock)'}</summary>`
@@ -2557,14 +2630,27 @@ function openDhcpPoolModal(cidr = '') {
     const c = val('m-dp-cidr'), s = val('m-dp-start'), e = val('m-dp-stop'), gw = val('m-dp-gw'), dns = val('m-dp-dns'), lease = val('m-dp-lease');
     const dom = val('m-dp-dom'), ntp = val('m-dp-ntp'), opts = val('m-dp-opts');
     if (!c) throw new Error('Subnet CIDR required');
+    if (cidr && c !== cidr) {
+      await stageDelPath(['service', 'dhcp-server', 'network', cidr], true).catch(() => {});
+    }
     const base = ['service', 'dhcp-server', 'network', c];
     if (s) await stageSetPath([...base, 'range', 'start', s], true);
     if (e) await stageSetPath([...base, 'range', 'stop', e], true);
     if (gw) await stageSetPath([...base, 'default-router', gw], true);
+    if (cidr && c === cidr && (p?.dns_server || []).length) {
+      await stageDelPath([...base, 'dns-server'], true).catch(() => {});
+    }
     if (dns) for (const d of dns.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'dns-server', d], true);
     if (lease) await stageSetPath([...base, 'lease', lease], true);
     if (dom) await stageSetPath([...base, 'domain-name', dom], true);
+    else if (cidr && c === cidr && p?.domain_name) await stageDelPath([...base, 'domain-name'], true).catch(() => {});
+    if (cidr && c === cidr && (p?.ntp_server || []).length) {
+      await stageDelPath([...base, 'ntp-server'], true).catch(() => {});
+    }
     if (ntp) for (const n of ntp.split(',').map(x=>x.trim()).filter(Boolean)) await stageSetPath([...base, 'ntp-server', n], true);
+    if (cidr && c === cidr && Object.keys(p?.option || {}).length) {
+      await stageDelPath([...base, 'option'], true).catch(() => {});
+    }
     if (opts) for (const kv of opts.split(',').map(x=>x.trim()).filter(Boolean)) {
       const eq = kv.indexOf('=');
       if (eq > 0) await stageSetPath([...base, 'option', kv.slice(0,eq).trim(), kv.slice(eq+1).trim()], true);
@@ -2584,6 +2670,9 @@ function openStaticMapModal(key = '') {
   openFormModal(key ? `Edit Static Mapping ${s.name}` : 'Add Static MAC-to-IP Mapping', body, async () => {
     const c = val('m-sm-cidr'), n = val('m-sm-name'), mac = val('m-sm-mac'), ip = val('m-sm-ip');
     if (!c || !n) throw new Error('Pool CIDR and Host Name required');
+    if (s && (c !== s.cidr || n !== s.name)) {
+      await stageDelPath(['service', 'dhcp-server', 'network', s.cidr, 'static-mapping', s.name], true).catch(() => {});
+    }
     const base = ['service', 'dhcp-server', 'network', c, 'static-mapping', n];
     if (mac) await stageSetPath([...base, 'mac', mac], true);
     if (ip) await stageSetPath([...base, 'ip', ip], true);
