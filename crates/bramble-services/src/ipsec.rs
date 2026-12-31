@@ -984,8 +984,14 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
         if last_init.elapsed() >= Duration::from_secs(10) {
             last_init = Instant::now();
             for p in &peers {
-                if !p.initiate || active.contains_key(&p.name) {
+                if !p.initiate {
                     continue;
+                }
+                if let Some(sa) = active.get(&p.name) {
+                    let is_up = sa.spi_in != 0 && sa.spi_out != 0;
+                    if is_up || sa.established_at.elapsed() < Duration::from_secs(10) {
+                        continue;
+                    }
                 }
                 let Ok(dh) = DhKeypair::generate(p.dh_group) else {
                     continue;
@@ -1461,10 +1467,18 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         continue;
                     };
 
+                    // RFC 7296 §1.2: the initial IKE_AUTH CHILD_SA does not perform a separate
+                    // Diffie-Hellman exchange (PFS DH applies to CREATE_CHILD_SA rekeys), so match
+                    // encryption + integrity regardless of whether the peer included a DH transform.
+                    let ike_auth_esp: Vec<(EncAlg, HashAlg, Option<u16>)> = peer
+                        .esp_proposals
+                        .iter()
+                        .map(|&(e, h, _)| (e, h, None))
+                        .collect();
                     let matched_esp = inner_pls
                         .iter()
                         .find(|(t, _)| *t == PL_SA)
-                        .and_then(|(_, b)| select_matching_proposal(b, &peer.esp_proposals));
+                        .and_then(|(_, b)| select_matching_proposal(b, &ike_auth_esp));
                     let Some(matched_esp) = matched_esp else {
                         logger.log(
                             SyslogLevel::Warning,
@@ -1530,7 +1544,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             &sa.spi_in.to_be_bytes(),
                             sa.negotiated_esp_enc,
                             sa.negotiated_esp_hash,
-                            None,
+                            matched_esp.dh_group,
                         );
                         let tsi = build_ts_body_multi(&sa.locals());
                         let tsr = build_ts_body_multi(&sa.remotes());

@@ -356,6 +356,16 @@ fn build_ruleset_batch<'a>(
         post_chain.set_policy(Policy::Accept);
         batch.add(&post_chain, MsgType::Add);
 
+        // Bypass SNAT/masquerade for traffic matching enabled policy-based IPsec selectors
+        // so packets preserve their `local_prefix` source IP for kernel XFRM encryption.
+        for (local_pfx, remote_pfx) in &plan.ipsec_bypass_pairs {
+            let mut r = Rule::new(&post_chain);
+            add_cidr_match(&mut r, local_pfx, true)?;
+            add_cidr_match(&mut r, remote_pfx, false)?;
+            r.add_expr(&Verdict::Accept);
+            batch.add(&r, MsgType::Add);
+        }
+
         for (_id, snat) in &plan.snat_rules {
             let mut r = Rule::new(&post_chain);
             if let Some(oif) = &snat.outbound_interface {

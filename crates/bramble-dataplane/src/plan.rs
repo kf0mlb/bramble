@@ -106,6 +106,8 @@ pub struct FirewallPlan {
     pub object_names: Vec<String>,
     /// Interfaces running active VRRP groups (permits IP protocol 112 in the `input` chain).
     pub vrrp_interfaces: Vec<String>,
+    /// Enabled policy-based IPsec `(local_prefix, remote_prefix)` pairs that must bypass SNAT/masquerade.
+    pub ipsec_bypass_pairs: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +238,24 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
     vrrp_interfaces.sort();
     vrrp_interfaces.dedup();
 
+    let mut ipsec_bypass_pairs: Vec<(String, String)> = Vec::new();
+    for peer in config.vpn.ipsec.site_to_site.peer.values() {
+        if peer.disable {
+            continue;
+        }
+        for tun in peer.tunnel.values() {
+            if tun.disable {
+                continue;
+            }
+            if let (Some(lp), Some(rp)) = (&tun.local_prefix, &tun.remote_prefix) {
+                let pair = (lp.clone(), rp.clone());
+                if !ipsec_bypass_pairs.contains(&pair) {
+                    ipsec_bypass_pairs.push(pair);
+                }
+            }
+        }
+    }
+
     FirewallPlan {
         iface_to_zone,
         zone_chains,
@@ -250,6 +270,7 @@ pub fn compile_firewall_plan(config: &Config) -> FirewallPlan {
         flowtable_offload: config.firewall.flowtable_offload,
         object_names,
         vrrp_interfaces,
+        ipsec_bypass_pairs,
     }
 }
 
