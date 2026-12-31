@@ -1606,7 +1606,8 @@ mod tests {
         };
         let (kind, data) = build_tunnel_link_info("tun0", &gre).unwrap();
         assert_eq!(kind, InfoKind::GreTun);
-        assert!(matches!(data, InfoData::GreTun(nlas) if nlas.len() == 5));
+        // IFLAGS + OFLAGS + IKEY + OKEY + LOCAL + REMOTE + TTL = 7 NLAs
+        assert!(matches!(data, InfoData::GreTun(nlas) if nlas.len() == 7));
 
         let vti = TunnelConfig {
             encapsulation: TunnelEncap::Vti,

@@ -858,7 +858,7 @@ async fn run_pppoe_once_linux(
                                 let _ = handle
                                     .link()
                                     .set(idx)
-                                    .mtu(u32::from(session.config.mtu))
+                                    .mtu(session.config.mtu.unwrap_or(1492))
                                     .up()
                                     .execute()
                                     .await;
