@@ -442,6 +442,9 @@ impl ServiceManager {
             let bl = self.dns_blocklist.clone();
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
+                if !urls.is_empty() {
+                    wait_for_wan_ready(Duration::from_secs(30)).await;
+                }
                 run_blocklist_refresher(static_doms, urls, refresh_hrs, bl, logger).await;
             }));
         }
@@ -477,6 +480,7 @@ impl ServiceManager {
             let status = self.ntp_status.clone();
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
+                wait_for_wan_ready(Duration::from_secs(30)).await;
                 run_ntp_sync(servers, status, Some(logger)).await;
             }));
         }
@@ -504,6 +508,7 @@ impl ServiceManager {
             let geoip_status = self.geoip_status.clone();
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
+                wait_for_wan_ready(Duration::from_secs(30)).await;
                 run_edl_and_geoip_refresher(edls, edl_status, geoips, geoip_status, logger).await;
             }));
         }
@@ -511,6 +516,9 @@ impl ServiceManager {
             let cfg_clone = config.clone();
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
+                if !cfg_clone.firewall.fqdn.is_empty() {
+                    wait_for_wan_ready(Duration::from_secs(30)).await;
+                }
                 run_fqdn_and_schedule_refresher(cfg_clone, logger).await;
             }));
         }
@@ -531,6 +539,7 @@ impl ServiceManager {
             let status = self.ddns_status.clone();
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
+                wait_for_wan_ready(Duration::from_secs(30)).await;
                 run_ddns_updater(entries, status, logger).await;
             }));
         }
@@ -542,6 +551,7 @@ impl ServiceManager {
             let status = self.acme_status.clone();
             let logger = self.logger.clone();
             tasks.push(self.runtime.spawn(async move {
+                wait_for_wan_ready(Duration::from_secs(30)).await;
                 run_acme_manager(acme_cfg, status, logger).await;
             }));
         }
@@ -846,4 +856,69 @@ fn apply_timezone_file(tz: Option<&str>) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = tz;
+}
+
+/// Returns `true` when the Linux kernel routing table has at least one active IPv4 or IPv6
+/// default route (or always `true` on non-Linux hosts).
+fn has_default_route() -> bool {
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(content) = std::fs::read_to_string("/proc/net/route") {
+            for line in content.lines().skip(1) {
+                let mut cols = line.split_whitespace();
+                let (_iface, dest, _gw, flags, _r, _u, _m, mask) = match (
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                ) {
+                    (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f), Some(g), Some(h)) => {
+                        (a, b, c, d, e, f, g, h)
+                    }
+                    _ => continue,
+                };
+                let up = u32::from_str_radix(flags, 16).is_ok_and(|f| (f & 0x1) != 0);
+                if up && dest == "00000000" && mask == "00000000" {
+                    return true;
+                }
+            }
+        }
+        if let Ok(content) = std::fs::read_to_string("/proc/net/ipv6_route") {
+            for line in content.lines() {
+                let mut cols = line.split_whitespace();
+                if let (Some(dest), Some(plen)) = (cols.next(), cols.next())
+                    && dest == "00000000000000000000000000000000"
+                    && plen == "00"
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Wait until a default route is installed in the kernel (e.g. after WAN DHCP/PPPoE comes up
+/// during boot), bounded by `max_wait` so offline routers still start their background loops.
+async fn wait_for_wan_ready(max_wait: Duration) {
+    if has_default_route() {
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + max_wait;
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if has_default_route() {
+            // Brief settle so /etc/resolv.conf and interface link state are ready.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            return;
+        }
+    }
 }
