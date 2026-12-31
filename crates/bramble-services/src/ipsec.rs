@@ -780,7 +780,7 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
             .vti_bind
             .as_deref()
             .and_then(|vti_name| config.interfaces.tunnel.get(vti_name))
-            .filter(|t| t.encapsulation == bramble_config::TunnelEncap::Vti)
+            .filter(|t| t.encapsulation == bramble_config::schema::TunnelEncap::Vti)
             .and_then(|t| t.key);
         let mut tunnels = Vec::new();
         for (&tid, tun) in &pcfg.tunnel {
