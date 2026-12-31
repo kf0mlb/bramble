@@ -92,14 +92,24 @@ fn action_to_verdict(action: FirewallAction) -> Verdict {
 }
 
 fn proto_number(proto: &str) -> Result<u8, DataplaneError> {
-    match proto {
+    match proto.to_ascii_lowercase().as_str() {
+        "icmp" => Ok(1),
+        "igmp" => Ok(2),
+        "ipip" => Ok(4),
         "tcp" => Ok(6),
         "udp" => Ok(17),
-        "icmp" => Ok(1),
+        "sit" | "ipv6" => Ok(41),
+        "gre" => Ok(47),
+        "esp" => Ok(50),
+        "ah" => Ok(51),
         "icmpv6" => Ok(58),
-        other => Err(DataplaneError::Nftables(format!(
-            "unsupported protocol `{other}`"
-        ))),
+        "ospf" => Ok(89),
+        "pim" => Ok(103),
+        "vrrp" => Ok(112),
+        "sctp" => Ok(132),
+        other => other.parse::<u8>().map_err(|_| {
+            DataplaneError::Nftables(format!("unsupported protocol `{proto}`"))
+        }),
     }
 }
 
@@ -1436,7 +1446,17 @@ mod tests {
             expand_protocols(Some("tcp/udp")).unwrap(),
             vec![Some(6), Some(17)]
         );
-        assert!(expand_protocols(Some("sctp")).is_err());
+        assert_eq!(expand_protocols(Some("esp")).unwrap(), vec![Some(50)]);
+        assert_eq!(expand_protocols(Some("ah")).unwrap(), vec![Some(51)]);
+        assert_eq!(expand_protocols(Some("gre")).unwrap(), vec![Some(47)]);
+        assert_eq!(expand_protocols(Some("ospf")).unwrap(), vec![Some(89)]);
+        assert_eq!(expand_protocols(Some("igmp")).unwrap(), vec![Some(2)]);
+        assert_eq!(expand_protocols(Some("pim")).unwrap(), vec![Some(103)]);
+        assert_eq!(expand_protocols(Some("vrrp")).unwrap(), vec![Some(112)]);
+        assert_eq!(expand_protocols(Some("ipip")).unwrap(), vec![Some(4)]);
+        assert_eq!(expand_protocols(Some("sit")).unwrap(), vec![Some(41)]);
+        assert_eq!(expand_protocols(Some("50")).unwrap(), vec![Some(50)]);
+        assert!(expand_protocols(Some("bogus")).is_err());
     }
 
     #[test]

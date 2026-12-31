@@ -1988,6 +1988,13 @@ async function renderTab() {
               <option value="udp" ${window._trafficProto==='udp'?'selected':''}>UDP</option>
               <option value="icmp" ${window._trafficProto==='icmp'?'selected':''}>ICMP</option>
               <option value="icmpv6" ${window._trafficProto==='icmpv6'?'selected':''}>ICMPv6</option>
+              <option value="esp" ${window._trafficProto==='esp'?'selected':''}>ESP (50)</option>
+              <option value="ah" ${window._trafficProto==='ah'?'selected':''}>AH (51)</option>
+              <option value="gre" ${window._trafficProto==='gre'?'selected':''}>GRE (47)</option>
+              <option value="ospf" ${window._trafficProto==='ospf'?'selected':''}>OSPF (89)</option>
+              <option value="igmp" ${window._trafficProto==='igmp'?'selected':''}>IGMP (2)</option>
+              <option value="pim" ${window._trafficProto==='pim'?'selected':''}>PIM (103)</option>
+              <option value="vrrp" ${window._trafficProto==='vrrp'?'selected':''}>VRRP (112)</option>
             </select>
           </div>
           <div class="card-title" style="margin-bottom:6px">Firewall Log Events <span id="trf-ev-cnt" style="font-weight:400;color:var(--muted);font-size:12px"></span></div>
@@ -2352,7 +2359,23 @@ function openFwRuleModal(key = '') {
     + `</div>`
     + `<div class="fw-opt-row">`
       + selFld('Action', 'm-pr-act', r.action || 'accept', ['accept','drop','reject'])
-      + selFld('Protocol', 'm-pr-proto', r.protocol || '', ['tcp','udp','tcp_udp','icmp','icmpv6'], '', 'any')
+      + selFld('Protocol', 'm-pr-proto', r.protocol || '', [
+          ['tcp', 'tcp (6)'],
+          ['udp', 'udp (17)'],
+          ['tcp_udp', 'tcp_udp'],
+          ['icmp', 'icmp (1)'],
+          ['icmpv6', 'icmpv6 (58)'],
+          ['esp', 'esp (50 — IPsec)'],
+          ['ah', 'ah (51 — IPsec)'],
+          ['gre', 'gre (47 — GRE)'],
+          ['ospf', 'ospf (89 — OSPF)'],
+          ['igmp', 'igmp (2 — IGMP)'],
+          ['pim', 'pim (103 — PIM)'],
+          ['vrrp', 'vrrp (112 — VRRP)'],
+          ['ipip', 'ipip (4 — IP-in-IP)'],
+          ['sit', 'sit (41 — 6in4)'],
+          ['sctp', 'sctp (132)'],
+        ], '', 'any')
       + selFld('Schedule', 'm-pr-sched', r.schedule || '', Object.keys(window._fwSched || {}), '', 'always')
       + fld('Rate Limit (/s)', 'm-pr-limit', r.rate_limit_per_sec || '', 'unlimited')
       + `<div class="modal-field" style="padding-bottom:6px"><label style="display:flex;align-items:center;gap:5px;cursor:pointer;text-transform:none;font-size:12px;color:var(--text);white-space:nowrap"><input type="checkbox" id="m-pr-dis" ${r.disable?'checked':''}/> Disable</label></div>`

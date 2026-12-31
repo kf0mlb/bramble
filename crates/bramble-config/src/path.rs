@@ -996,7 +996,37 @@ fn set_firewall(config: &mut Config, path: &[String]) -> Result<(), ConfigError>
                             rule.description = Some(need(path, 8, "description")?.to_owned())
                         }
                         "action" => rule.action = parse_action(need(path, 8, "action")?)?,
-                        "protocol" => rule.protocol = Some(need(path, 8, "protocol")?.to_owned()),
+                        "protocol" => {
+                            let proto = need(path, 8, "protocol")?.to_ascii_lowercase();
+                            let valid_named = matches!(
+                                proto.as_str(),
+                                "all"
+                                    | "tcp"
+                                    | "udp"
+                                    | "tcp_udp"
+                                    | "tcp/udp"
+                                    | "icmp"
+                                    | "icmpv6"
+                                    | "igmp"
+                                    | "ipip"
+                                    | "sit"
+                                    | "gre"
+                                    | "esp"
+                                    | "ah"
+                                    | "ospf"
+                                    | "pim"
+                                    | "vrrp"
+                                    | "sctp"
+                            );
+                            if !valid_named && proto.parse::<u8>().is_err() {
+                                return Err(ConfigError::InvalidValue {
+                                    field: "firewall rule protocol".into(),
+                                    value: proto,
+                                    reason: "expected tcp, udp, tcp_udp, icmp, icmpv6, esp, ah, gre, ospf, igmp, pim, vrrp, ipip, sit, sctp, all, or IP protocol number (0-255)".into(),
+                                });
+                            }
+                            rule.protocol = Some(proto);
+                        }
                         "limit" => {
                             let raw = need(path, 8, "packets/sec")?;
                             let trimmed = raw.strip_suffix("/sec").unwrap_or(raw);
@@ -6650,10 +6680,23 @@ pub fn complete_path_options(config: &Config, prefix: &[String]) -> Vec<PathOpti
                 .collect()
         }
         ["firewall", "policy", "from", _, "to", _, "rule", _, "protocol"] => vec![
-            PathOption::new("tcp", "TCP protocol"),
-            PathOption::new("udp", "UDP protocol"),
-            PathOption::new("icmp", "ICMP protocol"),
+            PathOption::new("tcp", "TCP protocol (IP 6)"),
+            PathOption::new("udp", "UDP protocol (IP 17)"),
+            PathOption::new("tcp_udp", "Both TCP and UDP"),
+            PathOption::new("icmp", "ICMP protocol (IP 1)"),
+            PathOption::new("icmpv6", "ICMPv6 protocol (IP 58)"),
+            PathOption::new("esp", "IPsec ESP (IP 50)"),
+            PathOption::new("ah", "IPsec AH (IP 51)"),
+            PathOption::new("gre", "GRE tunnel encapsulation (IP 47)"),
+            PathOption::new("ospf", "OSPFv2 / OSPFv3 routing (IP 89)"),
+            PathOption::new("igmp", "IGMP multicast (IP 2)"),
+            PathOption::new("pim", "PIM-SM multicast routing (IP 103)"),
+            PathOption::new("vrrp", "VRRP high availability (IP 112)"),
+            PathOption::new("ipip", "IP-in-IP encapsulation (IP 4)"),
+            PathOption::new("sit", "6in4 / SIT encapsulation (IP 41)"),
+            PathOption::new("sctp", "SCTP protocol (IP 132)"),
             PathOption::new("all", "Any IP protocol"),
+            PathOption::new("<0-255>", "Numeric IANA IP protocol number"),
         ],
         ["nat"] => vec![
             PathOption::new("source", "Source NAT (masquerade / SNAT)"),
