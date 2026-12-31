@@ -291,7 +291,7 @@ fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::fmt::Write;
-    use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+    use std::net::{IpAddr, SocketAddr};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use base64::Engine;
@@ -342,10 +342,13 @@ mod linux {
                     Some(k) => Some(decode_key(k)?),
                     None => None,
                 };
-                let endpoint = peer_cfg
-                    .endpoint
-                    .as_deref()
-                    .and_then(|s| s.to_socket_addrs().ok().and_then(|mut it| it.next()));
+                let endpoint = match peer_cfg.endpoint.as_deref() {
+                    Some(s) => tokio::net::lookup_host(s)
+                        .await
+                        .ok()
+                        .and_then(|mut it| it.next()),
+                    None => None,
+                };
                 let allowed_ips = peer_cfg
                     .allowed_ips
                     .iter()
@@ -395,6 +398,47 @@ mod linux {
             wg_sock
                 .set_device(dev)
                 .map_err(|e| ServiceError::Config(format!("set wireguard `{ifname}`: {e}")))?;
+
+            // Install kernel device routes for peer `allowed-ips` (excluding default 0.0.0.0/0
+            // and ::/0 so we don't clobber the main default route without a policy routing table).
+            if let Ok((conn, handle, _)) = rtnetlink::new_connection() {
+                tokio::spawn(conn);
+                let c_if = std::ffi::CString::new(ifname.as_str()).unwrap_or_default();
+                let idx = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
+                if idx > 0 {
+                    for op in &owned_peers {
+                        for &(ip, mask) in &op.allowed_ips {
+                            if mask == 0 {
+                                continue;
+                            }
+                            match ip {
+                                IpAddr::V4(v4) => {
+                                    let _ = handle
+                                        .route()
+                                        .add()
+                                        .v4()
+                                        .destination_prefix(v4, mask)
+                                        .output_interface(idx)
+                                        .replace()
+                                        .execute()
+                                        .await;
+                                }
+                                IpAddr::V6(v6) => {
+                                    let _ = handle
+                                        .route()
+                                        .add()
+                                        .v6()
+                                        .destination_prefix(v6, mask)
+                                        .output_interface(idx)
+                                        .replace()
+                                        .execute()
+                                        .await;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         Ok(())

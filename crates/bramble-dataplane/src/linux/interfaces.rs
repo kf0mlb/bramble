@@ -342,8 +342,10 @@ async fn reconcile_vifs(
 pub async fn reconcile_interfaces_and_routes_async(config: &Config) -> Result<(), DataplaneError> {
     let handle = connect().await?;
 
-    // Enable IPv4/IPv6 forwarding and conntrack byte/packet accounting.
+    // Enable IPv4/IPv6 forwarding, loose RPF (for ECMP/PBR/multi-WAN/VTI), and conntrack accounting.
     let _ = std::fs::write("/proc/sys/net/ipv4/ip_forward", b"1\n");
+    let _ = std::fs::write("/proc/sys/net/ipv4/conf/all/rp_filter", b"2\n");
+    let _ = std::fs::write("/proc/sys/net/ipv4/conf/default/rp_filter", b"2\n");
     let _ = std::fs::write("/proc/sys/net/ipv6/conf/all/forwarding", b"1\n");
     let _ = std::fs::write("/proc/sys/net/netfilter/nf_conntrack_acct", b"1\n");
     let _ = std::fs::write("/proc/sys/net/bridge/bridge-nf-call-iptables", b"0\n");
@@ -1564,6 +1566,16 @@ async fn reconcile_tunnel_interfaces(
                 .await
                 .map_err(|e| DataplaneError::Netlink(format!("down {tun_name}: {e}")))?;
         } else {
+            if tun.encapsulation == TunnelEncap::Vti {
+                let _ = std::fs::write(
+                    format!("/proc/sys/net/ipv4/conf/{tun_name}/disable_policy"),
+                    b"1\n",
+                );
+                let _ = std::fs::write(
+                    format!("/proc/sys/net/ipv4/conf/{tun_name}/rp_filter"),
+                    b"0\n",
+                );
+            }
             handle
                 .link()
                 .set(tun_idx)

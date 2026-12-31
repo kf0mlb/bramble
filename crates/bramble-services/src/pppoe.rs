@@ -641,6 +641,8 @@ async fn run_pppoe_once_linux(
     let user = session.config.user_id.as_deref().unwrap_or("");
     let pass = session.config.password.as_deref().unwrap_or("");
     let mut lcp_up = false;
+    let mut peer_wants_pap = false;
+    let mut pap_sent = false;
     let mut auth_done = false;
     let mut ipcp_sent = false;
     let mut local_ip = Ipv4Addr::UNSPECIFIED;
@@ -695,8 +697,12 @@ async fn run_pppoe_once_linux(
                                 data: lcp_opts.clone(),
                             });
                         }
-                        // If peer didn't ask for auth, start IPCP
-                        if !auth_done && !pkt.data.windows(2).any(|w| w == [3, 4] || w == [3, 5]) {
+                        // Detect whether the peer requested PAP (0xc023) vs CHAP (0xc223) vs no auth.
+                        if pkt.data.windows(4).any(|w| w == [3, 4, 0xc0, 0x23]) {
+                            peer_wants_pap = true;
+                        } else if !auth_done
+                            && !pkt.data.windows(2).any(|w| w == [3, 4] || w == [3, 5])
+                        {
                             auth_done = true;
                         }
                     }
@@ -849,7 +855,13 @@ async fn run_pppoe_once_linux(
                                 std::ffi::CString::new(ppp_ifname.as_str()).unwrap_or_default();
                             let idx = unsafe { libc::if_nametoindex(c_ppp.as_ptr()) };
                             if idx > 0 {
-                                let _ = handle.link().set(idx).up().execute().await;
+                                let _ = handle
+                                    .link()
+                                    .set(idx)
+                                    .mtu(u32::from(session.config.mtu))
+                                    .up()
+                                    .execute()
+                                    .await;
                                 let _ = handle
                                     .address()
                                     .add(idx, std::net::IpAddr::V4(local_ip), 32)
@@ -938,8 +950,9 @@ async fn run_pppoe_once_linux(
             }
         }
 
-        if lcp_up && !auth_done && !ipcp_sent {
-            // Proactively send PAP if configured (CHAP is server-initiated)
+        if lcp_up && peer_wants_pap && !pap_sent && !auth_done {
+            // Send PAP Authenticate-Request and wait for Authenticate-Ack (`PPP_PAP` code 2)
+            // before starting IPCP/IPv6CP (CHAP is server-initiated via Challenge).
             let mut pap = vec![user.len() as u8];
             pap.extend_from_slice(user.as_bytes());
             pap.push(pass.len() as u8);
@@ -950,7 +963,7 @@ async fn run_pppoe_once_linux(
                 id: 1,
                 data: pap,
             });
-            auth_done = true;
+            pap_sent = true;
         }
 
         if lcp_up && auth_done && !ipcp_sent {

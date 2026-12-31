@@ -531,6 +531,7 @@ struct ResolvedPeer {
     /// it exactly in addition to proving knowledge of the PSK.
     remote_id: Option<String>,
     initiate: bool,
+    reqid: u32,
     tunnels: Vec<(u16, String, String)>,
 }
 
@@ -543,6 +544,9 @@ struct ActiveSa {
     child_established_at: Instant,
     spi_in: u32,
     spi_out: u32,
+    /// When the peer communicates over NAT-T (UDP 4500), record its remote UDP port so
+    /// rekeys and DPD continue over UDP 4500 with the RFC 3948 Non-ESP marker.
+    nat_t_port: Option<u16>,
     local_prefix: String,
     remote_prefix: String,
     /// Every configured tunnel for this peer, in rule order. The CHILD_SA proposes all of
@@ -648,7 +652,7 @@ fn verify_peer_auth(
         (&sa.nr, &sa.keys.sk_pi)
     };
     let expected = compute_ikev2_psk_auth(
-        peer.hash,
+        sa.negotiated_hash,
         &peer.psk,
         &sa.peer_init_pkt,
         peer_nonce,
@@ -799,6 +803,7 @@ fn resolve_peers(config: &Config) -> Vec<ResolvedPeer> {
             local_id,
             remote_id,
             initiate: pcfg.connection_type == IpsecConnectionType::Initiate,
+            reqid: (out.len() as u32) + 1,
             tunnels,
         });
     }
@@ -841,7 +846,7 @@ fn install_tunnel_xfrm_with_pfs(
     logger: &LogRingBuffer,
 ) {
     let (ei, ai, er, ar) =
-        derive_child_sa_keys_pfs(ike_hash, esp_enc, &keys.sk_d, g_ir_pfs, ni, nr);
+        derive_child_sa_keys_pfs(ike_hash, esp_enc, esp_hash, &keys.sk_d, g_ir_pfs, ni, nr);
     let (out_ek, out_ak, in_ek, in_ak) = if is_initiator {
         (ei, ai, er, ar)
     } else {
@@ -868,7 +873,7 @@ fn install_tunnel_xfrm_with_pfs(
         }
     };
 
-    let reqid = 1u32;
+    let reqid = peer.reqid;
     let out_sa = XfrmSaSpec {
         src: peer.local_ip,
         dst: peer.remote_ip,
@@ -886,7 +891,7 @@ fn install_tunnel_xfrm_with_pfs(
         reqid,
         cipher: make_cipher(in_ek),
         auth: make_auth(in_ak),
-        encap_ports,
+        encap_ports: encap_ports.map(|(sport, dport)| (dport, sport)),
         lifetime_secs: peer.esp_lifetime,
     };
 
@@ -978,7 +983,37 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
     let sock4500 = UdpSocket::bind("0.0.0.0:4500").ok();
     if let Some(ref s) = sock4500 {
         let _ = s.set_nonblocking(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            // Enable kernel ESP-in-UDP (RFC 3948) decapsulation on UDP 4500 so ESP packets
+            // are routed to XFRM while IKE packets (prefixed with 4-byte 0x00000000) reach us.
+            const UDP_ENCAP: libc::c_int = 100;
+            const UDP_ENCAP_ESPINUDP: libc::c_int = 2;
+            let encap_type: libc::c_int = UDP_ENCAP_ESPINUDP;
+            unsafe {
+                libc::setsockopt(
+                    s.as_raw_fd(),
+                    libc::IPPROTO_UDP,
+                    UDP_ENCAP,
+                    (&encap_type as *const libc::c_int).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+            }
+        }
     }
+
+    // Send an IKE packet, prepending the 4-byte Non-ESP marker (0x00000000) on UDP 4500 (RFC 3948 §2.2).
+    let send_ike = |sock: &UdpSocket, is_natt: bool, pkt: &[u8], dst: SocketAddr| {
+        if is_natt {
+            let mut framed = Vec::with_capacity(4 + pkt.len());
+            framed.extend_from_slice(&[0u8; 4]);
+            framed.extend_from_slice(pkt);
+            let _ = sock.send_to(&framed, dst);
+        } else {
+            let _ = sock.send_to(pkt, dst);
+        }
+    };
 
     logger.log(
         SyslogLevel::Info,
@@ -1060,6 +1095,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                         child_established_at: Instant::now(),
                         spi_in: 0,
                         spi_out: 0,
+                        nat_t_port: None,
                         local_prefix: lp,
                         remote_prefix: rp,
                         tunnels: sa_tunnels,
@@ -1137,7 +1173,11 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             sk_a,
                             &pls,
                         ) {
-                            let _ = sock500.send_to(&pkt, SocketAddr::new(p.remote_ip, 500));
+                            if let (Some(natt_port), Some(s4500)) = (sa.nat_t_port, sock4500.as_ref()) {
+                                send_ike(s4500, true, &pkt, SocketAddr::new(p.remote_ip, natt_port));
+                            } else {
+                                send_ike(&sock500, false, &pkt, SocketAddr::new(p.remote_ip, 500));
+                            }
                             sa.child_rekey_msg_id = Some(sa.msg_id_out);
                             sa.child_rekey_spi_in = new_spi;
                             sa.child_rekey_ni = ni_new;
@@ -1187,7 +1227,11 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             sk_a,
                             &pls,
                         ) {
-                            let _ = sock500.send_to(&pkt, SocketAddr::new(p.remote_ip, 500));
+                            if let (Some(natt_port), Some(s4500)) = (sa.nat_t_port, sock4500.as_ref()) {
+                                send_ike(s4500, true, &pkt, SocketAddr::new(p.remote_ip, natt_port));
+                            } else {
+                                send_ike(&sock500, false, &pkt, SocketAddr::new(p.remote_ip, 500));
+                            }
                             sa.ike_rekey_msg_id = Some(sa.msg_id_out);
                             sa.ike_rekey_spi_i = new_spi_i;
                             sa.ike_rekey_ni = ni_new;
@@ -1306,7 +1350,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                     let mut resp = Vec::with_capacity(28 + pl_bytes.len());
                     resp.extend_from_slice(&resp_hdr.encode());
                     resp.extend_from_slice(&pl_bytes);
-                    let _ = sock.send_to(&resp, src);
+                    send_ike(sock, is_natt, &resp, src);
 
                     let sa_tunnels: Vec<(String, String)> = peer
                         .tunnels
@@ -1325,6 +1369,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             child_established_at: Instant::now(),
                             spi_in: 0,
                             spi_out: 0,
+                            nat_t_port: if is_natt { Some(src.port()) } else { None },
                             local_prefix: lp,
                             remote_prefix: rp,
                             tunnels: sa_tunnels,
@@ -1428,7 +1473,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             (PL_TSR, tsr),
                         ],
                     ) {
-                        let _ = sock.send_to(&pkt, src);
+                        send_ike(sock, is_natt, &pkt, src);
                         sa.msg_id_out += 1;
                     }
                 } else if hdr.exchange_type == EXCH_IKE_AUTH {
@@ -1533,6 +1578,9 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                     );
                     sa.established_at = Instant::now();
                     sa.child_established_at = Instant::now();
+                    if is_natt {
+                        sa.nat_t_port = Some(src.port());
+                    }
 
                     // If we are the responder, send our IKE_AUTH response so the initiator
                     // receives our IDr, AUTH, selected ESP SA, and Traffic Selectors.
@@ -1577,7 +1625,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                                 (PL_TSR, tsr),
                             ],
                         ) {
-                            let _ = sock.send_to(&pkt, src);
+                            send_ike(sock, is_natt, &pkt, src);
                         }
                     }
 
@@ -1745,7 +1793,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                                 r_ska,
                                 &resp_pls,
                             ) {
-                                let _ = sock.send_to(&pkt, src);
+                                send_ike(sock, is_natt, &pkt, src);
                             }
                             logger.log(
                                 SyslogLevel::Notice,
@@ -1808,9 +1856,10 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                                 r_ska,
                                 &[(PL_SA, ike_sa), (PL_NONCE, nr_new.clone()), (PL_KE, ke_body)],
                             ) {
-                                let _ = sock.send_to(&pkt, src);
+                                send_ike(sock, is_natt, &pkt, src);
                             }
                             let new_keys = derive_rekeyed_ikev2_keys(
+                                sa.negotiated_hash,
                                 matched_ike.hash,
                                 matched_ike.enc,
                                 &sa.keys.sk_d,
@@ -1897,6 +1946,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             && let Ok(new_spi_r) = matched_ike.spi.as_slice().try_into()
                         {
                             let new_keys = derive_rekeyed_ikev2_keys(
+                                sa.negotiated_hash,
                                 matched_ike.hash,
                                 matched_ike.enc,
                                 &sa.keys.sk_d,
@@ -1949,7 +1999,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             r_ska,
                             &[],
                         ) {
-                            let _ = sock.send_to(&pkt, src);
+                            send_ike(sock, is_natt, &pkt, src);
                         }
                     } else {
                         let resp_hdr = IkeHeader {
@@ -1962,7 +2012,7 @@ pub async fn run_ipsec_daemon(config: Config, status: IpsecStatus, logger: LogRi
                             message_id: hdr.message_id,
                             length: 28,
                         };
-                        let _ = sock.send_to(&resp_hdr.encode(), src);
+                        send_ike(sock, is_natt, &resp_hdr.encode(), src);
                     }
                 }
             }
@@ -2204,6 +2254,7 @@ mod tests {
             local_id: "198.51.100.1".into(),
             remote_id: remote_id.map(str::to_owned),
             initiate: false,
+            reqid: 1,
             tunnels: Vec::new(),
         }
     }
@@ -2235,6 +2286,7 @@ mod tests {
             child_established_at: Instant::now(),
             spi_in: 0x1000,
             spi_out: 0x2000,
+            nat_t_port: None,
             local_prefix: "10.0.0.0/24".into(),
             remote_prefix: "10.0.1.0/24".into(),
             tunnels: vec![
@@ -2429,11 +2481,19 @@ mod tests {
         let ni = b"new-nonce-i-1234";
         let nr = b"new-nonce-r-5678";
 
-        let no_pfs =
-            derive_child_sa_keys_pfs(HashAlg::Sha256, EncAlg::Aes256Cbc, &sk_d, None, ni, nr);
+        let no_pfs = derive_child_sa_keys_pfs(
+            HashAlg::Sha256,
+            EncAlg::Aes256Cbc,
+            HashAlg::Sha256,
+            &sk_d,
+            None,
+            ni,
+            nr,
+        );
         let with_pfs = derive_child_sa_keys_pfs(
             HashAlg::Sha256,
             EncAlg::Aes256Cbc,
+            HashAlg::Sha256,
             &sk_d,
             Some(&g_ir),
             ni,
@@ -2441,7 +2501,23 @@ mod tests {
         );
         assert_ne!(no_pfs, with_pfs);
 
+        // Verify mismatched IKE/ESP hashes derive the ESP hash's auth key length (SHA-1 = 20B).
+        let (ei_m, ai_m, er_m, ar_m) = derive_child_sa_keys_pfs(
+            HashAlg::Sha256,
+            EncAlg::Aes256Cbc,
+            HashAlg::Sha1,
+            &sk_d,
+            None,
+            ni,
+            nr,
+        );
+        assert_eq!(ei_m.len(), 32);
+        assert_eq!(ai_m.len(), 20);
+        assert_eq!(er_m.len(), 32);
+        assert_eq!(ar_m.len(), 20);
+
         let rekeyed = derive_rekeyed_ikev2_keys(
+            HashAlg::Sha256,
             HashAlg::Sha256,
             EncAlg::Aes256Cbc,
             &sk_d,

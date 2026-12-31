@@ -155,7 +155,8 @@ pub fn derive_ikev2_keys(
 /// RFC 7296 Section 2.18: derive new IKE SA keys when rekeying an existing IKE SA.
 /// `SKEYSEED = prf(SK_d (old), g^ir (new) | Ni | Nr)`
 pub fn derive_rekeyed_ikev2_keys(
-    alg: HashAlg,
+    old_alg: HashAlg,
+    new_alg: HashAlg,
     enc: EncAlg,
     sk_d_old: &[u8],
     g_ir_new: &[u8],
@@ -168,12 +169,13 @@ pub fn derive_rekeyed_ikev2_keys(
     prf_in.extend_from_slice(g_ir_new);
     prf_in.extend_from_slice(ni);
     prf_in.extend_from_slice(nr);
-    let skeyseed = prf(alg, sk_d_old, &prf_in);
+    // RFC 7296 §2.18: SKEYSEED is computed using the *old* IKE SA's PRF and SK_d.
+    let skeyseed = prf(old_alg, sk_d_old, &prf_in);
 
     let mut nonces = Vec::with_capacity(ni.len() + nr.len());
     nonces.extend_from_slice(ni);
     nonces.extend_from_slice(nr);
-    derive_ikev2_keys_from_skeyseed(alg, enc, &skeyseed, &nonces, spi_i, spi_r)
+    derive_ikev2_keys_from_skeyseed(new_alg, enc, &skeyseed, &nonces, spi_i, spi_r)
 }
 
 fn derive_ikev2_keys_from_skeyseed(
@@ -239,14 +241,15 @@ pub fn derive_child_sa_keys(
     ni: &[u8],
     nr: &[u8],
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
-    derive_child_sa_keys_pfs(alg, enc, sk_d, None, ni, nr)
+    derive_child_sa_keys_pfs(alg, enc, alg, sk_d, None, ni, nr)
 }
 
 /// RFC 7296 Section 2.17: derive Child SA (ESP) key material with optional PFS DH shared secret.
 /// `KEYMAT = prf+(SK_d, [g^ir (new) |] Ni | Nr)`
 pub fn derive_child_sa_keys_pfs(
-    alg: HashAlg,
-    enc: EncAlg,
+    ike_alg: HashAlg,
+    esp_enc: EncAlg,
+    esp_hash: HashAlg,
     sk_d: &[u8],
     g_ir_new: Option<&[u8]>,
     ni: &[u8],
@@ -258,9 +261,13 @@ pub fn derive_child_sa_keys_pfs(
     }
     seed.extend_from_slice(ni);
     seed.extend_from_slice(nr);
-    let k_enc = enc.key_len();
-    let k_auth = if enc.is_aead() { 0 } else { alg.key_len() };
-    let mat = prf_plus(alg, sk_d, &seed, 2 * (k_enc + k_auth));
+    let k_enc = esp_enc.key_len();
+    let k_auth = if esp_enc.is_aead() {
+        0
+    } else {
+        esp_hash.key_len()
+    };
+    let mat = prf_plus(ike_alg, sk_d, &seed, 2 * (k_enc + k_auth));
     let mut off = 0;
     let ei = mat[off..off + k_enc].to_vec();
     off += k_enc;
