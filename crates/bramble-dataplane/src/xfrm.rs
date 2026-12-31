@@ -183,20 +183,22 @@ fn push_selector(
 
 fn push_lifetime_cfg(buf: &mut Vec<u8>, hard_secs: u64) {
     let inf = u64::MAX;
-    buf.extend_from_slice(&inf.to_ne_bytes()); // soft_byte_limit
-    buf.extend_from_slice(&inf.to_ne_bytes()); // hard_byte_limit
-    buf.extend_from_slice(&inf.to_ne_bytes()); // soft_packet_limit
-    buf.extend_from_slice(&inf.to_ne_bytes()); // hard_packet_limit
+    buf.extend_from_slice(&inf.to_ne_bytes()); // soft_byte_limit (XFRM_INF = no limit)
+    buf.extend_from_slice(&inf.to_ne_bytes()); // hard_byte_limit (XFRM_INF = no limit)
+    buf.extend_from_slice(&inf.to_ne_bytes()); // soft_packet_limit (XFRM_INF = no limit)
+    buf.extend_from_slice(&inf.to_ne_bytes()); // hard_packet_limit (XFRM_INF = no limit)
+    // In Linux XFRM (`xfrm_state.c` / `xfrm_policy.c`), `*_expires_seconds` use 0 for "no expiry":
+    // passing `XFRM_INF` (`u64::MAX`) casts to `-1` in signed `long tmo = hard + add_time - now`,
+    // which causes the kernel timer to expire and delete the SA/policy immediately!
     let soft_secs = if hard_secs == 0 {
-        inf
+        0
     } else {
         (hard_secs * 4) / 5
     };
-    let hard = if hard_secs == 0 { inf } else { hard_secs };
-    buf.extend_from_slice(&soft_secs.to_ne_bytes());
-    buf.extend_from_slice(&hard.to_ne_bytes());
-    buf.extend_from_slice(&inf.to_ne_bytes()); // soft_use_expires_seconds
-    buf.extend_from_slice(&inf.to_ne_bytes()); // hard_use_expires_seconds
+    buf.extend_from_slice(&soft_secs.to_ne_bytes()); // soft_add_expires_seconds
+    buf.extend_from_slice(&hard_secs.to_ne_bytes()); // hard_add_expires_seconds
+    buf.extend_from_slice(&0u64.to_ne_bytes()); // soft_use_expires_seconds (0 = no expiry)
+    buf.extend_from_slice(&0u64.to_ne_bytes()); // hard_use_expires_seconds (0 = no expiry)
 }
 
 /// Encode an `XFRM_MSG_NEWSA` netlink message (creates a new kernel SA).
@@ -754,6 +756,11 @@ mod tests {
         assert_eq!(parsed.dst, sa.dst);
         assert_eq!(parsed.spi, 0x11223344);
         assert_eq!(parsed.reqid, 1);
+        // SA lifetime_cfg starts at 16 + 56 + 24 + 16 = 112: verify time expiry fields use 0 for disabled.
+        assert_eq!(u64::from_ne_bytes(msg[144..152].try_into().unwrap()), 2880);
+        assert_eq!(u64::from_ne_bytes(msg[152..160].try_into().unwrap()), 3600);
+        assert_eq!(u64::from_ne_bytes(msg[160..168].try_into().unwrap()), 0);
+        assert_eq!(u64::from_ne_bytes(msg[168..176].try_into().unwrap()), 0);
 
         let pol = XfrmPolicySpec {
             dir: XFRM_POLICY_OUT,
@@ -769,5 +776,10 @@ mod tests {
         let pmsg = encode_updpolicy_msg(&pol, 2);
         // 16 (nlmsghdr) + 168 (xfrm_userpolicy_info) + 4 (nlattr) + 64 (xfrm_user_tmpl) = 252
         assert_eq!(pmsg.len(), 252);
+        // Policy lifetime_cfg starts at 16 + 56 = 72: all time expiry fields must be 0 (never expire).
+        assert_eq!(u64::from_ne_bytes(pmsg[104..112].try_into().unwrap()), 0);
+        assert_eq!(u64::from_ne_bytes(pmsg[112..120].try_into().unwrap()), 0);
+        assert_eq!(u64::from_ne_bytes(pmsg[120..128].try_into().unwrap()), 0);
+        assert_eq!(u64::from_ne_bytes(pmsg[128..136].try_into().unwrap()), 0);
     }
 }
