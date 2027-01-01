@@ -1091,6 +1091,7 @@ async fn handle_http_client<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             let json = serde_json::json!({
                 "has_changes": guard.running() != guard.candidate(),
                 "diff": diff,
+                "curly": render_curly(guard.candidate()),
                 "config": guard.candidate().redacted(),
             });
             json_resp("200 OK", &json.to_string(), cors_ref)
